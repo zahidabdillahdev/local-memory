@@ -7,28 +7,42 @@ installed yet; ``--json`` never depends on Rich.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import sys
 from typing import Any, Iterable, Sequence, TextIO
 
-try:
-    from rich import box
-    from rich.console import Console
-    from rich.panel import Panel
-    from rich.table import Table
-    from rich.text import Text
+RICH_AVAILABLE = importlib.util.find_spec("rich") is not None
+box: Any = None
+Console: Any = None
+Panel: Any = None
+Table: Any = None
+Text: Any = None
 
-    RICH_AVAILABLE = True
-except ImportError:  # pragma: no cover - exercised when Rich is absent
-    box = None  # type: ignore[assignment]
-    Console = None  # type: ignore[assignment]
-    Panel = None  # type: ignore[assignment]
-    Table = None  # type: ignore[assignment]
-    Text = None  # type: ignore[assignment]
-    RICH_AVAILABLE = False
+
+def _load_rich() -> bool:
+    """Import Rich on first use so plugin/CLI startup stays lightweight."""
+
+    global RICH_AVAILABLE, box, Console, Panel, Table, Text
+    if not RICH_AVAILABLE:
+        return False
+    if Console is not None:
+        return True
+    try:
+        from rich import box as _box
+        from rich.console import Console as _Console
+        from rich.panel import Panel as _Panel
+        from rich.table import Table as _Table
+        from rich.text import Text as _Text
+    except ImportError:  # pragma: no cover - partially installed Rich
+        RICH_AVAILABLE = False
+        return False
+    box, Console, Panel, Table, Text = _box, _Console, _Panel, _Table, _Text
+    return True
 
 
 def _console(file: TextIO | None = None) -> Any:
+    _load_rich()
     return Console(file=file, highlight=False, soft_wrap=True)
 
 
@@ -80,6 +94,7 @@ def print_status(
     verbose: bool = False,
     file: TextIO | None = None,
 ) -> None:
+    _load_rich()
     facts = f"{stats.get('facts_active', 0)} active / {stats.get('facts_total', 0)} total"
     sessions = (
         f"{stats.get('sessions_with_events', 0)} with events / "
@@ -163,6 +178,7 @@ def print_health(
     verbose: bool = False,
     file: TextIO | None = None,
 ) -> None:
+    _load_rich()
     quick = str(stats.get("quick_check") or "unknown")
     jobs = stats.get("job_health") or {}
     backup = stats.get("backup") or {}
@@ -246,6 +262,7 @@ def print_facts(
     verbose: bool = False,
     file: TextIO | None = None,
 ) -> None:
+    _load_rich()
     if not rows:
         _plain(["No active local-memory facts."], file)
         return
@@ -336,6 +353,7 @@ def print_search(
     verbose: bool = False,
     file: TextIO | None = None,
 ) -> None:
+    _load_rich()
     title = f'Search: "{query}" ({mode}, {len(rows)} result(s))'
     if not rows:
         _plain([title, "No matching local-memory facts."], file)
@@ -404,6 +422,7 @@ def print_doctor(
     verbose: bool = False,
     file: TextIO | None = None,
 ) -> None:
+    _load_rich()
     payload = report.to_dict()
     counts = payload.get("summary", {})
     if not RICH_AVAILABLE:
@@ -525,6 +544,7 @@ def print_pending(
     verbose: bool = False,
     file: TextIO | None = None,
 ) -> None:
+    _load_rich()
     if not rows:
         _plain(["No pending local-memory observations."], file)
         return

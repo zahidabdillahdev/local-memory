@@ -1866,6 +1866,139 @@ def _status(args: argparse.Namespace) -> int:
         store.close()
 
 
+def _human_bytes(size: int) -> str:
+    value = float(size or 0)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1024 or unit == "TB":
+            if unit == "B":
+                return f"{int(value)} {unit}"
+            return f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{value:.1f} TB"
+
+
+def _stats_overview(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    try:
+        overview = store.database_overview()
+        scope_rows = store.scope_stats()
+    finally:
+        store.close()
+
+    scopes = []
+    for row in scope_rows:
+        scope_id = str(row.get("scope_id") or "")
+        if not int(row.get("facts_total") or 0) and not int(
+            row.get("facts_active") or 0
+        ):
+            continue
+        scopes.append(
+            {
+                "scope_id": scope_id,
+                "kind": scope_kind(scope_id),
+                "label": scope_label(scope_id),
+                "facts_total": int(row.get("facts_total") or 0),
+                "facts_active": int(row.get("facts_active") or 0),
+            }
+        )
+    scopes.sort(key=lambda item: (item["kind"] != "global", item["scope_id"]))
+    overview["memory"]["scopes"] = scopes
+    db = overview["db"]
+    retrieval = overview["retrieval"]
+    payload = {
+        "ok": True,
+        **overview,
+    }
+    if getattr(args, "json", False):
+        print_json(payload)
+        return 0
+
+    memory = overview["memory"]
+    print("local-memory stats")
+    print("Storage & schema")
+    print(f"  database      {db['path']}")
+    print(
+        f"  size          {_human_bytes(db['size_bytes'])} "
+        f"(wal {_human_bytes(db['wal_bytes'])}, "
+        f"shm {_human_bytes(db['shm_bytes'])})"
+    )
+    print(f"  journal       {db['journal_mode'] or 'unknown'}")
+    print(
+        "  permissions   "
+        + ("secure (0600)" if db["permissions_secure"] else "check required")
+    )
+    print(f"  schema        v{db['schema_version']}")
+    print("Memory")
+    print(
+        f"  facts         {memory['facts_active']} active / "
+        f"{memory['facts_total']} total / "
+        f"{memory['facts_deprecated']} deprecated"
+    )
+    print(f"  entities      {memory['entities']}")
+    print(f"  graph edges   {memory['graph_edges']}")
+    print(f"  events        {memory['events']}")
+    print(f"  summaries     {memory['session_summaries']}")
+    if scopes:
+        print("  scopes        " + " · ".join(
+            f"{item['label']} {item['facts_active']}/{item['facts_total']}"
+            for item in scopes
+        ))
+    print("Retrieval & embeddings")
+    print(
+        f"  embeddings    {retrieval['embeddings']} "
+        f"({retrieval['embedding_coverage'] * 100:.1f}% of active facts)"
+    )
+    feedback = retrieval["feedback"]
+    print(
+        f"  feedback      helpful {feedback['helpful']} · "
+        f"harmful {feedback['harmful']} · stale {feedback['stale']}"
+    )
+    if retrieval["top_recalled"]:
+        print("  top recalled")
+        for item in retrieval["top_recalled"]:
+            text = " ".join(str(item["text"]).split())[:100]
+            print(f"    [{item['recall_count']}x] {text}")
+    else:
+        print("  top recalled  none recorded yet")
+    return 0
+
+
+def _compact(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    try:
+        report = store.compact_database(
+            dry_run=bool(getattr(args, "dry_run", False)),
+            vacuum=bool(getattr(args, "vacuum", False)),
+        )
+    finally:
+        store.close()
+    if getattr(args, "json", False):
+        print_json(report)
+    else:
+        mode = "dry-run" if report.get("dry_run") else "compacted"
+        print(f"local-memory compact ({mode})")
+        print(f"  before        {_human_bytes(int(report.get('before_bytes', 0)))}")
+        print(f"  after         {_human_bytes(int(report.get('after_bytes', 0)))}")
+        print(f"  saved         {_human_bytes(int(report.get('saved_bytes', 0)))}")
+        print(
+            "  orphans       "
+            f"{report.get('orphaned_embeddings_removed', 0)} removed "
+            f"({report.get('orphaned_embeddings', 0)} found)"
+        )
+        print(f"  fts tables    {report.get('fts_optimized', 0)} optimized")
+        print(
+            "  vacuum        "
+            + ("done" if report.get("vacuumed") else "not run")
+        )
+        for error in report.get("errors") or []:
+            print(f"  warning       {error}")
+    return 0 if report.get("ok", True) else 1
+
+
 def _tui(args: argparse.Namespace) -> int:
     try:
         from .tui import main as tui_main
@@ -2481,12 +2614,29 @@ def register_cli(subparser: Any) -> None:
     _add_output_args(inspect)
     inspect.set_defaults(func=_inspect)
 
-    stats = subs.add_parser("stats", help="Alias for status, no embedding load")
-    stats.add_argument("--peer", default="local-user")
-    _add_workspace_arg(stats)
-    _add_unsupported_scope_args(stats)
+    stats = subs.add_parser(
+        "stats",
+        help="Show storage, memory, and embedding coverage without embedding load",
+    )
     _add_output_args(stats)
-    stats.set_defaults(func=_status)
+    stats.set_defaults(func=_stats_overview)
+
+    compact = subs.add_parser(
+        "compact",
+        help="Remove orphan embeddings and optimize SQLite storage safely",
+    )
+    compact.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="report what would be cleaned without mutating the database",
+    )
+    compact.add_argument(
+        "--vacuum",
+        action="store_true",
+        help="run VACUUM after maintenance (skipped gracefully if locked)",
+    )
+    _add_output_args(compact)
+    compact.set_defaults(func=_compact)
 
     restore = subs.add_parser(
         "restore", help="Restore a soft-deleted fact and re-embed when configured"

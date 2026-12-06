@@ -138,7 +138,7 @@ class ConfigParityV1141Tests(unittest.TestCase):
             self.assertEqual([row["text"] for row in rows], ["Database global fact"])
 
     def test_unsupported_scope_flags_are_rejected(self) -> None:
-        for command in ("health", "status", "stats", "profile", "consolidate"):
+        for command in ("health", "status", "stats", "compact", "profile", "consolidate"):
             parser = argparse.ArgumentParser()
             subs = parser.add_subparsers()
             lm = subs.add_parser("local-memory")

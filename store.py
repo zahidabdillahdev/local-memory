@@ -12,6 +12,7 @@ import json
 import logging
 import re
 import sqlite3
+import stat
 import threading
 import time
 import uuid
@@ -3855,6 +3856,218 @@ class MemoryStore:
             "oldest_active": oldest,
             "newest_active": newest,
         }
+
+    # -- operator overview & safe compaction ------------------------------
+
+    def database_overview(self) -> dict[str, Any]:
+        """Read-only storage, memory, and retrieval overview for operators."""
+
+        db_path = self.db_path
+        file_paths = {
+            "db": Path(str(db_path)),
+            "wal": Path(str(db_path) + "-wal"),
+            "shm": Path(str(db_path) + "-shm"),
+        }
+
+        def file_size(path: Path) -> int:
+            try:
+                return int(path.stat().st_size)
+            except OSError:
+                return 0
+
+        def file_mode(path: Path) -> str:
+            try:
+                return f"{stat.S_IMODE(path.stat().st_mode):04o}"
+            except OSError:
+                return ""
+
+        sizes = {name: file_size(path) for name, path in file_paths.items()}
+        modes = {name: file_mode(path) for name, path in file_paths.items()}
+        existing_modes = [mode for name, mode in modes.items() if name == "db" or sizes[name]]
+        permissions_secure = bool(
+            sizes["db"] and all(mode == "0600" for mode in existing_modes)
+        )
+        with self._lock:
+            journal_row = self._conn.execute("PRAGMA journal_mode").fetchone()
+            journal_mode = str(journal_row[0] if journal_row else "").lower()
+            schema_version = int(
+                self._conn.execute("PRAGMA user_version").fetchone()[0] or 0
+            )
+            facts_total = int(
+                self._conn.execute("SELECT COUNT(*) AS n FROM facts").fetchone()["n"]
+            )
+            facts_active = int(
+                self._conn.execute(
+                    "SELECT COUNT(*) AS n FROM facts WHERE valid_to IS NULL"
+                ).fetchone()["n"]
+            )
+            facts_deprecated = max(0, facts_total - facts_active)
+            entities = 0
+            if self._table_exists("session_entities"):
+                entities = int(
+                    self._conn.execute(
+                        "SELECT COUNT(DISTINCT entity) AS n FROM session_entities"
+                    ).fetchone()["n"]
+                )
+            graph_edges = 0
+            if self._table_exists("fact_links"):
+                graph_edges = int(
+                    self._conn.execute(
+                        "SELECT COUNT(*) AS n FROM fact_links "
+                        "WHERE valid_to IS NULL"
+                    ).fetchone()["n"]
+                )
+            events = int(
+                self._conn.execute("SELECT COUNT(*) AS n FROM events").fetchone()["n"]
+            )
+            summaries = 0
+            if self._table_exists("session_summaries"):
+                summaries = int(
+                    self._conn.execute(
+                        "SELECT COUNT(*) AS n FROM session_summaries"
+                    ).fetchone()["n"]
+                )
+            embeddings = int(
+                self._conn.execute("SELECT COUNT(*) AS n FROM embeddings").fetchone()["n"]
+            )
+            feedback_rows = self._conn.execute(
+                "SELECT signal, COUNT(*) AS n FROM retrieval_feedback GROUP BY signal"
+            ).fetchall()
+            feedback = {"helpful": 0, "harmful": 0, "stale": 0}
+            for row in feedback_rows:
+                signal = str(row["signal"] or "").lower()
+                if signal in feedback:
+                    feedback[signal] = int(row["n"])
+            recalled_rows = self._conn.execute(
+                "SELECT id, text, category, scope_id, recall_count FROM facts "
+                "WHERE valid_to IS NULL AND recall_count > 0 "
+                "ORDER BY recall_count DESC, id DESC LIMIT 5"
+            ).fetchall()
+        recalled = [
+            {
+                "id": int(row["id"]),
+                "text": redact_secrets(str(row["text"] or ""))[:160],
+                "category": str(row["category"] or ""),
+                "scope_id": str(row["scope_id"] or ""),
+                "recall_count": int(row["recall_count"] or 0),
+            }
+            for row in recalled_rows
+        ]
+        coverage = (embeddings / facts_active) if facts_active else 0.0
+        return {
+            "db": {
+                "path": str(db_path),
+                "size_bytes": sizes["db"],
+                "wal_bytes": sizes["wal"],
+                "shm_bytes": sizes["shm"],
+                "total_bytes": sum(sizes.values()),
+                "journal_mode": journal_mode,
+                "modes": modes,
+                "permissions_secure": permissions_secure,
+                "schema_version": schema_version,
+            },
+            "memory": {
+                "facts_total": facts_total,
+                "facts_active": facts_active,
+                "facts_deprecated": facts_deprecated,
+                "entities": entities,
+                "graph_edges": graph_edges,
+                "events": events,
+                "session_summaries": summaries,
+            },
+            "retrieval": {
+                "embeddings": embeddings,
+                "embedding_coverage": round(coverage, 4),
+                "feedback": {**feedback, "total": sum(feedback.values())},
+                "top_recalled": recalled,
+            },
+        }
+
+    def compact_database(
+        self, *, dry_run: bool = False, vacuum: bool = False
+    ) -> dict[str, Any]:
+        """Safely remove orphaned embeddings and compact SQLite storage."""
+
+        db_path = self.db_path
+
+        def total_bytes() -> int:
+            size = 0
+            for suffix in ("", "-wal", "-shm"):
+                try:
+                    size += int(Path(str(db_path) + suffix).stat().st_size)
+                except OSError:
+                    pass
+            return size
+
+        before = total_bytes()
+        errors: list[str] = []
+        orphan_sql = (
+            "SELECT COUNT(*) AS n FROM embeddings "
+            "WHERE owner_type = 'fact' AND CAST(owner_id AS INTEGER) NOT IN "
+            "(SELECT id FROM facts)"
+        )
+        report: dict[str, Any] = {
+            "ok": True,
+            "dry_run": bool(dry_run),
+            "before_bytes": before,
+            "after_bytes": before,
+            "saved_bytes": 0,
+            "orphaned_embeddings_removed": 0,
+            "fts_optimized": 0,
+            "vacuumed": False,
+            "errors": errors,
+        }
+        orphan_count = 0
+        try:
+            with self._lock:
+                orphan_count = int(self._conn.execute(orphan_sql).fetchone()["n"])
+                report["orphaned_embeddings"] = orphan_count
+                if dry_run:
+                    return report
+                try:
+                    with self._conn:
+                        cursor = self._conn.execute(
+                            "DELETE FROM embeddings WHERE owner_type = 'fact' "
+                            "AND CAST(owner_id AS INTEGER) NOT IN "
+                            "(SELECT id FROM facts)"
+                        )
+                    report["orphaned_embeddings_removed"] = max(
+                        0, int(cursor.rowcount or 0)
+                    )
+                except sqlite3.OperationalError as exc:
+                    errors.append(f"orphan cleanup failed: {exc}")
+                for fts in ("facts_fts", "events_fts", "session_summaries_fts"):
+                    if not self._table_exists(fts):
+                        continue
+                    try:
+                        self._conn.execute(
+                            f"INSERT INTO {fts}({fts}) VALUES ('optimize')"
+                        )
+                        report["fts_optimized"] = int(report["fts_optimized"]) + 1
+                    except sqlite3.OperationalError as exc:
+                        errors.append(f"{fts} optimize failed: {exc}")
+                self._conn.commit()
+                try:
+                    self._conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+                except sqlite3.OperationalError as exc:
+                    errors.append(f"wal checkpoint failed: {exc}")
+                try:
+                    self._conn.execute("PRAGMA optimize").fetchall()
+                except sqlite3.OperationalError as exc:
+                    errors.append(f"pragma optimize failed: {exc}")
+                if vacuum:
+                    try:
+                        self._conn.execute("VACUUM")
+                        report["vacuumed"] = True
+                    except sqlite3.OperationalError as exc:
+                        errors.append(f"vacuum failed: {exc}")
+        except sqlite3.OperationalError as exc:
+            errors.append(f"database unavailable: {exc}")
+        after = total_bytes()
+        report["after_bytes"] = after
+        report["saved_bytes"] = max(0, before - after)
+        report["ok"] = not errors
+        return report
 
     # -- typed scope visibility & promotion -------------------------------
 
