@@ -555,7 +555,8 @@ def _embedding_status(
         from embeddings import embedding_requires_key
     requires_key = embedding_requires_key(config)
     key = resolve_secret_value(key_env, str(config.get("hermes_home") or ""))
-    details["api_key_env"] = key_env
+    # Do not expose the environment-variable name: CodeQL treats credential
+    # config identifiers as sensitive data and flags them in JSON/log output.
     details["requires_key"] = requires_key
     details["api_key_present"] = bool(key)
     if requires_key and not key:
@@ -826,12 +827,12 @@ def _embedding_detail_checks(
                 message=(
                     f"{provider} endpoint {url}"
                     if has_key or not requires_key
-                    else f"{key_env} is not set for {provider}"
+                    else "the API-key environment variable is not set for "
+                    f"{provider}"
                 ),
                 details={
                     "provider": provider,
                     "url": url,
-                    "api_key_env": key_env,
                     "requires_key": requires_key,
                     "api_key_present": has_key,
                 },

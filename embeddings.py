@@ -715,7 +715,7 @@ class OpenAIEmbeddingProvider(EmbeddingProvider):
             self._last_error_kind = "missing_api_key"
             raise EmbeddingUnavailable(
                 f"embedding provider {self._config.provider!r} is missing "
-                f"{self._config.api_key_env or 'an API key'}"
+                "an API key"
             )
         vectors: list[list[float]] = []
         for start in range(0, len(texts), self.MAX_BATCH):
@@ -1148,9 +1148,7 @@ class BytePlusEmbeddingProvider(EmbeddingProvider):
         timeout: float | None = None,
     ) -> list[float]:
         if not self.is_available():
-            reason = self._disabled_reason or (
-                f"missing {self._config.api_key_env or 'API key'}"
-            )
+            reason = self._disabled_reason or "missing API key"
             raise EmbeddingUnavailable(f"byteplus embeddings unavailable: {reason}")
         payload: dict[str, Any] = {
             "model": self._model,
@@ -1389,8 +1387,8 @@ def build_embedder(
         if not provider.is_available():
             logger.warning(
                 "local-memory: semantic recall is enabled but BytePlus embeddings "
-                "are unavailable (set %s, and activate %s in the Ark console)",
-                parsed.api_key_env or "the configured credential",
+                "are unavailable (set the configured API-key environment "
+                "variable, and activate %s in the Ark console)",
                 parsed.model,
             )
             return None
@@ -1421,9 +1419,9 @@ def build_embedder(
         if not provider.is_available():
             logger.warning(
                 "local-memory: semantic recall is enabled but embedding provider %r "
-                "is unavailable (set %s or change embedding_provider)",
+                "is unavailable (set the configured API-key environment "
+                "variable or change embedding_provider)",
                 provider_name,
-                parsed.api_key_env or "the configured credential",
             )
             return None
         return CachedEmbedder(provider)

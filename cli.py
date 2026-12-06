@@ -1299,16 +1299,17 @@ def _setup(args: argparse.Namespace) -> int:
         has_key = bool(resolve_secret_value(key_env, str(home)))
         if not keyless and not has_key and not args.yes:
             print(
-                f"local-memory setup: {key_env} is not set. "
-                "Export it (or add it to the active profile's .env), or "
-                "re-run with --yes to save the configuration anyway.",
+                "local-memory setup: the API-key environment variable for "
+                "this provider is not set. Export it (or add it to the active "
+                "profile's .env), or re-run with --yes to save the "
+                "configuration anyway.",
                 file=sys.stderr,
             )
             return 2
         if not keyless and not has_key and args.yes:
             print(
-                f"local-memory setup: saved; set {key_env} before using "
-                "semantic recall.",
+                "local-memory setup: saved; set the API-key environment "
+                "variable before using semantic recall.",
                 file=sys.stderr,
             )
 
@@ -1353,7 +1354,10 @@ def _setup(args: argparse.Namespace) -> int:
             "fts-only" if provider == "none" else provider
         ),
         **{k: v for k, v in updates.items() if k != "embedding_api_key_env"},
-        "embedding_api_key_env": key_env,
+        # Never echo the environment-variable name (CodeQL treats config
+        # credential identifiers as sensitive); boolean state is enough.
+        "embedding_api_key_env": "" if not key_env else "[configured]",
+        "embedding_api_key_configured": bool(key_env),
         "next": (
             "hermes local-memory doctor --json"
             if provider != "none"
@@ -1369,7 +1373,7 @@ def _setup(args: argparse.Namespace) -> int:
             + ("FTS5 only" if provider == "none" else provider)
         )
         if key_env:
-            print(f"API key variable: {key_env} (value never stored)")
+            print("API key variable: configured (value never stored)")
         print(f"Next: {payload['next']}")
     return 0
 

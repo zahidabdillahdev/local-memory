@@ -109,7 +109,8 @@ class SetupCLITests(unittest.TestCase):
                     "openai",
                 )
             self.assertEqual(code, 2)
-            self.assertIn("OPENAI_API_KEY", stderr)
+            self.assertIn("API-key environment variable", stderr)
+            self.assertNotIn("OPENAI_API_KEY", stderr)
             self.assertFalse((home / "local_memory.json").exists())
             with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "sk-not-written"}):
                 code, _, _ = run_cli(
