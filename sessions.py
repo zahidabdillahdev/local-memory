@@ -1,0 +1,2220 @@
+"""Session event index and summaries for local-memory.
+
+Stage 1: FTS5 over the existing append-only ``events`` table, plus a one-time
+backfill from Hermes's ``state.db``. Stage 2: per-session summaries with their
+own FTS5 index. This module keeps the new tables out of ``store.py`` so the
+fact store stays small and focused.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import threading
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Iterable, Sequence
+
+try:  # package import from the provider
+    from .embeddings import EMBEDDING_TABLE_SQL
+    from .graph import SessionGraph
+    from .hardening import harden_database
+    from .retrieval import (
+        CANDIDATE_POOL,
+        anchor_match_score,
+        answer_type_satisfied,
+        apply_relative_margin,
+        evidence_coverage,
+        extract_query_anchors,
+        fused_rrf,
+        is_advice_query,
+        is_indonesian_query,
+        passes_signal_gate,
+        semantic_fallback_admits,
+    )
+    from .store import (
+        DELETED_SESSIONS_SQL,
+        SCHEMA_VERSION,
+        SchemaVersionError,
+        _coerce_schema_version,
+        _execute_script,
+        _message_text,
+        _recency_score,
+        _scope_predicate,
+        configure_connection,
+        content_hash,
+        normalize_text,
+        redact_secrets,
+        utc_now,
+    )
+    from .summarization import build_session_card, build_session_index_text
+    from .summary import build_summary, title_from_messages
+    from .temporal import parse_temporal_window, select_with_temporal_coverage
+except ImportError:  # direct import from the plugin directory
+    from embeddings import EMBEDDING_TABLE_SQL
+    from graph import SessionGraph
+    from hardening import harden_database
+    from retrieval import (
+        CANDIDATE_POOL,
+        anchor_match_score,
+        answer_type_satisfied,
+        apply_relative_margin,
+        evidence_coverage,
+        extract_query_anchors,
+        fused_rrf,
+        is_advice_query,
+        is_indonesian_query,
+        passes_signal_gate,
+        semantic_fallback_admits,
+    )
+    from store import (
+        DELETED_SESSIONS_SQL,
+        SCHEMA_VERSION,
+        SchemaVersionError,
+        _coerce_schema_version,
+        _execute_script,
+        _message_text,
+        _recency_score,
+        _scope_predicate,
+        configure_connection,
+        content_hash,
+        normalize_text,
+        redact_secrets,
+        utc_now,
+    )
+    from summarization import build_session_card, build_session_index_text
+    from summary import build_summary, title_from_messages
+    from temporal import parse_temporal_window, select_with_temporal_coverage
+
+BACKFILL_MARKER = "state_backfill_v1"
+MAX_EVENT_CHARS = 500
+MAX_SUMMARY_CHARS = 1000
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
+    content,
+    role,
+    session_id,
+    content='events',
+    content_rowid='id',
+    tokenize='unicode61 remove_diacritics 2'
+);
+
+CREATE TRIGGER IF NOT EXISTS events_fts_ai AFTER INSERT ON events BEGIN
+    INSERT INTO events_fts (rowid, content, role, session_id)
+    VALUES (new.id, new.content, new.role, new.session_id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS events_fts_ad AFTER DELETE ON events BEGIN
+    INSERT INTO events_fts (events_fts, rowid, content, role, session_id)
+    VALUES ('delete', old.id, old.content, old.role, old.session_id);
+END;
+
+CREATE TABLE IF NOT EXISTS session_summaries (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id    TEXT NOT NULL UNIQUE,
+    title         TEXT NOT NULL DEFAULT '',
+    summary       TEXT NOT NULL,
+    card          TEXT NOT NULL DEFAULT '',
+    topics        TEXT NOT NULL DEFAULT '',
+    message_count INTEGER NOT NULL DEFAULT 0,
+    started_at    TEXT,
+    ended_at      TEXT,
+    updated_at    TEXT NOT NULL,
+    source        TEXT NOT NULL DEFAULT 'auto',
+    occurred_at   TEXT,
+    learned_at    TEXT,
+    deleted_at    TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_session_summaries_updated
+    ON session_summaries (updated_at DESC);
+"""
+
+_SUMMARY_FTS_SCHEMA = """
+CREATE VIRTUAL TABLE IF NOT EXISTS session_summaries_fts USING fts5(
+    title,
+    summary,
+    card,
+    topics,
+    content='session_summaries',
+    content_rowid='id',
+    tokenize='unicode61 remove_diacritics 2'
+);
+
+CREATE TRIGGER IF NOT EXISTS session_summaries_fts_ai
+AFTER INSERT ON session_summaries BEGIN
+    INSERT INTO session_summaries_fts (rowid, title, summary, card, topics)
+    VALUES (new.id, new.title, new.summary, new.card, new.topics);
+END;
+
+CREATE TRIGGER IF NOT EXISTS session_summaries_fts_ad
+AFTER DELETE ON session_summaries BEGIN
+    INSERT INTO session_summaries_fts (session_summaries_fts, rowid, title, summary, card, topics)
+    VALUES ('delete', old.id, old.title, old.summary, old.card, old.topics);
+END;
+
+CREATE TRIGGER IF NOT EXISTS session_summaries_fts_au
+AFTER UPDATE ON session_summaries BEGIN
+    INSERT INTO session_summaries_fts (session_summaries_fts, rowid, title, summary, card, topics)
+    VALUES ('delete', old.id, old.title, old.summary, old.card, old.topics);
+    INSERT INTO session_summaries_fts (rowid, title, summary, card, topics)
+    VALUES (new.id, new.title, new.summary, new.card, new.topics);
+END;
+"""
+
+_SCHEMA = _SCHEMA + _SUMMARY_FTS_SCHEMA + DELETED_SESSIONS_SQL
+
+
+def _iso_from_timestamp(value: Any, fallback: str = "") -> str:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return fallback
+    try:
+        return datetime.fromtimestamp(number, tz=timezone.utc).isoformat(
+            timespec="seconds"
+        )
+    except (OverflowError, OSError, ValueError):
+        return fallback
+
+
+def _match_query(terms: Sequence[str]) -> str:
+    return " OR ".join(f'"{term}"*' for term in terms)
+
+
+def _active_summary_sql(alias: str) -> str:
+    return (
+        f"{alias}.deleted_at IS NULL AND NOT EXISTS ("
+        f"SELECT 1 FROM deleted_sessions d "
+        f"WHERE d.session_id = {alias}.session_id)"
+    )
+
+
+def _snippet(text: Any, limit: int = MAX_EVENT_CHARS) -> str:
+    value = " ".join(str(text or "").replace("\n", " ").split())
+    if len(value) <= limit:
+        return value
+    return value[: max(0, limit - 3)].rstrip() + "..."
+
+
+class SessionRecall:
+    """SQLite-backed event search and session summary index."""
+
+    def __init__(self, db_path: str | Path, *, store: Any = None) -> None:
+        self.db_path = Path(db_path).expanduser()
+        if not self.db_path.is_absolute():
+            self.db_path = self.db_path.resolve()
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._turn_store_obj = store
+        self._owns_turn_store = False
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(
+            str(self.db_path), check_same_thread=False, timeout=5.0
+        )
+        self._conn.row_factory = sqlite3.Row
+        configure_connection(self._conn, foreign_keys=True)
+        with self._lock:
+            self._ensure_schema()
+        harden_database(self.db_path)
+        self._graph: SessionGraph | None = None
+
+    def _ensure_schema(self) -> None:
+        """Apply the session schema under an immediate transaction.
+
+        The store normally migrates first, but an older profile or a direct
+        SessionRecall open can still need columns.  The same forward-version
+        guard and fast path keep concurrent processes from racing ALTER TABLE.
+        """
+
+        user_version = _coerce_schema_version(
+            self._conn.execute("PRAGMA user_version").fetchone()[0]
+        )
+        meta_version = 0
+        if self._table_exists("meta"):
+            row = self._conn.execute(
+                "SELECT value FROM meta WHERE key = 'schema_version'"
+            ).fetchone()
+            if row is not None:
+                meta_version = _coerce_schema_version(row["value"])
+        if max(user_version, meta_version) > SCHEMA_VERSION:
+            self._conn.close()
+            raise SchemaVersionError(
+                f"database schema v{max(user_version, meta_version)} at "
+                f"{self.db_path} is newer than supported v{SCHEMA_VERSION}; "
+                "upgrade local-memory before opening this database"
+            )
+        if self._schema_is_current(user_version, meta_version):
+            return
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            _execute_script(self._conn, _SCHEMA)
+            _execute_script(self._conn, EMBEDDING_TABLE_SQL)
+            self._ensure_columns()
+            self._ensure_summary_fts()
+            self._ensure_fts("events_fts", "fts_events_v1")
+            self._ensure_fts("session_summaries_fts", "fts_summaries_v2")
+            self._backfill_cards()
+            self._conn.commit()
+        except Exception:
+            self._conn.rollback()
+            raise
+
+    def _table_exists(self, table: str) -> bool:
+        row = self._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (table,),
+        ).fetchone()
+        return row is not None
+
+    def _schema_is_current(self, user_version: int, meta_version: int) -> bool:
+        if user_version != SCHEMA_VERSION or meta_version != SCHEMA_VERSION:
+            return False
+        required = (
+            "session_summaries",
+            "events_fts",
+            "session_summaries_fts",
+            "deleted_sessions",
+            "embeddings",
+        )
+        if not all(self._table_exists(table) for table in required):
+            return False
+        columns = {
+            str(row["name"])
+            for row in self._conn.execute(
+                "PRAGMA table_info(session_summaries_fts)"
+            ).fetchall()
+        }
+        if "card" not in columns:
+            return False
+        markers = self._conn.execute(
+            "SELECT COUNT(*) FROM meta WHERE key IN "
+            "('fts_events_v1', 'fts_summaries_v2', 'cards_backfill_v1')"
+        ).fetchone()[0]
+        return int(markers) == 3
+
+    def _session_graph(self) -> SessionGraph:
+        """Create the optional graph index on first use.
+
+        Keeping this lazy means the default v1.10 retrieval path does not
+        create graph tables or write graph metadata.
+        """
+        if self._graph is None:
+            self._graph = SessionGraph(self._conn, self._lock)
+        return self._graph
+
+    def _ensure_columns(self) -> None:
+        for table, column, definition in (
+            ("events", "peer_id", "TEXT NOT NULL DEFAULT 'local-user'"),
+            ("events", "workspace_id", "TEXT NOT NULL DEFAULT 'hermes'"),
+            ("events", "scope_id", "TEXT NOT NULL DEFAULT ''"),
+            ("session_summaries", "peer_id", "TEXT NOT NULL DEFAULT 'local-user'"),
+            ("session_summaries", "workspace_id", "TEXT NOT NULL DEFAULT 'hermes'"),
+            ("session_summaries", "scope_id", "TEXT NOT NULL DEFAULT ''"),
+            ("session_summaries", "card", "TEXT NOT NULL DEFAULT ''"),
+            ("session_summaries", "occurred_at", "TEXT"),
+            ("session_summaries", "learned_at", "TEXT"),
+            ("session_summaries", "deleted_at", "TEXT"),
+        ):
+            columns = {
+                str(row["name"])
+                for row in self._conn.execute(f"PRAGMA table_info({table})").fetchall()
+            }
+            if column not in columns:
+                self._conn.execute(
+                    f"ALTER TABLE {table} ADD COLUMN {column} {definition}"
+                )
+
+    def _ensure_summary_fts(self) -> None:
+        """Rebuild the summary FTS index once when card is added (schema 11)."""
+        columns = {
+            str(row["name"])
+            for row in self._conn.execute(
+                "PRAGMA table_info(session_summaries_fts)"
+            ).fetchall()
+        }
+        if "card" in columns:
+            return
+        self._conn.execute("DROP TRIGGER IF EXISTS session_summaries_fts_ai")
+        self._conn.execute("DROP TRIGGER IF EXISTS session_summaries_fts_ad")
+        self._conn.execute("DROP TRIGGER IF EXISTS session_summaries_fts_au")
+        self._conn.execute("DROP TABLE IF EXISTS session_summaries_fts")
+        _execute_script(self._conn, _SUMMARY_FTS_SCHEMA)
+        self._conn.execute(
+            "INSERT INTO session_summaries_fts(session_summaries_fts) VALUES ('rebuild')"
+        )
+        self._conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+            ("fts_summaries_v2", utc_now()),
+        )
+
+    def _backfill_cards(self) -> None:
+        marker = self._conn.execute(
+            "SELECT value FROM meta WHERE key = 'cards_backfill_v1'"
+        ).fetchone()
+        if marker is not None:
+            return
+        rows = self._conn.execute(
+            "SELECT session_id, title, summary, topics FROM session_summaries "
+            "WHERE card IS NULL OR card = ''"
+        ).fetchall()
+        for row in rows:
+            card = build_session_card(
+                title=str(row["title"] or ""),
+                summary=str(row["summary"] or ""),
+                topics=str(row["topics"] or ""),
+                events=self._events_for_session(str(row["session_id"])),
+            )
+            self._conn.execute(
+                "UPDATE session_summaries SET card = ? WHERE session_id = ?",
+                (card, str(row["session_id"])),
+            )
+        self._conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+            ("cards_backfill_v1", utc_now()),
+        )
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+        if self._owns_turn_store and self._turn_store_obj is not None:
+            try:
+                self._turn_store_obj.close()
+            except Exception:
+                pass
+            self._turn_store_obj = None
+
+    def attach_store(self, store: Any) -> None:
+        """Attach the MemoryStore used for turn-chunk search."""
+        self._turn_store_obj = store
+
+    def _turn_store(self) -> Any:
+        if self._turn_store_obj is not None:
+            return self._turn_store_obj
+        try:
+            try:  # package import from the provider
+                from .store import MemoryStore
+            except ImportError:  # direct import from the plugin directory
+                from store import MemoryStore
+            self._turn_store_obj = MemoryStore(self.db_path)
+            self._owns_turn_store = True
+        except Exception:
+            self._turn_store_obj = None
+        return self._turn_store_obj
+
+    def _ensure_fts(self, fts: str, marker: str) -> None:
+        row = self._conn.execute(
+            "SELECT value FROM meta WHERE key = ?", (marker,)
+        ).fetchone()
+        if row is not None:
+            return
+        self._conn.execute(f"INSERT INTO {fts}({fts}) VALUES ('rebuild')")
+        self._conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+            (marker, utc_now()),
+        )
+
+    # -- raw event recall -------------------------------------------------
+
+    def search_events(
+        self,
+        query: str,
+        *,
+        limit: int = 8,
+        session_id: str = "",
+        role: str = "",
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
+    ) -> list[dict[str, Any]]:
+        terms = _query_terms(query)
+        if not terms:
+            return []
+        limit = max(1, min(int(limit), 50))
+        sql = """
+            SELECT e.id, e.session_id, e.role,
+                   substr(e.content, 1, 220) AS preview,
+                   e.content, e.created_at, bm25(events_fts) AS rank
+            FROM events_fts
+            JOIN events e ON e.id = events_fts.rowid
+            WHERE events_fts MATCH ?
+          AND NOT EXISTS (
+              SELECT 1 FROM deleted_sessions d
+              WHERE d.session_id = e.session_id
+          )
+        """
+        params: list[Any] = [_match_query(terms)]
+        if session_id:
+            sql += " AND e.session_id = ?"
+            params.append(session_id)
+        if role in {"user", "assistant"}:
+            sql += " AND e.role = ?"
+            params.append(role)
+        if peer_id:
+            sql += " AND e.peer_id = ?"
+            params.append(peer_id)
+        if workspace_id:
+            sql += " AND e.workspace_id = ?"
+            params.append(workspace_id)
+        scope_sql, scope_params = _scope_predicate(
+            "e.scope_id", scope_id=scope_id, scope_ids=scope_ids, all_scopes=all_scopes
+        )
+        sql += scope_sql
+        params.extend(scope_params)
+        sql += " ORDER BY rank ASC, e.created_at DESC LIMIT ?"
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+        return [
+            {
+                "id": int(row["id"]),
+                "session_id": row["session_id"],
+                "role": row["role"],
+                "created_at": row["created_at"],
+                "snippet": _snippet(row["content"]),
+                "rank": float(row["rank"]),
+            }
+            for row in rows
+        ]
+
+    # -- session summaries -------------------------------------------------
+
+    def upsert_summary(
+        self,
+        session_id: str,
+        summary: str,
+        *,
+        title: str = "",
+        topics: str = "",
+        message_count: int = 0,
+        started_at: str = "",
+        ended_at: str = "",
+        source: str = "auto",
+        peer_id: str = "local-user",
+        workspace_id: str = "hermes",
+        scope_id: str = "",
+        card: str | None = None,
+        occurred_at: str = "",
+        learned_at: str = "",
+    ) -> dict[str, Any]:
+        session_id = str(session_id or "").strip()
+        clean_summary = redact_secrets(normalize_text(summary))
+        if not session_id or not clean_summary:
+            raise ValueError("session_id and summary are required")
+        existing = self.get_summary(session_id, include_deleted=True)
+        if self.is_session_deleted(session_id) or (
+            existing and existing.get("deleted_at")
+        ):
+            return {
+                "status": "deleted",
+                "session_id": session_id,
+                "title": str(existing.get("title") or "") if existing else "",
+            }
+        clean_title = redact_secrets(normalize_text(title))[:200]
+        clean_topics = redact_secrets(normalize_text(topics))[:400]
+        if card is None:
+            events = self._events_for_session(session_id)
+            card = build_session_card(
+                title=clean_title,
+                summary=clean_summary,
+                topics=clean_topics,
+                events=events,
+            )
+        clean_card = redact_secrets(normalize_text(card))[:450]
+        now = utc_now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO session_summaries (
+                    session_id, peer_id, workspace_id, scope_id, title, summary,
+                    card, topics, message_count, started_at, ended_at, updated_at,
+                    source, occurred_at, learned_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    peer_id = excluded.peer_id,
+                    workspace_id = excluded.workspace_id,
+                    scope_id = excluded.scope_id,
+                    title = excluded.title,
+                    summary = excluded.summary,
+                    card = excluded.card,
+                    topics = excluded.topics,
+                    message_count = excluded.message_count,
+                    started_at = COALESCE(NULLIF(excluded.started_at, ''), session_summaries.started_at),
+                    ended_at = COALESCE(NULLIF(excluded.ended_at, ''), session_summaries.ended_at),
+                    updated_at = excluded.updated_at,
+                    source = excluded.source,
+                    occurred_at = COALESCE(
+                        NULLIF(excluded.occurred_at, ''),
+                        session_summaries.occurred_at
+                    ),
+                    learned_at = COALESCE(
+                        session_summaries.learned_at,
+                        excluded.learned_at
+                    )
+                """,
+                (
+                    session_id,
+                    str(peer_id or "local-user"),
+                    str(workspace_id or "hermes"),
+                    str(scope_id or ""),
+                    clean_title,
+                    clean_summary[:MAX_SUMMARY_CHARS],
+                    clean_card,
+                    clean_topics,
+                    max(0, int(message_count)),
+                    str(started_at or ""),
+                    str(ended_at or ""),
+                    now,
+                    str(source or "auto")[:32],
+                    str(occurred_at or started_at or now),
+                    str(learned_at or now),
+                ),
+            )
+        return self.get_summary(session_id) or {}
+
+    def _events_for_session(self, session_id: str) -> list[dict[str, Any]]:
+        exists = self._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='events'"
+        ).fetchone()
+        if exists is None:
+            return []
+        rows = self._conn.execute(
+            "SELECT role, content, created_at FROM events "
+            "WHERE session_id = ? ORDER BY created_at, id",
+            (str(session_id or ""),),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def session_turns(
+        self,
+        session_id: str,
+        *,
+        after_id: int = 0,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        """Return ordered turns with IDs for distillation provenance."""
+
+        exists = self._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name='events'"
+        ).fetchone()
+        if exists is None:
+            return []
+        limit = max(1, min(int(limit), 500))
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, role, content, created_at FROM events "
+                "WHERE session_id = ? AND id > ? ORDER BY id LIMIT ?",
+                (str(session_id or ""), max(0, int(after_id)), limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def session_watermark(self, session_id: str) -> dict[str, Any]:
+        """Return a stable content/event watermark for one session."""
+
+        turns = self.session_turns(session_id, limit=500)
+        summary = self.get_summary(session_id) or {}
+        payload = "\n".join(
+            f"{item.get('id')}|{item.get('role')}|{item.get('content')}"
+            for item in turns
+        )
+        if not payload:
+            payload = (
+                f"{summary.get('updated_at')}|{summary.get('summary')}|"
+                f"{summary.get('card')}"
+            )
+        digest = hashlib.sha256(payload.encode("utf-8", "replace")).hexdigest()[:16]
+        last_id = int(turns[-1]["id"]) if turns else 0
+        return {
+            "session_id": str(session_id or ""),
+            "watermark": f"{last_id}:{digest}",
+            "last_event_id": last_id,
+            "turn_ids": [int(item["id"]) for item in turns],
+            "turns": turns,
+            "summary": summary,
+        }
+
+    def embedding_text(self, session_id: str) -> str:
+        """Return the production title + card + summary embedding text."""
+        row = self.get_summary(session_id)
+        if row is None:
+            return ""
+        return build_session_index_text(
+            str(row.get("title") or ""),
+            str(row.get("card") or ""),
+            str(row.get("summary") or ""),
+        )
+
+    def get_summary(
+        self, session_id: str, *, include_deleted: bool = False
+    ) -> dict[str, Any] | None:
+        sql = "SELECT * FROM session_summaries WHERE session_id = ?"
+        if not include_deleted:
+            sql += f" AND {_active_summary_sql('session_summaries')}"
+        with self._lock:
+            row = self._conn.execute(
+                sql,
+                (str(session_id or ""),),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def recent_summaries(
+        self,
+        *,
+        limit: int = 5,
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
+    ) -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit), 20))
+        sql = (
+            "SELECT * FROM session_summaries WHERE "
+            f"{_active_summary_sql('session_summaries')}"
+        )
+        params: list[Any] = []
+        if peer_id:
+            sql += " AND peer_id = ?"
+            params.append(peer_id)
+        if workspace_id:
+            sql += " AND workspace_id = ?"
+            params.append(workspace_id)
+        scope_sql, scope_params = _scope_predicate(
+            "scope_id", scope_id=scope_id, scope_ids=scope_ids, all_scopes=all_scopes
+        )
+        sql += scope_sql
+        params.extend(scope_params)
+        sql += " ORDER BY updated_at DESC LIMIT ?"
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(sql, tuple(params)).fetchall()
+        return [dict(row) for row in rows]
+
+    def search_summaries(
+        self,
+        query: str,
+        *,
+        limit: int = 5,
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
+    ) -> list[dict[str, Any]]:
+        terms = _query_terms(query)
+        if not terms:
+            return self.recent_summaries(
+                limit=limit,
+                peer_id=peer_id,
+                workspace_id=workspace_id,
+                scope_id=scope_id,
+                scope_ids=scope_ids,
+                all_scopes=all_scopes,
+            )
+        limit = max(1, min(int(limit), 100))
+        sql = """
+            SELECT s.*, bm25(session_summaries_fts) AS rank
+            FROM session_summaries_fts
+            JOIN session_summaries s ON s.id = session_summaries_fts.rowid
+            WHERE session_summaries_fts MATCH ?
+          AND s.deleted_at IS NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM deleted_sessions d
+              WHERE d.session_id = s.session_id
+          )
+        """
+        params: list[Any] = [_match_query(terms)]
+        if peer_id:
+            sql += " AND s.peer_id = ?"
+            params.append(peer_id)
+        if workspace_id:
+            sql += " AND s.workspace_id = ?"
+            params.append(workspace_id)
+        scope_sql, scope_params = _scope_predicate(
+            "s.scope_id", scope_id=scope_id, scope_ids=scope_ids, all_scopes=all_scopes
+        )
+        sql += scope_sql
+        params.extend(scope_params)
+        sql += " ORDER BY rank ASC, s.updated_at DESC LIMIT ?"
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(sql, tuple(params)).fetchall()
+        return [dict(row) for row in rows]
+
+    @staticmethod
+    def _parse_iso_datetime(value: Any) -> datetime | None:
+        text = str(value or "").strip()
+        if not text:
+            return None
+        try:
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+
+    def _latest_session_datetime(
+        self,
+        *,
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
+    ) -> datetime | None:
+        sql = (
+            "SELECT occurred_at, started_at, updated_at FROM session_summaries "
+            f"WHERE {_active_summary_sql('session_summaries')}"
+        )
+        params: list[Any] = []
+        if peer_id:
+            sql += " AND peer_id = ?"
+            params.append(peer_id)
+        if workspace_id:
+            sql += " AND workspace_id = ?"
+            params.append(workspace_id)
+        scope_sql, scope_params = _scope_predicate(
+            "scope_id", scope_id=scope_id, scope_ids=scope_ids, all_scopes=all_scopes
+        )
+        sql += scope_sql
+        params.extend(scope_params)
+        with self._lock:
+            rows = self._conn.execute(sql, tuple(params)).fetchall()
+        latest: datetime | None = None
+        for row in rows:
+            moment = self._parse_iso_datetime(
+                row["occurred_at"] or row["started_at"] or row["updated_at"]
+            )
+            if moment is not None and (latest is None or moment > latest):
+                latest = moment
+        return latest
+
+    def summary_ids_for_scope(
+        self,
+        *,
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
+        limit: int = 100000,
+    ) -> list[str]:
+        """Return active, non-deleted summary ids for vector pre-filtering."""
+
+        sql = (
+            "SELECT session_id FROM session_summaries WHERE "
+            f"{_active_summary_sql('session_summaries')}"
+        )
+        params: list[Any] = []
+        if peer_id:
+            sql += " AND peer_id = ?"
+            params.append(str(peer_id))
+        if workspace_id:
+            sql += " AND workspace_id = ?"
+            params.append(str(workspace_id))
+        scope_sql, scope_params = _scope_predicate(
+            "scope_id", scope_id=scope_id, scope_ids=scope_ids, all_scopes=all_scopes
+        )
+        sql += scope_sql
+        params.extend(scope_params)
+        sql += " ORDER BY updated_at DESC LIMIT ?"
+        params.append(max(1, int(limit)))
+        with self._lock:
+            rows = self._conn.execute(sql, tuple(params)).fetchall()
+        return [str(row["session_id"]) for row in rows]
+
+    def _temporal_candidates(
+        self,
+        window: Any,
+        *,
+        vector_scores: dict[str, float] | None,
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
+    ) -> list[dict[str, Any]]:
+        start = window.start.isoformat()
+        end = window.end.isoformat()
+        sql = (
+            "SELECT * FROM session_summaries WHERE "
+            f"{_active_summary_sql('session_summaries')} AND "
+            "julianday(COALESCE(NULLIF(occurred_at, ''), NULLIF(started_at, ''), updated_at)) "
+            "BETWEEN julianday(?) AND julianday(?)"
+        )
+        params: list[Any] = [start, end]
+        if peer_id:
+            sql += " AND peer_id = ?"
+            params.append(peer_id)
+        if workspace_id:
+            sql += " AND workspace_id = ?"
+            params.append(workspace_id)
+        scope_sql, scope_params = _scope_predicate(
+            "scope_id", scope_id=scope_id, scope_ids=scope_ids, all_scopes=all_scopes
+        )
+        sql += scope_sql
+        params.extend(scope_params)
+        with self._lock:
+            rows = [dict(row) for row in self._conn.execute(sql, tuple(params)).fetchall()]
+        for row in rows:
+            session_id = str(row.get("session_id") or "")
+            if vector_scores:
+                relevance = max(0.0, float(vector_scores.get(session_id, 0.0)))
+            else:
+                relevance = 0.5
+            row["_temporal_relevance"] = relevance
+        return rows
+
+    def search_summaries_hybrid(
+        self,
+        query: str,
+        *,
+        vector_scores: dict[str, float] | None = None,
+        limit: int = 3,
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
+        weights: dict[str, float] | None = None,
+        min_match_score: float = 0.0,
+        min_vector: float = 0.0,
+        stats_out: dict[str, Any] | None = None,
+        query_vector: Sequence[float] | None = None,
+        turn_retrieval_enabled: bool = False,
+        turn_limit: int = 40,
+        turn_embedding_model: str | None = None,
+        turn_fusion_mode: str = "adaptive_blend",
+        turn_fusion_alpha_strong: float = 0.25,
+        turn_fusion_alpha_weak: float = 0.75,
+        turn_strong_summary_threshold: float = 0.60,
+        advice_fusion_alpha: float = 0.0,
+        global_coverage_gate: float = 0.72,
+        global_coverage_drop: bool = True,
+        global_answer_type_gate: bool = True,
+        global_answer_type_max_coverage: float = 1.0,
+        global_answer_type_drop: bool = False,
+        global_gate_skip_advice: bool = True,
+        global_coverage_drop_top_score: float = 0.70,
+        global_coverage_borderline_floor: float = 0.65,
+        global_coverage_borderline_top_score: float = 0.75,
+        temporal_arm_weight: float = 0.0,
+        temporal_arm_limit: int = 10,
+        temporal_bucket_count: int = 8,
+        temporal_reference: str = "",
+        temporal_min_score: float = 0.25,
+        entity_graph_weight: float = 0.0,
+        entity_graph_hops: int = 2,
+        entity_graph_seed_limit: int = 5,
+        entity_graph_limit: int = 10,
+        multilingual_fallback: bool = False,
+        multilingual_min_vector: float = 0.36,
+        multilingual_min_match: float = 0.37,
+        multilingual_high_vector: float = 0.40,
+        multilingual_high_vector_match: float = 0.30,
+        multilingual_lexical_floor: float = 0.40,
+        multilingual_lexical_min_vector: float = 0.30,
+        multilingual_candidate_match: float = 0.20,
+        multilingual_candidate_vector: float = 0.05,
+        trace_out: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Two-stage FTS5 + vector search over session summaries.
+
+        Stage 1 takes separate top-K FTS and vector pools. Stage 2 fuses their
+        ranks with RRF, adds calibrated semantic/lexical features, and applies
+        the signal-aware relevance gate.
+        """
+        terms = _query_terms(query)
+        multilingual = bool(
+            multilingual_fallback
+            and vector_scores
+            and is_indonesian_query(query)
+        )
+        max_vector = 0.0
+        max_match = 0.0
+        if not terms and not vector_scores and float(temporal_arm_weight) <= 0.0:
+            if stats_out is not None:
+                stats_out.update(
+                    {
+                        "candidates": 0,
+                        "passed": 0,
+                        "gate_dropped": 0,
+                        "top_score": 0.0,
+                        "multilingual_fallback": multilingual,
+                    }
+                )
+            return self.recent_summaries(
+                limit=limit,
+                peer_id=peer_id,
+                workspace_id=workspace_id,
+                scope_id=scope_id,
+                scope_ids=scope_ids,
+                all_scopes=all_scopes,
+            )
+        limit = max(1, min(int(limit), 50))
+        weights = {
+            "vector": 0.55,
+            "bm25": 0.30,
+            "recency": 0.15,
+            **(weights or {}),
+        }
+        trace_channels: dict[str, list[dict[str, Any]]] = {}
+        trace_candidates = [] if trace_out is not None else None
+        if trace_out is not None:
+            trace_channels = {
+                "fts5": [],
+                "vector": [],
+                "temporal": [],
+                "graph_links": [],
+            }
+            trace_out.update(
+                {
+                    "query": query,
+                    "weights": dict(weights),
+                    "channels": trace_channels,
+                    "candidates": trace_candidates,
+                }
+            )
+        if temporal_arm_weight > 0.0:
+            trace_channels["temporal"] = []
+        if entity_graph_weight > 0.0:
+            trace_channels["graph_links"] = []
+
+        # Stage 1: independent candidate pools.
+        fts_rows: list[dict[str, Any]] = []
+        if terms:
+            fts_rows = self.search_summaries(
+                query,
+                limit=CANDIDATE_POOL,
+                peer_id=peer_id,
+                workspace_id=workspace_id,
+                scope_id=scope_id,
+                scope_ids=scope_ids,
+                all_scopes=all_scopes,
+            )
+        vector_rank: dict[str, int] = {}
+        if vector_scores:
+            ranked_vectors = sorted(
+                (
+                    (str(session_id), max(0.0, float(score)))
+                    for session_id, score in vector_scores.items()
+                    if float(score) > 0.0
+                ),
+                key=lambda pair: pair[1],
+                reverse=True,
+            )[:CANDIDATE_POOL]
+            vector_rank = {
+                session_id: rank
+                for rank, (session_id, _score) in enumerate(ranked_vectors, start=1)
+            }
+        candidates: dict[str, dict[str, Any]] = {
+            str(row["session_id"]): dict(row) for row in fts_rows
+        }
+        if vector_rank:
+            ids = list(vector_rank)
+            placeholders = ",".join("?" for _ in ids)
+            sql = (
+                f"SELECT * FROM session_summaries WHERE session_id IN ({placeholders}) "
+                f"AND {_active_summary_sql('session_summaries')}"
+            )
+            params: list[Any] = list(ids)
+            if peer_id:
+                sql += " AND peer_id = ?"
+                params.append(peer_id)
+            if workspace_id:
+                sql += " AND workspace_id = ?"
+                params.append(workspace_id)
+            scope_sql, scope_params = _scope_predicate(
+                "scope_id",
+                scope_id=scope_id,
+                scope_ids=scope_ids,
+                all_scopes=all_scopes,
+            )
+            sql += scope_sql
+            params.extend(scope_params)
+            with self._lock:
+                rows = self._conn.execute(sql, tuple(params)).fetchall()
+            for row in rows:
+                candidates.setdefault(str(row["session_id"]), dict(row))
+
+        if trace_out is not None:
+            trace_channels["fts5"] = [
+                {
+                    "session_id": str(row.get("session_id") or ""),
+                    "rank": rank,
+                }
+                for rank, row in enumerate(fts_rows, start=1)
+            ]
+            trace_channels["vector"] = [
+                {
+                    "session_id": session_id,
+                    "rank": rank,
+                    "score": round(float(vector_scores.get(session_id) or 0.0), 6),
+                }
+                for rank, session_id in enumerate(vector_rank, start=1)
+            ]
+
+        # Stage 1b: turn-level candidate generation. A strong turn can rescue
+        # a session whose summary/card missed the summary pool.
+        summary_candidate_ids = set(candidates)
+        turn_info: dict[str, dict[str, Any]] = {}
+        turn_rescued: set[str] = set()
+        turn_hits: list[dict[str, Any]] = []
+        if turn_retrieval_enabled:
+            store = self._turn_store()
+            if store is not None:
+                try:
+                    turn_hits = store.search_turn_chunks(
+                        query,
+                        query_vector=query_vector,
+                        limit=max(1, int(turn_limit)),
+                        peer_id=peer_id,
+                        workspace_id=workspace_id,
+                        scope_id=scope_id,
+                        scope_ids=scope_ids,
+                        all_scopes=all_scopes,
+                        embedding_model=turn_embedding_model,
+                    )
+                except Exception:
+                    turn_hits = []
+        if turn_hits:
+            for hit in turn_hits:
+                session_id = str(hit.get("session_id") or "")
+                if not session_id or session_id in candidates:
+                    continue
+                row = self.get_summary(session_id)
+                if row is not None:
+                    candidates[session_id] = row
+                    if session_id not in summary_candidate_ids:
+                        turn_rescued.add(session_id)
+            vector_order = sorted(
+                range(len(turn_hits)),
+                key=lambda index: float(turn_hits[index].get("vector_score", 0.0)),
+                reverse=True,
+            )
+            bm25_order = sorted(
+                range(len(turn_hits)),
+                key=lambda index: float(turn_hits[index].get("bm25_score", 0.0)),
+                reverse=True,
+            )
+            vector_rank = {
+                index: rank for rank, index in enumerate(vector_order, start=1)
+            }
+            bm25_rank = {
+                index: rank for rank, index in enumerate(bm25_order, start=1)
+            }
+            now_for_turns = datetime.now(timezone.utc)
+            grouped: dict[str, list[tuple[float, dict[str, Any]]]] = {}
+            for index, hit in enumerate(turn_hits):
+                session_id = str(hit.get("session_id") or "")
+                if not session_id:
+                    continue
+                turn_vector = max(0.0, float(hit.get("vector_score", 0.0)))
+                turn_bm25 = max(0.0, float(hit.get("bm25_score", 0.0)))
+                turn_anchor = max(
+                    0.0, float(hit.get("lexical_anchor_score", 0.0))
+                )
+                turn_recency = _recency_score(hit.get("created_at"), now_for_turns)
+                turn_base = (
+                    weights["vector"] * turn_vector
+                    + weights["bm25"] * turn_bm25
+                    + weights["recency"] * turn_recency
+                )
+                turn_rrf = fused_rrf(
+                    vector_rank.get(index),
+                    bm25_rank.get(index),
+                    vector_weight=weights["vector"],
+                    bm25_weight=weights["bm25"],
+                )
+                calibrated = max(
+                    0.0,
+                    min(
+                        1.0,
+                        0.65 * turn_base + 0.25 * turn_rrf + 0.10 * turn_anchor,
+                    ),
+                )
+                grouped.setdefault(session_id, []).append((calibrated, hit))
+            for session_id, hits in grouped.items():
+                hits.sort(key=lambda pair: pair[0], reverse=True)
+                best_score, best_hit = hits[0]
+                base_score = best_score
+                clean_events = {
+                    int(hit.get("event_id") or 0)
+                    for score, hit in hits
+                    if score >= 0.35
+                }
+                clean_events.discard(0)
+                bonus = min(0.05, 0.02 * max(0, len(clean_events) - 1))
+                turn_info[session_id] = {
+                    "score": min(1.0, base_score + bonus),
+                    "count": len(clean_events),
+                    "best_vector": max(
+                        0.0, float(best_hit.get("vector_score", 0.0))
+                    ),
+                    "best_anchor": max(
+                        0.0, float(best_hit.get("lexical_anchor_score", 0.0))
+                    ),
+                    "chunk": {
+                        "event_id": int(best_hit.get("event_id") or 0),
+                        "chunk_index": int(best_hit.get("chunk_index") or 0),
+                        "role": str(best_hit.get("role") or ""),
+                        "content": str(best_hit.get("content") or ""),
+                        "created_at": str(best_hit.get("created_at") or ""),
+                        "turn_score": round(best_score, 6),
+                        "turn_vector": round(
+                            max(0.0, float(best_hit.get("vector_score", 0.0))), 6
+                        ),
+                        "turn_bm25": round(
+                            max(0.0, float(best_hit.get("bm25_score", 0.0))), 6
+                        ),
+                        "turn_anchor_hits": round(
+                            max(
+                                0.0,
+                                float(best_hit.get("lexical_anchor_score", 0.0)),
+                            ),
+                            6,
+                        ),
+                    },
+                }
+        # Stage 1c: temporal and entity-graph candidate arms. Both are
+        # local SQLite operations and are disabled unless their weight is > 0.
+        temporal_scores: dict[str, float] = {}
+        temporal_label = ""
+        if temporal_arm_weight > 0.0:
+            reference = self._parse_iso_datetime(temporal_reference)
+            if reference is None:
+                reference = self._latest_session_datetime(
+                    peer_id=peer_id,
+                    workspace_id=workspace_id,
+                    scope_id=scope_id,
+                    scope_ids=scope_ids,
+                    all_scopes=all_scopes,
+                )
+            window = parse_temporal_window(query, reference)
+            if window is not None:
+                temporal_label = window.label
+                temporal_rows = self._temporal_candidates(
+                    window,
+                    vector_scores=vector_scores,
+                    peer_id=peer_id,
+                    workspace_id=workspace_id,
+                    scope_id=scope_id,
+                    scope_ids=scope_ids,
+                    all_scopes=all_scopes,
+                )
+                selected_temporal = select_with_temporal_coverage(
+                    temporal_rows,
+                    window.start,
+                    window.end,
+                    max(1, int(temporal_arm_limit)),
+                    buckets=max(1, int(temporal_bucket_count)),
+                    date_getter=lambda row: self._parse_iso_datetime(
+                        str(
+                            row.get("occurred_at")
+                            or row.get("started_at")
+                            or row.get("updated_at")
+                            or ""
+                        )
+                    ),
+                    relevance_getter=lambda row: float(
+                        row.get("_temporal_relevance", 0.0)
+                    ),
+                )
+                for row in selected_temporal:
+                    session_id = str(row.get("session_id") or "")
+                    if not session_id:
+                        continue
+                    moment = self._parse_iso_datetime(
+                        str(
+                            row.get("occurred_at")
+                            or row.get("started_at")
+                            or row.get("updated_at")
+                            or ""
+                        )
+                    )
+                    proximity = window.proximity(moment) if moment else 0.0
+                    relevance = float(row.get("_temporal_relevance", 0.0))
+                    temporal_scores[session_id] = max(
+                        temporal_scores.get(session_id, 0.0),
+                        max(0.0, min(1.0, 0.5 * relevance + 0.5 * proximity)),
+                    )
+                    candidates.setdefault(session_id, row)
+
+        graph_scores: dict[str, float] = {}
+        if entity_graph_weight > 0.0:
+            graph = self._session_graph()
+            count_row = self._conn.execute(
+                "SELECT COUNT(*) AS n, COALESCE(MAX(updated_at), '') AS max_updated "
+                "FROM session_summaries"
+            ).fetchone()
+            count = int(count_row["n"] or 0) if count_row is not None else 0
+            max_updated = str(count_row["max_updated"] or "") if count_row is not None else ""
+            if graph.is_stale(count, max_updated):
+                summary_rows = [
+                    dict(row)
+                    for row in self._conn.execute(
+                        "SELECT * FROM session_summaries"
+                    ).fetchall()
+                ]
+                graph.ensure_index(summary_rows)
+            fts_rank = {
+                str(row["session_id"]): rank
+                for rank, row in enumerate(fts_rows, start=1)
+            }
+            seed_ids = sorted(
+                candidates,
+                key=lambda sid: min(
+                    vector_rank.get(sid, 999), fts_rank.get(sid, 999)
+                ),
+            )[: max(1, int(entity_graph_seed_limit))]
+            graph_scores = graph.search(
+                query,
+                seed_ids,
+                limit=max(1, int(entity_graph_limit)),
+                hops=max(1, int(entity_graph_hops)),
+                peer_id=peer_id,
+                workspace_id=workspace_id,
+                scope_ids=scope_ids,
+                all_scopes=all_scopes,
+            )
+            for session_id in graph_scores:
+                if session_id in candidates:
+                    continue
+                row = self.get_summary(session_id)
+                if row is not None:
+                    candidates[session_id] = row
+        if trace_out is not None:
+            trace_channels["temporal"] = [
+                {"session_id": key, "score": round(float(value), 6), "label": temporal_label}
+                for key, value in sorted(
+                    temporal_scores.items(), key=lambda item: item[1], reverse=True
+                )
+            ]
+            trace_channels["graph_links"] = [
+                {"session_id": key, "score": round(float(value), 6)}
+                for key, value in sorted(
+                    graph_scores.items(), key=lambda item: item[1], reverse=True
+                )
+            ]
+            trace_out["turn_candidates"] = [
+                {
+                    "session_id": key,
+                    "score": round(float(value.get("score") or 0.0), 6),
+                    "count": int(value.get("count") or 0),
+                }
+                for key, value in turn_info.items()
+            ]
+            trace_out["temporal_label"] = temporal_label
+
+        if not candidates:
+            if stats_out is not None:
+                stats_out.update(
+                    {
+                        "candidates": 0,
+                        "passed": 0,
+                        "gate_dropped": 0,
+                        "top_score": 0.0,
+                        "multilingual_fallback": multilingual,
+                    }
+                )
+            return []
+
+        # Stage 2: RRF + calibrated features + exact lexical anchors.
+        candidate_count = len(candidates)
+        gate_dropped = 0
+        now = datetime.now(timezone.utc)
+        bm25_rank = {
+            str(row["session_id"]): rank
+            for rank, row in enumerate(fts_rows, start=1)
+        }
+        fts_magnitudes = [
+            abs(float(row["rank"]))
+            for row in fts_rows
+            if row.get("rank") is not None
+        ]
+        max_bm25 = max(fts_magnitudes) if fts_magnitudes else 0.0
+        candidate_texts = [
+            " ".join(
+                str(row.get(field) or "")
+                for field in ("title", "card", "summary", "topics")
+            )
+            for row in candidates.values()
+        ]
+        anchors = extract_query_anchors(query, candidate_texts)
+        scored: list[dict[str, Any]] = []
+        for session_id, row in candidates.items():
+            rank = row.get("rank")
+            bm25_score = 0.0
+            if rank is not None and max_bm25 > 0.0:
+                try:
+                    bm25_score = min(1.0, abs(float(rank)) / max_bm25)
+                except (TypeError, ValueError):
+                    bm25_score = 0.0
+            vector_score = (
+                max(0.0, float(vector_scores.get(session_id, 0.0)))
+                if vector_scores
+                else 0.0
+            )
+            recency = _recency_score(row.get("updated_at"), now)
+            rrf_score = fused_rrf(
+                vector_rank.get(session_id),
+                bm25_rank.get(session_id),
+                vector_weight=weights["vector"],
+                bm25_weight=weights["bm25"],
+            )
+            anchor_score = anchor_match_score(
+                " ".join(
+                    str(row.get(field) or "")
+                    for field in ("title", "card", "summary", "topics")
+                ),
+                anchors,
+            )
+            base = (
+                weights["vector"] * vector_score
+                + weights["bm25"] * bm25_score
+                + weights["recency"] * recency
+            )
+            match_score = max(
+                0.0,
+                min(1.0, 0.65 * base + 0.25 * rrf_score + 0.10 * anchor_score),
+            )
+            row["bm25_score"] = round(bm25_score, 6)
+            row["vector_score"] = round(vector_score, 6)
+            row["rrf_score"] = round(rrf_score, 6)
+            row["anchor_score"] = round(anchor_score, 6)
+            row["summary_card_score"] = round(match_score, 6)
+            info = turn_info.get(session_id)
+            gate_match = match_score
+            if info is not None:
+                turn_score = float(info["score"])
+                if turn_fusion_mode == "summary_only":
+                    fused_score = match_score
+                elif turn_fusion_mode == "adaptive_blend":
+                    if turn_score > match_score:
+                        alpha = (
+                            float(turn_fusion_alpha_strong)
+                            if match_score >= float(turn_strong_summary_threshold)
+                            else float(turn_fusion_alpha_weak)
+                        )
+                        if (
+                            float(advice_fusion_alpha) >= 0.0
+                            and is_advice_query(query)
+                        ):
+                            alpha = float(advice_fusion_alpha)
+                        fused_score = match_score + alpha * (
+                            turn_score - match_score
+                        )
+                    else:
+                        fused_score = match_score
+                else:
+                    fused_score = max(match_score, turn_score)
+                row["match_score"] = round(fused_score, 6)
+                row["turn_maxp_score"] = round(turn_score, 6)
+                row["turn_hits"] = int(info["count"])
+                row["best_turn_chunk"] = info["chunk"]
+                row["rescued_by_turn"] = session_id in turn_rescued
+                gate_match = fused_score
+                gate_vector = max(vector_score, float(info["best_vector"]))
+                gate_anchor = max(anchor_score, float(info["best_anchor"]))
+                if turn_fusion_mode == "summary_only":
+                    gate_match = match_score
+                    gate_vector = vector_score
+                    gate_anchor = anchor_score
+            else:
+                # No-penalty fallback: sessions without indexed turn chunks
+                # keep the base summary/card score without a turn penalty.
+                row["match_score"] = round(match_score, 6)
+                row["turn_maxp_score"] = 0.0
+                row["turn_hits"] = 0
+                row["best_turn_chunk"] = None
+                row["rescued_by_turn"] = False
+                gate_vector = vector_score
+                gate_anchor = anchor_score
+            graph_score = float(graph_scores.get(session_id, 0.0))
+            temporal_score = float(temporal_scores.get(session_id, 0.0))
+            boost = (
+                max(0.0, float(entity_graph_weight)) * graph_score
+                + max(0.0, float(temporal_arm_weight)) * temporal_score
+            )
+            if boost > 0.0:
+                boosted = float(row.get("match_score", 0.0)) + boost * (
+                    1.0 - float(row.get("match_score", 0.0))
+                )
+                row["match_score"] = round(min(1.0, boosted), 6)
+                gate_match = max(gate_match, float(row["match_score"]))
+            row["graph_score"] = round(graph_score, 6)
+            row["temporal_score"] = round(temporal_score, 6)
+            if multilingual:
+                candidate_ok = (
+                    gate_match >= float(multilingual_candidate_match)
+                    and gate_vector >= float(multilingual_candidate_vector)
+                )
+            else:
+                candidate_ok = passes_signal_gate(
+                    match_score=gate_match,
+                    vector_score=gate_vector,
+                    anchor_score=gate_anchor,
+                    anchors=anchors,
+                    min_match_score=min_match_score,
+                    min_vector=min_vector,
+                )
+            row["temporal_admitted"] = False
+            if (
+                not candidate_ok
+                and temporal_score >= max(0.0, float(temporal_min_score))
+            ):
+                # Temporal SQL matches are admitted on their own calibrated
+                # arm; they may have no vector hit at all.  This remains
+                # bounded by window proximity and the temporal coverage cap.
+                candidate_ok = True
+                row["temporal_admitted"] = True
+            if trace_out is not None:
+                trace_candidates.append(
+                    {
+                        "session_id": session_id,
+                        "status": "passed" if candidate_ok else "dropped",
+                        "reason": "" if candidate_ok else "below_score_floor",
+                        "channels": {
+                            "fts5_rank": bm25_rank.get(session_id),
+                            "vector_rank": vector_rank.get(session_id),
+                            "vector_score": round(vector_score, 6),
+                            "bm25_score": round(bm25_score, 6),
+                        },
+                        "rrf_score": round(rrf_score, 6),
+                        "modifiers": {
+                            "recency": round(recency, 6),
+                            "graph": round(graph_score, 6),
+                            "temporal": round(temporal_score, 6),
+                        },
+                        "match_score": round(
+                            float(row.get("match_score") or 0.0), 6
+                        ),
+                        "turn_maxp_score": round(
+                            float(row.get("turn_maxp_score") or 0.0), 6
+                        ),
+                        "title": str(row.get("title") or "")[:160],
+                    }
+                )
+            if not candidate_ok:
+                gate_dropped += 1
+                continue
+            scored.append(row)
+        if not multilingual and (
+            float(min_match_score) > 0.0 or float(min_vector) > 0.0
+        ):
+            scored = apply_relative_margin(scored)
+        scored.sort(key=lambda row: row["match_score"], reverse=True)
+        global_gate_active = (
+            global_coverage_gate > 0.0 or global_answer_type_gate
+        ) and not (global_gate_skip_advice and is_advice_query(query))
+        if global_gate_active and scored:
+            evidence_text = " ".join(
+                " ".join(
+                    str(row.get(field) or "")
+                    for field in ("title", "card", "summary")
+                )
+                + " "
+                + str((row.get("best_turn_chunk") or {}).get("content") or "")
+                for row in scored[: max(1, int(limit))]
+            )
+            if multilingual:
+                top_rows = scored[: max(1, int(limit))]
+                max_vector = max(
+                    (float(row.get("vector_score", 0.0)) for row in top_rows),
+                    default=0.0,
+                )
+                max_match = max(
+                    (float(row.get("match_score", 0.0)) for row in top_rows),
+                    default=0.0,
+                )
+                semantic_ok = semantic_fallback_admits(
+                    max_vector,
+                    max_match,
+                    min_vector=float(multilingual_min_vector),
+                    min_match=float(multilingual_min_match),
+                    high_vector=float(multilingual_high_vector),
+                    high_vector_match=float(multilingual_high_vector_match),
+                )
+                lexical_coverage = evidence_coverage(query, evidence_text)
+                lexical_ok = (
+                    lexical_coverage >= float(multilingual_lexical_floor)
+                    and max_vector >= float(multilingual_lexical_min_vector)
+                )
+                if not (semantic_ok or lexical_ok):
+                    temporal_kept = [
+                        row for row in scored if row.get("temporal_admitted")
+                    ]
+                    scored = temporal_kept[:limit]
+            else:
+                combined_coverage = evidence_coverage(query, evidence_text)
+                coverage_ok = (
+                    global_coverage_gate <= 0.0
+                    or combined_coverage >= float(global_coverage_gate)
+                )
+                if (
+                    not coverage_ok
+                    and global_coverage_drop_top_score > 0.0
+                    and scored
+                ):
+                    top_row = scored[0]
+                    top_score = max(
+                        float(top_row.get("summary_card_score", 0.0)),
+                        float(top_row.get("turn_maxp_score", 0.0)),
+                    )
+                    if combined_coverage < float(global_coverage_borderline_floor):
+                        if top_score >= float(global_coverage_drop_top_score):
+                            coverage_ok = True
+                    elif global_coverage_borderline_top_score > 0.0:
+                        if top_score >= float(
+                            global_coverage_borderline_top_score
+                        ):
+                            coverage_ok = True
+                answer_ok = (
+                    not global_answer_type_gate
+                    or combined_coverage > float(global_answer_type_max_coverage)
+                    or answer_type_satisfied(query, evidence_text)
+                )
+                if not coverage_ok or not answer_ok:
+                    drop = (not coverage_ok and global_coverage_drop) or (
+                        not answer_ok and global_answer_type_drop
+                    )
+                    if drop:
+                        temporal_kept = [
+                            row for row in scored if row.get("temporal_admitted")
+                        ]
+                        scored = temporal_kept[:limit]
+                    else:
+                        filtered: list[dict[str, Any]] = []
+                        for row in scored:
+                            if (
+                                float(row.get("turn_maxp_score", 0.0))
+                                > float(row.get("summary_card_score", 0.0))
+                                or row.get("rescued_by_turn")
+                            ):
+                                summary_score = float(
+                                    row.get("summary_card_score", 0.0)
+                                )
+                                if not passes_signal_gate(
+                                    match_score=summary_score,
+                                    vector_score=float(row.get("vector_score", 0.0)),
+                                    anchor_score=float(row.get("anchor_score", 0.0)),
+                                    anchors=anchors,
+                                    min_match_score=min_match_score,
+                                    min_vector=min_vector,
+                                ):
+                                    continue
+                                row["match_score"] = round(summary_score, 6)
+                                row["turn_maxp_score"] = 0.0
+                                row["best_turn_chunk"] = None
+                                row["turn_hits"] = 0
+                                row["rescued_by_turn"] = False
+                            filtered.append(row)
+                        scored = filtered
+        selected = scored[:limit]
+        if stats_out is not None:
+            stats_out.update(
+                {
+                    "candidates": candidate_count,
+                    "passed": len(scored),
+                    "gate_dropped": max(0, candidate_count - len(scored)),
+                    "top_score": float(selected[0]["match_score"]) if selected else 0.0,
+                    "turn_candidates": len(turn_info),
+                    "turn_rescued": sum(
+                        1 for row in scored if row.get("rescued_by_turn")
+                    ),
+                    "turn_fused": sum(
+                        1
+                        for row in scored
+                        if float(row.get("turn_maxp_score", 0.0))
+                        > float(row.get("summary_card_score", 0.0))
+                    ),
+                    "temporal_candidates": len(temporal_scores),
+                    "temporal_window": temporal_label,
+                    "graph_candidates": len(graph_scores),
+                    "multilingual_fallback": multilingual,
+                    "multilingual_max_vector": (
+                        round(max_vector, 6) if multilingual else 0.0
+                    ),
+                    "multilingual_max_match": (
+                        round(max_match, 6) if multilingual else 0.0
+                    ),
+                }
+            )
+        if trace_out is not None:
+            trace_out.update(
+                {
+                    "candidate_count": candidate_count,
+                    "passed": len(scored),
+                    "gate_dropped": max(0, candidate_count - len(scored)),
+                    "selected_ids": [
+                        str(row.get("session_id") or "") for row in selected
+                    ],
+                }
+            )
+        return selected
+
+    # -- deletion and retention -------------------------------------------
+
+    def is_session_deleted(self, session_id: str) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM deleted_sessions WHERE session_id = ?",
+                (str(session_id or ""),),
+            ).fetchone()
+        return row is not None
+
+    def list_deleted_sessions(
+        self,
+        *,
+        limit: int = 100,
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
+    ) -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit), 10000))
+        sql = "SELECT * FROM deleted_sessions WHERE 1=1"
+        params: list[Any] = []
+        if peer_id:
+            sql += " AND peer_id = ?"
+            params.append(str(peer_id))
+        if workspace_id:
+            sql += " AND workspace_id = ?"
+            params.append(str(workspace_id))
+        scope_sql, scope_params = _scope_predicate(
+            "scope_id", scope_id=scope_id, scope_ids=scope_ids, all_scopes=all_scopes
+        )
+        sql += scope_sql
+        params.extend(scope_params)
+        sql += " ORDER BY deleted_at DESC, session_id DESC LIMIT ?"
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(sql, tuple(params)).fetchall()
+        return [dict(row) for row in rows]
+
+    def deleted_session_count(
+        self,
+        *,
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
+    ) -> int:
+        sql = "SELECT COUNT(*) AS n FROM deleted_sessions WHERE 1=1"
+        params: list[Any] = []
+        if peer_id:
+            sql += " AND peer_id = ?"
+            params.append(str(peer_id))
+        if workspace_id:
+            sql += " AND workspace_id = ?"
+            params.append(str(workspace_id))
+        scope_sql, scope_params = _scope_predicate(
+            "scope_id", scope_id=scope_id, scope_ids=scope_ids, all_scopes=all_scopes
+        )
+        sql += scope_sql
+        params.extend(scope_params)
+        with self._lock:
+            row = self._conn.execute(sql, tuple(params)).fetchone()
+        return int(row["n"] if row is not None else 0)
+
+    def soft_delete_session(
+        self,
+        session_id: str,
+        *,
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+    ) -> dict[str, Any]:
+        """Move a session to Trash without touching its events or facts."""
+
+        sid = str(session_id or "").strip()
+        if not sid:
+            raise ValueError("session_id is required")
+        existing = self.get_summary(sid, include_deleted=True)
+        with self._lock:
+            event_count = int(
+                self._conn.execute(
+                    "SELECT COUNT(*) AS n FROM events WHERE session_id = ?",
+                    (sid,),
+                ).fetchone()["n"]
+            )
+        if existing is None and event_count == 0:
+            return {"status": "not_found", "session_id": sid}
+        now = utc_now()
+        title = str(
+            (existing or {}).get("title")
+            or (existing or {}).get("summary")
+            or f"Session {sid}"
+        )
+        summary = str((existing or {}).get("summary") or "")
+        peer = str((existing or {}).get("peer_id") or peer_id or "local-user")
+        workspace = str(
+            (existing or {}).get("workspace_id") or workspace_id or "hermes"
+        )
+        scope = str((existing or {}).get("scope_id") or scope_id or "")
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO deleted_sessions (
+                    session_id, peer_id, workspace_id, scope_id,
+                    title, summary, deleted_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    peer_id = excluded.peer_id,
+                    workspace_id = excluded.workspace_id,
+                    scope_id = excluded.scope_id,
+                    title = excluded.title,
+                    summary = excluded.summary,
+                    deleted_at = excluded.deleted_at
+                """,
+                (sid, peer, workspace, scope, title[:200], summary, now),
+            )
+            self._conn.execute(
+                "UPDATE session_summaries SET deleted_at = ? "
+                "WHERE session_id = ? AND deleted_at IS NULL",
+                (now, sid),
+            )
+        return {
+            "status": "trashed",
+            "session_id": sid,
+            "title": title,
+            "deleted_at": now,
+        }
+
+    def restore_session(self, session_id: str) -> dict[str, Any]:
+        sid = str(session_id or "").strip()
+        if not sid:
+            raise ValueError("session_id is required")
+        with self._lock:
+            tombstone = self._conn.execute(
+                "SELECT * FROM deleted_sessions WHERE session_id = ?", (sid,)
+            ).fetchone()
+        summary = self.get_summary(sid, include_deleted=True)
+        if tombstone is None and not (summary and summary.get("deleted_at")):
+            return {"status": "not_found", "session_id": sid}
+        now = utc_now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                "DELETE FROM deleted_sessions WHERE session_id = ?", (sid,)
+            )
+            self._conn.execute(
+                "UPDATE session_summaries SET deleted_at = NULL, updated_at = ? "
+                "WHERE session_id = ?",
+                (now, sid),
+            )
+        title = str(
+            (tombstone["title"] if tombstone is not None else "")
+            or (summary or {}).get("title")
+            or f"Session {sid}"
+        )
+        return {"status": "restored", "session_id": sid, "title": title}
+
+    def purge_session(
+        self, session_id: str, *, include_facts: bool = False
+    ) -> dict[str, Any]:
+        """Remove events and the summary for one session.
+
+        Facts are durable and stay by default. With ``include_facts=True``,
+        hard-delete only facts whose ``source_event_id`` points at an event
+        from this session.
+        """
+
+        sid = str(session_id or "").strip()
+        if not sid:
+            raise ValueError("session_id is required")
+        with self._lock, self._conn:
+            event_rows = self._conn.execute(
+                "SELECT id FROM events WHERE session_id = ?", (sid,)
+            ).fetchall()
+            event_ids = [int(row["id"]) for row in event_rows]
+            facts_deleted = 0
+            fact_embeddings_deleted = 0
+            if include_facts and event_ids:
+                placeholders = ",".join("?" for _ in event_ids)
+                fact_rows = self._conn.execute(
+                    f"SELECT id FROM facts WHERE source_event_id IN ({placeholders})",
+                    tuple(event_ids),
+                ).fetchall()
+                fact_ids = [int(row["id"]) for row in fact_rows]
+                if fact_ids:
+                    fact_placeholders = ",".join("?" for _ in fact_ids)
+                    self._conn.execute(
+                        f"DELETE FROM fact_history WHERE fact_id IN ({fact_placeholders})",
+                        tuple(fact_ids),
+                    )
+                    fact_embeddings_deleted = self._conn.execute(
+                        "DELETE FROM embeddings WHERE owner_type = 'fact' "
+                        f"AND owner_id IN ({fact_placeholders})",
+                        tuple(str(fact_id) for fact_id in fact_ids),
+                    ).rowcount
+                    self._conn.execute(
+                        f"DELETE FROM facts WHERE id IN ({fact_placeholders})",
+                        tuple(fact_ids),
+                    )
+                    facts_deleted = len(fact_ids)
+            chunks_cursor = self._conn.execute(
+                "DELETE FROM event_chunks WHERE session_id = ?", (sid,)
+            )
+            observations_cursor = self._conn.execute(
+                "DELETE FROM observations WHERE session_id = ?", (sid,)
+            )
+            summary_cursor = self._conn.execute(
+                "DELETE FROM session_summaries WHERE session_id = ?", (sid,)
+            )
+            embeddings_cursor = self._conn.execute(
+                "DELETE FROM embeddings WHERE owner_type = 'summary' AND owner_id = ?",
+                (sid,),
+            )
+            trash_cursor = self._conn.execute(
+                "DELETE FROM deleted_sessions WHERE session_id = ?", (sid,)
+            )
+            graph_entities_deleted = 0
+            graph_table = self._conn.execute(
+                "SELECT 1 FROM sqlite_master "
+                "WHERE type = 'table' AND name = 'session_entities'"
+            ).fetchone()
+            if graph_table is not None:
+                graph_entities_deleted = self._conn.execute(
+                    "DELETE FROM session_entities WHERE session_id = ?", (sid,)
+                ).rowcount
+            events_cursor = self._conn.execute(
+                "DELETE FROM events WHERE session_id = ?", (sid,)
+            )
+        return {
+            "session_id": sid,
+            "events_deleted": max(0, int(events_cursor.rowcount)),
+            "summaries_deleted": max(0, int(summary_cursor.rowcount)),
+            "facts_deleted": facts_deleted,
+            "turn_chunks_deleted": max(0, int(chunks_cursor.rowcount)),
+            "observations_deleted": max(0, int(observations_cursor.rowcount)),
+            "embeddings_deleted": max(0, int(embeddings_cursor.rowcount))
+            + max(0, int(fact_embeddings_deleted)),
+            "trash_entries_deleted": max(0, int(trash_cursor.rowcount)),
+            "graph_entities_deleted": max(0, int(graph_entities_deleted)),
+        }
+
+    def purge_sessions(
+        self, session_ids: Iterable[str], *, include_facts: bool = False
+    ) -> dict[str, Any]:
+        result = {
+            "sessions": 0,
+            "events_deleted": 0,
+            "summaries_deleted": 0,
+            "facts_deleted": 0,
+            "turn_chunks_deleted": 0,
+            "observations_deleted": 0,
+            "embeddings_deleted": 0,
+            "trash_entries_deleted": 0,
+            "graph_entities_deleted": 0,
+        }
+        for session_id in sorted(
+            {str(item).strip() for item in session_ids if str(item).strip()}
+        ):
+            row = self.purge_session(session_id, include_facts=include_facts)
+            if row["events_deleted"] or row["summaries_deleted"]:
+                result["sessions"] += 1
+            for key in (
+                "events_deleted",
+                "summaries_deleted",
+                "facts_deleted",
+                "turn_chunks_deleted",
+                "observations_deleted",
+                "embeddings_deleted",
+                "trash_entries_deleted",
+                "graph_entities_deleted",
+            ):
+                result[key] += int(row.get(key, 0))
+        return result
+
+    def prune_events(
+        self, *, older_than_days: int = 0, max_events: int = 0
+    ) -> dict[str, Any]:
+        """Delete old events by age or keep only the newest ``max_events``."""
+
+        older_than_days = max(0, int(older_than_days))
+        max_events = max(0, int(max_events))
+        age_deleted = 0
+        cap_deleted = 0
+        with self._lock, self._conn:
+            if older_than_days > 0:
+                cutoff = (
+                    datetime.now(timezone.utc) - timedelta(days=older_than_days)
+                ).isoformat(timespec="seconds")
+                cursor = self._conn.execute(
+                    "DELETE FROM events WHERE created_at < ?", (cutoff,)
+                )
+                age_deleted = max(0, int(cursor.rowcount))
+            if max_events > 0:
+                row = self._conn.execute(
+                    "SELECT id FROM events ORDER BY id DESC LIMIT 1 OFFSET ?",
+                    (max_events,),
+                ).fetchone()
+                if row is not None:
+                    cursor = self._conn.execute(
+                        "DELETE FROM events WHERE id <= ?", (int(row["id"]),)
+                    )
+                    cap_deleted = max(0, int(cursor.rowcount))
+        return {
+            "events_deleted": age_deleted + cap_deleted,
+            "age_deleted": age_deleted,
+            "cap_deleted": cap_deleted,
+        }
+
+    # -- backfill ----------------------------------------------------------
+
+    def backfill_state_db(
+        self, state_db_path: str | Path, *, force: bool = False
+    ) -> dict[str, Any]:
+        state_path = Path(state_db_path).expanduser()
+        if not state_path.exists():
+            return {"status": "missing_state_db", "events_inserted": 0, "summaries": 0}
+        with self._lock:
+            marker = self._conn.execute(
+                "SELECT value FROM meta WHERE key = ?", (BACKFILL_MARKER,)
+            ).fetchone()
+        if marker is not None and not force:
+            return {"status": "already_backfilled", "events_inserted": 0, "summaries": 0}
+
+        state = sqlite3.connect(f"file:{state_path}?mode=ro", uri=True)
+        state.row_factory = sqlite3.Row
+        events_inserted = 0
+        summaries = 0
+        try:
+            sessions = state.execute(
+                "SELECT id, title, started_at, ended_at, last_activity_at "
+                "FROM sessions ORDER BY started_at"
+            ).fetchall()
+            for session in sessions:
+                session_id = str(session["id"] or "")
+                if not session_id:
+                    continue
+                message_rows = state.execute(
+                    """
+                    SELECT id, role, content, timestamp
+                    FROM messages
+                    WHERE session_id = ?
+                      AND role IN ('user', 'assistant')
+                      AND active = 1
+                      AND content IS NOT NULL
+                      AND length(trim(content)) > 0
+                    ORDER BY timestamp, id
+                    """,
+                    (session_id,),
+                ).fetchall()
+                clean = _clean_state_messages(message_rows)
+                existing = self._conn.execute(
+                    "SELECT COUNT(*) AS n FROM events WHERE session_id = ?",
+                    (session_id,),
+                ).fetchone()["n"]
+                if int(existing) == 0:
+                    events_inserted += self._insert_state_events(session_id, message_rows)
+
+                event_rows = self._conn.execute(
+                    """
+                    SELECT role, content, created_at
+                    FROM events
+                    WHERE session_id = ? AND role IN ('user', 'assistant')
+                    ORDER BY created_at, id
+                    """,
+                    (session_id,),
+                ).fetchall()
+                local_clean = _clean_event_messages(event_rows)
+                if not clean and not local_clean:
+                    continue
+                use_local = len(local_clean) >= len(clean)
+                selected = local_clean if use_local else clean
+                if not selected:
+                    continue
+
+                title = redact_secrets(normalize_text(session["title"]))[:160]
+                if not title:
+                    title = title_from_messages(selected)
+                summary, topics = build_summary(selected, title=title)
+                if not summary:
+                    continue
+                if use_local:
+                    started = str(selected[0].get("timestamp") or utc_now())
+                    ended = str(selected[-1].get("timestamp") or started)
+                else:
+                    started = _iso_from_timestamp(session["started_at"], utc_now())
+                    last_message = selected[-1].get("timestamp", "")
+                    ended = _iso_from_timestamp(
+                        session["ended_at"],
+                        _iso_from_timestamp(
+                            session["last_activity_at"], last_message or started
+                        ),
+                    )
+                self.upsert_summary(
+                    session_id,
+                    summary,
+                    title=title,
+                    topics=topics,
+                    message_count=len(selected),
+                    started_at=started,
+                    ended_at=ended,
+                    source="backfill",
+                )
+                summaries += 1
+
+            with self._lock, self._conn:
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                    (
+                        BACKFILL_MARKER,
+                        json.dumps(
+                            {
+                                "at": utc_now(),
+                                "events_inserted": events_inserted,
+                                "summaries": summaries,
+                            },
+                            ensure_ascii=False,
+                        ),
+                    ),
+                )
+        finally:
+            state.close()
+        return {
+            "status": "ok",
+            "events_inserted": events_inserted,
+            "summaries": summaries,
+        }
+
+    def _insert_state_events(
+        self, session_id: str, message_rows: Sequence[sqlite3.Row]
+    ) -> int:
+        rows: list[tuple[str, str, str, str, str, str]] = []
+        for message in message_rows:
+            text = redact_secrets(
+                normalize_text(_message_text(message["content"]))
+            )
+            if not text:
+                continue
+            created = _iso_from_timestamp(message["timestamp"], utc_now())
+            rows.append(
+                (
+                    session_id,
+                    f"state:{int(message['id'])}",
+                    str(message["role"]),
+                    text,
+                    content_hash(text),
+                    created,
+                )
+            )
+        inserted = 0
+        with self._lock, self._conn:
+            for row in rows:
+                cursor = self._conn.execute(
+                    """
+                    INSERT OR IGNORE INTO events (
+                        session_id, turn_id, role, content, content_hash, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    row,
+                )
+                if cursor.rowcount > 0:
+                    inserted += 1
+        return inserted
+
+    def stats(self) -> dict[str, Any]:
+        active_event = (
+            "NOT EXISTS (SELECT 1 FROM deleted_sessions d "
+            "WHERE d.session_id = events.session_id)"
+        )
+        with self._lock:
+            events = self._conn.execute(
+                f"SELECT COUNT(*) AS n FROM events WHERE {active_event}"
+            ).fetchone()["n"]
+            summaries = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM session_summaries "
+                f"WHERE {_active_summary_sql('session_summaries')}"
+            ).fetchone()["n"]
+            sessions = self._conn.execute(
+                "SELECT COUNT(DISTINCT session_id) AS n FROM events "
+                f"WHERE {active_event}"
+            ).fetchone()["n"]
+            oldest_event = self._conn.execute(
+                f"SELECT MIN(created_at) AS value FROM events WHERE {active_event}"
+            ).fetchone()["value"]
+            newest_event = self._conn.execute(
+                f"SELECT MAX(created_at) AS value FROM events WHERE {active_event}"
+            ).fetchone()["value"]
+            summaries_without_events = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM session_summaries s "
+                "WHERE NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id = s.session_id) "
+                f"AND {_active_summary_sql('s')}"
+            ).fetchone()["n"]
+            deleted_sessions = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM deleted_sessions"
+            ).fetchone()["n"]
+        return {
+            "events": int(events),
+            "session_summaries": int(summaries),
+            "sessions_with_events": int(sessions),
+            "summaries_without_events": int(summaries_without_events),
+            "sessions_deleted": int(deleted_sessions),
+            "deleted_sessions": int(deleted_sessions),
+            "oldest_event": oldest_event,
+            "newest_event": newest_event,
+        }
+
+
+def _query_terms(query: str) -> list[str]:
+    try:
+        from .store import query_terms
+    except ImportError:
+        from store import query_terms
+
+    return query_terms(query, limit=10)
+
+
+def _clean_state_messages(
+    message_rows: Sequence[sqlite3.Row],
+) -> list[dict[str, str]]:
+    clean: list[dict[str, str]] = []
+    for message in message_rows:
+        role = str(message["role"] or "").strip().lower()
+        if role not in {"user", "assistant"}:
+            continue
+        text = redact_secrets(normalize_text(_message_text(message["content"])))
+        if not text:
+            continue
+        clean.append(
+            {
+                "role": role,
+                "content": text,
+                "timestamp": _iso_from_timestamp(message["timestamp"], utc_now()),
+            }
+        )
+    return clean
+
+
+def _clean_event_messages(
+    event_rows: Sequence[sqlite3.Row],
+) -> list[dict[str, str]]:
+    clean: list[dict[str, str]] = []
+    for event in event_rows:
+        role = str(event["role"] or "").strip().lower()
+        if role not in {"user", "assistant"}:
+            continue
+        text = redact_secrets(normalize_text(_message_text(event["content"])))
+        if not text:
+            continue
+        clean.append(
+            {
+                "role": role,
+                "content": text,
+                "timestamp": str(event["created_at"] or utc_now()),
+            }
+        )
+    return clean

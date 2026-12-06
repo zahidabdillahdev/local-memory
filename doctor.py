@@ -1,0 +1,1701 @@
+"""Read-only diagnostics and safe repairs for local-memory.
+
+Checks are read-only.  Explicit ``--fix`` repairs are limited to Python
+packages, file permissions, missing checksum sidecars, and removing orphaned
+``fact_links`` / ``fact_outcomes`` rows that point to nonexistent facts.
+"""
+
+from __future__ import annotations
+
+import http.client
+import importlib.util
+import json
+import os
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Iterable
+from urllib.parse import urlparse
+
+try:
+    from .embeddings import _safe_url, resolve_secret_value
+    from .hardening import (
+        checksum_path_for,
+        chmod_private,
+        sha256_file,
+        verify_checksum,
+    )
+    from .maintenance import resolve_backup_dir
+except ImportError:  # direct import from the plugin directory
+    from embeddings import _safe_url, resolve_secret_value
+    from hardening import (
+        checksum_path_for,
+        chmod_private,
+        sha256_file,
+        verify_checksum,
+    )
+    from maintenance import resolve_backup_dir
+
+EXPECTED_PLUGIN_VERSION = "1.0.0"
+EXPECTED_SCHEMA_VERSION = 21
+MIN_PYTHON = (3, 10)
+MIN_RICH = "13.7"
+MIN_TEXTUAL = "0.86"
+
+OK = "ok"
+WARN = "warn"
+FAIL = "fail"
+
+
+@dataclass
+class Check:
+    id: str
+    category: str
+    name: str
+    status: str
+    message: str
+    details: dict[str, Any] = field(default_factory=dict)
+    repairable: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "category": self.category,
+            "name": self.name,
+            "status": self.status,
+            "message": self.message,
+            "details": self.details,
+            "repairable": self.repairable,
+        }
+
+
+@dataclass
+class DoctorReport:
+    checks: list[Check]
+    repairs: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def summary(self) -> dict[str, int]:
+        counts = {OK: 0, WARN: 0, FAIL: 0}
+        for check in self.checks:
+            counts[check.status] = counts.get(check.status, 0) + 1
+        return counts
+
+    @property
+    def status(self) -> str:
+        counts = self.summary
+        if counts[FAIL]:
+            return FAIL
+        if counts[WARN]:
+            return WARN
+        return OK
+
+    @property
+    def exit_code(self) -> int:
+        return 1 if self.summary[FAIL] else 0
+
+    @property
+    def repairable(self) -> bool:
+        return any(check.repairable for check in self.checks)
+
+    @property
+    def embedding_status(self) -> str:
+        for check in self.checks:
+            if check.id == "embedding:status":
+                return str(check.details.get("embedding_status") or "")
+        return ""
+
+    @property
+    def hermes_version(self) -> str:
+        for check in self.checks:
+            if check.id == "runtime:hermes":
+                return str(check.details.get("hermes_version") or "")
+        return ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "summary": self.summary,
+            "embedding_status": self.embedding_status,
+            "hermes_version": self.hermes_version,
+            "checks": [check.to_dict() for check in self.checks],
+            "repairs": self.repairs,
+            "next_steps": next_steps(self),
+        }
+
+
+def _version_tuple(value: str) -> tuple[int, ...]:
+    parts: list[int] = []
+    for piece in str(value or "").replace("-", ".").split("."):
+        digits = ""
+        for char in piece:
+            if char.isdigit():
+                digits += char
+            else:
+                break
+        if digits:
+            parts.append(int(digits))
+    return tuple(parts)
+
+
+def _version_at_least(installed: str, minimum: str) -> bool:
+    current = _version_tuple(installed)
+    required = _version_tuple(minimum)
+    if not current:
+        return False
+    width = max(len(current), len(required))
+    return current + (0,) * (width - len(current)) >= required + (0,) * (
+        width - len(required)
+    )
+
+
+def _package_version(import_name: str) -> str:
+    try:
+        from importlib.metadata import PackageNotFoundError, version
+    except ImportError:
+        return ""
+    candidates = {
+        "sentence_transformers": ["sentence-transformers"],
+        "rich": ["rich"],
+        "textual": ["textual"],
+        "torch": ["torch"],
+        "transformers": ["transformers"],
+        "numpy": ["numpy"],
+    }.get(import_name, [import_name])
+    for package in candidates:
+        try:
+            return version(package)
+        except PackageNotFoundError:
+            continue
+    return ""
+
+
+def _package_available(import_name: str) -> bool:
+    try:
+        from importlib.util import find_spec
+
+        return find_spec(import_name) is not None
+    except (ImportError, ModuleNotFoundError, ValueError):
+        return False
+
+
+def _check_package(
+    import_name: str,
+    *,
+    pip_name: str | None = None,
+    minimum: str = "",
+    label: str = "",
+    category: str = "CLI & TUI Dependencies",
+) -> Check:
+    pip_name = pip_name or import_name
+    name = label or import_name
+    if not _package_available(import_name):
+        return Check(
+            id=f"package:{import_name}",
+            category=category,
+            name=name,
+            status=FAIL,
+            message=f"{name} is not installed",
+            details={"package": pip_name, "import_name": import_name},
+            repairable=True,
+        )
+    installed = _package_version(import_name)
+    if minimum and installed and not _version_at_least(installed, minimum):
+        return Check(
+            id=f"package:{import_name}",
+            category=category,
+            name=name,
+            status=WARN,
+            message=f"{name} {installed} is below {minimum}",
+            details={
+                "package": pip_name,
+                "import_name": import_name,
+                "installed": installed,
+                "minimum": minimum,
+            },
+            repairable=True,
+        )
+    return Check(
+        id=f"package:{import_name}",
+        category=category,
+        name=name,
+        status=OK,
+        message=f"{name} {installed or 'installed'}",
+        details={
+            "package": pip_name,
+            "import_name": import_name,
+            "installed": installed,
+            "minimum": minimum,
+        },
+    )
+
+
+def _plugin_file_version(path: Path) -> str:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    if path.suffix == ".json":
+        try:
+            value = json.loads(text).get("version", "")
+            return str(value or "")
+        except (ValueError, AttributeError):
+            return ""
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("version:"):
+            return stripped.split(":", 1)[1].strip().strip('"').strip("'")
+        if stripped.startswith("version") and "=" in stripped:
+            return stripped.split("=", 1)[1].strip().strip('"').strip("'")
+    return ""
+
+
+def _hermes_version() -> str:
+    try:
+        from hermes_cli.version_info import get_version_info
+
+        return str(get_version_info().base_version or "")
+    except Exception:
+        return str(os.environ.get("HERMES_VERSION") or "")
+
+
+def _runtime_checks() -> list[Check]:
+    version = ".".join(str(part) for part in sys.version_info[:3])
+    python_ok = tuple(sys.version_info[:2]) >= MIN_PYTHON
+    checks = [
+        Check(
+            id="runtime:python",
+            category="Runtime & Plugin",
+            name="Python",
+            status=OK if python_ok else FAIL,
+            message=(
+                f"Python {version} at {sys.executable}"
+                if python_ok
+                else f"Python {version} is below 3.10"
+            ),
+            details={
+                "version": version,
+                "executable": sys.executable,
+                "active_python": _active_python(),
+                "minimum": ".".join(str(part) for part in MIN_PYTHON),
+            },
+        )
+    ]
+    module_dir = Path(__file__).resolve().parent
+    plugin_version = _plugin_file_version(module_dir / "plugin.yaml")
+    pyproject_version = _plugin_file_version(module_dir / "pyproject.toml")
+    aligned = plugin_version == EXPECTED_PLUGIN_VERSION
+    if pyproject_version:
+        aligned = aligned and pyproject_version == EXPECTED_PLUGIN_VERSION
+    checks.append(
+        Check(
+            id="runtime:plugin-version",
+            category="Runtime & Plugin",
+            name="Plugin version",
+            status=OK if aligned else FAIL,
+            message=(
+                f"local-memory {plugin_version or 'unknown'} "
+                f"(expected {EXPECTED_PLUGIN_VERSION})"
+            ),
+            details={
+                "plugin_yaml": plugin_version,
+                "pyproject": pyproject_version,
+                "expected": EXPECTED_PLUGIN_VERSION,
+                "module_dir": str(module_dir),
+            },
+        )
+    )
+    hermes_version = _hermes_version()
+    checks.append(
+        Check(
+            id="runtime:hermes",
+            category="Runtime & Plugin",
+            name="Hermes version",
+            status=OK,
+            message=(
+                f"Hermes {hermes_version}"
+                if hermes_version
+                else "Hermes version unavailable in this standalone test context"
+            ),
+            details={
+                "hermes_version": hermes_version,
+                "requires_hermes": ">=0.21.6",
+            },
+        )
+    )
+    return checks
+
+
+def _config_check(home: Path) -> Check:
+    path = home / "local_memory.json"
+    if not path.exists():
+        return Check(
+            id="runtime:config",
+            category="Runtime & Plugin",
+            name="local_memory.json",
+            status=OK,
+            message="No local_memory.json; defaults are in use",
+            details={"path": str(path), "exists": False},
+        )
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError("top-level JSON value must be an object")
+    except (OSError, ValueError) as exc:
+        return Check(
+            id="runtime:config",
+            category="Runtime & Plugin",
+            name="local_memory.json",
+            status=FAIL,
+            message=f"Cannot read config: {exc}",
+            details={"path": str(path), "exists": True},
+        )
+    return Check(
+        id="runtime:config",
+        category="Runtime & Plugin",
+        name="local_memory.json",
+        status=OK,
+        message="Configuration is readable",
+        details={"path": str(path), "exists": True},
+    )
+
+
+def _dependency_checks() -> list[Check]:
+    return [
+        _check_package("rich", minimum=MIN_RICH, label="Rich"),
+        _check_package("textual", minimum=MIN_TEXTUAL, label="Textual"),
+    ]
+
+
+def _hf_cache_dir(config: dict[str, Any], cache_dir: str | Path | None) -> Path:
+    if cache_dir is not None:
+        return Path(cache_dir).expanduser()
+    configured = str(
+        config.get("embedding_cache_dir")
+        or config.get("huggingface_cache_dir")
+        or ""
+    ).strip()
+    if configured:
+        return Path(os.path.expandvars(configured)).expanduser()
+    if os.environ.get("HUGGINGFACE_HUB_CACHE"):
+        return Path(os.environ["HUGGINGFACE_HUB_CACHE"]).expanduser()
+    if os.environ.get("HF_HOME"):
+        return Path(os.environ["HF_HOME"]).expanduser() / "hub"
+    if os.environ.get("TRANSFORMERS_CACHE"):
+        return Path(os.environ["TRANSFORMERS_CACHE"]).expanduser()
+    return Path.home() / ".cache" / "huggingface" / "hub"
+
+
+def _model_cache_exists(cache_dir: Path, model: str) -> tuple[bool, Path]:
+    model_path = Path(model).expanduser()
+    if model_path.is_dir():
+        return True, model_path
+    model_dir = cache_dir / f"models--{model.replace('/', '--')}"
+    try:
+        if not model_dir.is_dir():
+            return False, model_dir
+        snapshots = model_dir / "snapshots"
+        if snapshots.is_dir() and any(snapshots.iterdir()):
+            return True, model_dir
+        return any(model_dir.iterdir()), model_dir
+    except OSError:
+        return False, model_dir
+
+
+def _reachability(url: str, *, timeout: float = 1.0) -> tuple[bool, str]:
+    parsed = urlparse(url)
+    if not parsed.scheme or not parsed.hostname:
+        return False, "invalid URL"
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    connection_cls = (
+        http.client.HTTPSConnection
+        if parsed.scheme == "https"
+        else http.client.HTTPConnection
+    )
+    try:
+        connection = connection_cls(
+            parsed.hostname,
+            parsed.port,
+            timeout=max(0.2, min(float(timeout), 3.0)),
+        )
+        try:
+            connection.request("HEAD", path)
+            response = connection.getresponse()
+            return True, f"HTTP {response.status}"
+        finally:
+            connection.close()
+    except Exception as exc:
+        return False, str(exc)[:160]
+
+
+def _embedding_index_state(
+    db_path: str | Path | None,
+    model: str,
+) -> dict[str, Any]:
+    if db_path is None:
+        return {}
+    path = Path(db_path).expanduser()
+    if not path.is_file():
+        return {}
+    try:
+        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
+        connection.row_factory = sqlite3.Row
+        try:
+            meta: dict[str, str] = {}
+            for row in connection.execute("SELECT key, value FROM meta").fetchall():
+                meta[str(row["key"])] = str(row["value"])
+            stored = 0
+            row = connection.execute(
+                "SELECT dim FROM embeddings WHERE model = ? LIMIT 1", (model,)
+            ).fetchone()
+            if row is not None:
+                stored = int(row["dim"] or 0)
+            return {
+                "stored_dimensions": stored,
+                "meta_provider": meta.get("embedding_index_provider", ""),
+                "meta_model": meta.get("embedding_index_model", ""),
+                "meta_dimensions": int(meta.get("embedding_index_dimensions", "0") or 0),
+                "updated_at": meta.get("embedding_index_updated_at", ""),
+            }
+        finally:
+            connection.close()
+    except (OSError, sqlite3.Error, ValueError):
+        return {}
+
+
+def _embedding_status(
+    config: dict[str, Any],
+    *,
+    db_path: str | Path | None = None,
+    network_error: bool = False,
+) -> tuple[str, dict[str, Any]]:
+    provider = str(config.get("embedding_provider") or "none").strip().lower()
+    enabled = bool(config.get("semantic_recall", False)) and provider not in {
+        "",
+        "none",
+        "off",
+        "disabled",
+    }
+    model = str(config.get("embedding_model") or "")
+    details: dict[str, Any] = {
+        "provider": provider or "none",
+        "preset": str(config.get("embedding_preset") or ""),
+        "model": model,
+        "enabled": enabled,
+    }
+    if not enabled:
+        return "fts_only", details
+    state = _embedding_index_state(db_path, model)
+    details.update(state)
+    configured = int(config.get("embedding_dimensions") or 0)
+    stored = int(state.get("stored_dimensions") or 0)
+    meta_dim = int(state.get("meta_dimensions") or 0)
+    if configured > 0 and (
+        (stored > 0 and stored != configured)
+        or (meta_dim > 0 and meta_dim != configured)
+    ):
+        details["configured_dimensions"] = configured
+        return "dimension_mismatch", details
+    if provider in {"hash", "local-hash"}:
+        return "ready", details
+    if provider in {"huggingface", "local_hf", "local-hf", "qwen", "qwen3"}:
+        modules = {
+            "torch": "torch",
+            "transformers": "transformers",
+            "sentence_transformers": "sentence-transformers",
+            "numpy": "numpy",
+        }
+        missing = [
+            label
+            for module, label in modules.items()
+            if importlib.util.find_spec(module) is None
+        ]
+        details["missing_packages"] = missing
+        if missing:
+            return "missing_dependencies", details
+        cache = _hf_cache_dir(config, None)
+        exists, model_dir = _model_cache_exists(cache, model)
+        details["model_cache"] = str(model_dir)
+        details["model_cache_exists"] = exists
+        if not exists and str(config.get("embedding_local_files_only", True)).strip().lower() in {
+            "1", "true", "yes", "on",
+        }:
+            return "missing_dependencies", details
+        return "ready", details
+
+    key_env = str(config.get("embedding_api_key_env") or "").strip()
+    requires_key = provider not in {"ollama", "lmstudio", "custom", "vllm"}
+    key = resolve_secret_value(key_env, str(config.get("hermes_home") or ""))
+    details["api_key_env"] = key_env
+    details["requires_key"] = requires_key
+    details["api_key_present"] = bool(key)
+    if requires_key and not key:
+        return "missing_api_key", details
+    if network_error:
+        return "endpoint_error", details
+    return "ready", details
+
+
+def _embedding_checks(
+    config: dict[str, Any],
+    *,
+    cache_dir: str | Path | None = None,
+    check_network: bool = True,
+    db_path: str | Path | None = None,
+) -> list[Check]:
+    checks = _embedding_detail_checks(
+        config, cache_dir=cache_dir, check_network=check_network
+    )
+    reachability = next(
+        (check for check in checks if check.id == "embedding:reachability"),
+        None,
+    )
+    status, details = _embedding_status(
+        config,
+        db_path=db_path,
+        network_error=bool(reachability and reachability.status == WARN),
+    )
+    # A reachability probe is a warning, not a hard failure: offline laptops
+    # still keep FTS5 recall.  The status is downgraded only for a real
+    # provider/credential/dimension problem.
+    mapped = {
+        "fts_only": (OK, "FTS5/BM25 only; no embedding download required"),
+        "ready": (OK, "Embedding provider is configured and ready"),
+        "missing_dependencies": (FAIL, "Embedding dependencies or local model cache are missing"),
+        "missing_api_key": (FAIL, "Embedding API key is not set"),
+        "dimension_mismatch": (FAIL, "Stored vectors do not match the configured dimensions"),
+        "endpoint_error": (WARN, "Embedding endpoint is unreachable"),
+    }
+    severity, message = mapped.get(status, (WARN, f"Unknown embedding status: {status}"))
+    return [Check(
+        id="embedding:status",
+        category="Embedding Provider",
+        name="Embedding readiness",
+        status=severity,
+        message=message,
+        details={"embedding_status": status, **details},
+        repairable=False,
+    ), *checks]
+
+
+_LOCAL_HF_PROVIDERS = frozenset(
+    {"huggingface", "local_hf", "local-hf", "qwen", "qwen3"}
+)
+
+_BYOK_PROVIDERS = frozenset(
+    {
+        "openai",
+        "openai-compatible",
+        "openai_compatible",
+        "ollama",
+        "lmstudio",
+        "vllm",
+        "byteplus",
+        "modelark",
+        "ark",
+        "byteplus-multimodal",
+    }
+)
+
+_LOCAL_HF_PACKAGES: tuple[tuple[str, str], ...] = (
+    ("torch", "PyTorch"),
+    ("transformers", "Transformers"),
+    ("sentence_transformers", "Sentence Transformers"),
+    ("numpy", "NumPy"),
+)
+
+
+def _active_embedding_backend(config: dict[str, Any]) -> str:
+    """Return ``fts5`` / ``hash`` / ``local_hf`` / ``remote`` / ``unknown``.
+
+    Only ``local_hf`` requires the optional PyTorch/Transformers stack; every
+    other backend must treat those packages as optional so a zero-download or
+    BYOK install never shows a failing doctor check.
+    """
+
+    provider = str(config.get("embedding_provider") or "none").strip().lower()
+    enabled = bool(config.get("semantic_recall", False)) and provider not in {
+        "",
+        "none",
+        "off",
+        "disabled",
+    }
+    if not enabled:
+        return "fts5"
+    if provider in {"hash", "local-hash"}:
+        return "hash"
+    if provider in _LOCAL_HF_PROVIDERS:
+        return "local_hf"
+    if provider in _BYOK_PROVIDERS:
+        return "remote"
+    return "unknown"
+
+
+def _optional_local_dependency_check(
+    config: dict[str, Any],
+) -> Check | None:
+    """Report absent local-HF packages as optional unless local HF is active."""
+
+    backend = _active_embedding_backend(config)
+    if backend == "local_hf":
+        # The active backend genuinely needs them; _embedding_detail_checks
+        # reports the required per-package checks instead.
+        return None
+    missing = [
+        label
+        for module, label in _LOCAL_HF_PACKAGES
+        if importlib.util.find_spec(module) is None
+    ]
+    suffix = f"; not installed: {', '.join(missing)}" if missing else "; all installed"
+    return Check(
+        id="embedding:local-deps",
+        category="Embedding Provider",
+        name="Local HF dependencies (optional)",
+        status=OK,
+        message=(
+            f"optional for the active {backend} backend{suffix}"
+            if missing
+            else f"optional for the active {backend} backend; all installed"
+        ),
+        details={
+            "active_backend": backend,
+            "optional": True,
+            "missing_packages": missing,
+            "required_by_active_backend": False,
+        },
+        repairable=False,
+    )
+
+
+def _embedding_detail_checks(
+    config: dict[str, Any],
+    *,
+    cache_dir: str | Path | None = None,
+    check_network: bool = True,
+) -> list[Check]:
+    provider = str(config.get("embedding_provider") or "none").strip().lower()
+    enabled = bool(config.get("semantic_recall", False)) and provider not in {
+        "",
+        "none",
+        "off",
+        "disabled",
+    }
+    if not enabled:
+        checks = [
+            Check(
+                id="embedding:mode",
+                category="Embedding Provider",
+                name="Embeddings",
+                status=OK,
+                message="FTS5/BM25 lexical mode",
+                details={"provider": provider or "none", "enabled": False},
+            )
+        ]
+        optional = _optional_local_dependency_check(config)
+        if optional is not None:
+            checks.append(optional)
+        return checks
+    if provider in {"hash", "local-hash"}:
+        checks = [
+            Check(
+                id="embedding:mode",
+                category="Embedding Provider",
+                name="Embeddings",
+                status=OK,
+                message="Deterministic hash embeddings",
+                details={"provider": provider, "enabled": True},
+            )
+        ]
+        optional = _optional_local_dependency_check(config)
+        if optional is not None:
+            checks.append(optional)
+        return checks
+    if provider in _LOCAL_HF_PROVIDERS:
+        checks = [
+            _check_package(
+                "torch",
+                pip_name="torch",
+                label="PyTorch",
+                category="Embedding Provider",
+            ),
+            _check_package(
+                "transformers",
+                pip_name="transformers",
+                label="Transformers",
+                category="Embedding Provider",
+            ),
+            _check_package(
+                "sentence_transformers",
+                pip_name="sentence-transformers",
+                label="Sentence Transformers",
+                category="Embedding Provider",
+            ),
+            _check_package(
+                "numpy",
+                pip_name="numpy",
+                label="NumPy",
+                category="Embedding Provider",
+            ),
+        ]
+        cache = _hf_cache_dir(config, cache_dir)
+        model = str(config.get("embedding_model") or "text-embedding-3-small")
+        exists, model_dir = _model_cache_exists(cache, model)
+        local_only = str(
+            config.get("embedding_local_files_only", True)
+        ).strip().lower() in {"1", "true", "yes", "on"}
+        status = OK if exists else (FAIL if local_only else WARN)
+        checks.append(
+            Check(
+                id="embedding:model-cache",
+                category="Embedding Provider",
+                name="Local model cache",
+                status=status,
+                message=(
+                    f"{model} cache found"
+                    if exists
+                    else f"{model} cache not found"
+                ),
+                details={
+                    "model": model,
+                    "cache_dir": str(cache),
+                    "model_dir": str(model_dir),
+                    "local_files_only": local_only,
+                },
+                repairable=False,
+            )
+        )
+        return checks
+    if provider in _BYOK_PROVIDERS:
+        default_url = {
+            "ollama": "http://localhost:11434",
+            "lmstudio": "http://localhost:1234/v1",
+            "vllm": "http://localhost:8000/v1",
+        }.get(provider, "https://api.openai.com/v1")
+        url = _safe_url(
+            str(config.get("embedding_base_url") or default_url).rstrip("/")
+        )
+        key_env = str(
+            config.get("embedding_api_key_env") or "OPENAI_API_KEY"
+        ).strip()
+        requires_key = provider not in {"ollama", "lmstudio", "vllm"}
+        has_key = bool(key_env and os.environ.get(key_env))
+        checks = [
+            Check(
+                id="embedding:config",
+                category="Embedding Provider",
+                name="Endpoint configuration",
+                status=OK if (has_key or not requires_key) else FAIL,
+                message=(
+                    f"{provider} endpoint {url}"
+                    if has_key or not requires_key
+                    else f"{key_env} is not set for {provider}"
+                ),
+                details={
+                    "provider": provider,
+                    "url": url,
+                    "api_key_env": key_env,
+                    "requires_key": requires_key,
+                    "api_key_present": has_key,
+                },
+            )
+        ]
+        if check_network:
+            reachable, detail = _reachability(url)
+            checks.append(
+                Check(
+                    id="embedding:reachability",
+                    category="Embedding Provider",
+                    name="Endpoint reachability",
+                    status=OK if reachable else WARN,
+                    message=(
+                        f"{url} reachable ({detail})"
+                        if reachable
+                        else f"{url} unreachable: {detail}"
+                    ),
+                    details={"url": url, "timeout_seconds": 1.0},
+                )
+            )
+        optional = _optional_local_dependency_check(config)
+        if optional is not None:
+            checks.append(optional)
+        return checks
+    return [
+        Check(
+            id="embedding:config",
+            category="Embedding Provider",
+            name="Embedding provider",
+            status=WARN,
+            message=f"Unknown embedding provider: {provider}",
+            details={"provider": provider},
+        )
+    ]
+
+
+def _db_checks(
+    db_path: Path, config: dict[str, Any], *, check_permissions: bool = True
+) -> list[Check]:
+    if not db_path.exists():
+        return [
+            Check(
+                id="database:exists",
+                category="Database Health & Permissions",
+                name="Database",
+                status=WARN,
+                message="Database does not exist yet",
+                details={"path": str(db_path)},
+            )
+        ]
+    checks: list[Check] = []
+    try:
+        connection = sqlite3.connect(
+            f"file:{db_path}?mode=ro", uri=True, timeout=2.0
+        )
+        try:
+            connection.execute("PRAGMA query_only=ON")
+            quick = connection.execute("PRAGMA quick_check").fetchone()
+            quick_status = str(quick[0]) if quick else "unknown"
+            version_row = connection.execute("PRAGMA user_version").fetchone()
+            schema_version = int(version_row[0]) if version_row else 0
+            meta_version = -1
+            try:
+                meta_row = connection.execute(
+                    "SELECT value FROM meta WHERE key = 'schema_version'"
+                ).fetchone()
+                if meta_row is not None:
+                    meta_version = int(meta_row[0])
+            except (sqlite3.Error, TypeError, ValueError):
+                meta_version = -1
+            side_tables = {"fact_links", "fact_outcomes", "dream_runs"}
+            try:
+                existing_tables = {
+                    str(row[0])
+                    for row in connection.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'table'"
+                    ).fetchall()
+                }
+            except sqlite3.Error:
+                existing_tables = set()
+            missing_tables = sorted(side_tables - existing_tables)
+            try:
+                active_index = connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'index' "
+                    "AND name = 'idx_fact_links_active_unique'"
+                ).fetchone()
+            except sqlite3.Error:
+                active_index = None
+            orphan_links = 0
+            orphan_outcomes = 0
+            if not missing_tables:
+                try:
+                    orphan_links = int(
+                        connection.execute(
+                            "SELECT COUNT(*) FROM fact_links l "
+                            "WHERE NOT EXISTS (SELECT 1 FROM facts s "
+                            "WHERE s.id = l.source_fact_id) "
+                            "OR NOT EXISTS (SELECT 1 FROM facts t "
+                            "WHERE t.id = l.target_fact_id)"
+                        ).fetchone()[0]
+                    )
+                    orphan_outcomes = int(
+                        connection.execute(
+                            "SELECT COUNT(*) FROM fact_outcomes o "
+                            "WHERE NOT EXISTS (SELECT 1 FROM facts f "
+                            "WHERE f.id = o.fact_id)"
+                        ).fetchone()[0]
+                    )
+                except sqlite3.Error:
+                    orphan_links = -1
+                    orphan_outcomes = -1
+            stale_after = float(config.get("job_stale_after_seconds", 900))
+            now = datetime.now(timezone.utc)
+            cutoff = (
+                now - timedelta(seconds=max(1.0, stale_after))
+            ).isoformat(timespec="seconds")
+            try:
+                stale_jobs = int(
+                    connection.execute(
+                        "SELECT COUNT(*) FROM jobs WHERE status = 'running' "
+                        "AND ((lease_until IS NOT NULL AND lease_until < ?) "
+                        "OR (lease_until IS NULL AND started_at IS NOT NULL "
+                        "AND started_at < ?))",
+                        (now.isoformat(timespec="seconds"), cutoff),
+                    ).fetchone()[0]
+                )
+            except sqlite3.Error:
+                stale_jobs = -1
+        finally:
+            connection.close()
+    except sqlite3.Error as exc:
+        return [
+            Check(
+                id="database:quick-check",
+                category="Database Health & Permissions",
+                name="SQLite quick_check",
+                status=FAIL,
+                message=f"Cannot open database: {exc}",
+                details={"path": str(db_path)},
+            )
+        ]
+    checks.append(
+        Check(
+            id="database:quick-check",
+            category="Database Health & Permissions",
+            name="SQLite quick_check",
+            status=OK if quick_status == "ok" else FAIL,
+            message=f"quick_check: {quick_status}",
+            details={"path": str(db_path), "result": quick_status},
+        )
+    )
+    schema_ok = schema_version == EXPECTED_SCHEMA_VERSION
+    checks.append(
+        Check(
+            id="database:schema",
+            category="Database Health & Permissions",
+            name="Schema version",
+            status=OK if schema_ok else FAIL,
+            message=(
+                f"schema v{schema_version}"
+                if schema_ok
+                else f"schema v{schema_version}, expected v{EXPECTED_SCHEMA_VERSION}"
+            ),
+            details={
+                "version": schema_version,
+                "expected": EXPECTED_SCHEMA_VERSION,
+                "meta_version": meta_version,
+            },
+        )
+    )
+    meta_ok = meta_version == schema_version
+    checks.append(
+        Check(
+            id="database:meta-schema",
+            category="Database Health & Permissions",
+            name="Meta schema version",
+            status=OK if meta_ok else FAIL,
+            message=(
+                f"meta.schema_version={meta_version}"
+                if meta_ok
+                else f"meta.schema_version={meta_version}, "
+                f"PRAGMA user_version={schema_version}"
+            ),
+            details={
+                "version": meta_version,
+                "user_version": schema_version,
+            },
+        )
+    )
+    missing_text = ", ".join(missing_tables) if missing_tables else "all present"
+    checks.append(
+        Check(
+            id="database:side-tables",
+            category="Database Health & Permissions",
+            name="Schema v19 side tables",
+            status=FAIL if missing_tables else OK,
+            message=f"v19 side tables: {missing_text}",
+            details={"missing": missing_tables},
+        )
+    )
+    if schema_version >= 21:
+        feedback_ok = "retrieval_feedback" in existing_tables
+        checks.append(
+            Check(
+                id="database:feedback-table",
+                category="Database Health & Permissions",
+                name="Schema v21 feedback table",
+                status=OK if feedback_ok else FAIL,
+                message=(
+                    "retrieval_feedback is present"
+                    if feedback_ok
+                    else "schema v21 retrieval_feedback table is missing"
+                ),
+                details={"table": "retrieval_feedback"},
+            )
+        )
+    index_ok = active_index is not None
+    checks.append(
+        Check(
+            id="database:active-link-index",
+            category="Database Health & Permissions",
+            name="Active link unique index",
+            status=OK if index_ok else FAIL,
+            message=(
+                "idx_fact_links_active_unique is present"
+                if index_ok
+                else "idx_fact_links_active_unique is missing"
+            ),
+            details={"index": "idx_fact_links_active_unique"},
+        )
+    )
+    if not missing_tables:
+        orphans = max(0, orphan_links) + max(0, orphan_outcomes)
+        checks.append(
+            Check(
+                id="database:orphans",
+                category="Database Health & Permissions",
+                name="Orphaned side rows",
+                status=WARN if orphans else OK,
+                message=(
+                    f"{orphan_links} orphaned fact_links, "
+                    f"{orphan_outcomes} orphaned fact_outcomes"
+                ),
+                details={
+                    "db_path": str(db_path),
+                    "fact_links": orphan_links,
+                    "fact_outcomes": orphan_outcomes,
+                },
+                repairable=bool(orphans),
+            )
+        )
+    if stale_jobs >= 0:
+        checks.append(
+            Check(
+                id="database:stale-jobs",
+                category="Database Health & Permissions",
+                name="Stale jobs",
+                status=WARN if stale_jobs else OK,
+                message=(
+                    f"{stale_jobs} stale running job(s)"
+                    if stale_jobs
+                    else "No stale running jobs"
+                ),
+                details={"count": stale_jobs, "stale_after_seconds": stale_after},
+            )
+        )
+    if check_permissions:
+        paths = [db_path]
+        for suffix in ("-wal", "-shm", "-journal"):
+            sidecar = Path(f"{db_path}{suffix}")
+            if sidecar.exists():
+                paths.append(sidecar)
+        open_paths = [
+            path
+            for path in paths
+            if path.exists()
+            and stat.S_IMODE(path.stat().st_mode) != 0o600
+        ]
+        checks.append(
+            Check(
+                id="database:permissions",
+                category="Database Health & Permissions",
+                name="Database permissions",
+                status=WARN if open_paths else OK,
+                message=(
+                    "Permissions are not 0600"
+                    if open_paths
+                    else "Database files are 0600"
+                ),
+                details={
+                    "paths": [str(path) for path in paths],
+                    "chmod_paths": [str(path) for path in open_paths],
+                },
+                repairable=bool(open_paths),
+            )
+        )
+    return checks
+
+
+def _is_auto_backup(path: Path) -> bool:
+    return path.name.startswith("local_memory-auto-") and path.suffix == ".db"
+
+
+def _sqlite_backup_status(path: Path) -> tuple[bool, str]:
+    """Return (valid, detail) from a read-only quick_check."""
+
+    try:
+        connection = sqlite3.connect(
+            f"file:{path}?mode=ro", uri=True, timeout=2.0
+        )
+        try:
+            connection.execute("PRAGMA query_only=ON")
+            row = connection.execute("PRAGMA quick_check").fetchone()
+        finally:
+            connection.close()
+    except sqlite3.Error as exc:
+        return False, str(exc)
+    detail = str(row[0]) if row else "unknown"
+    return detail == "ok", detail
+
+
+def _backup_checks(
+    backup_dir: Path, *, verbose: bool = False
+) -> list[Check]:
+    if not backup_dir.exists():
+        return [
+            Check(
+                id="backups:directory",
+                category="Backups & Hardening",
+                name="Backup directory",
+                status=OK,
+                message="No backup directory yet",
+                details={"path": str(backup_dir)},
+            )
+        ]
+    backups = sorted(backup_dir.glob("*.db"))
+    if not backups:
+        return [
+            Check(
+                id="backups:directory",
+                category="Backups & Hardening",
+                name="Backups",
+                status=OK,
+                message="No backup files present",
+                details={"path": str(backup_dir)},
+            )
+        ]
+    checks: list[Check] = []
+    for backup in backups:
+        auto = _is_auto_backup(backup)
+        backup_class = "auto" if auto else "manual"
+        checksum_path = checksum_path_for(backup)
+        mode = stat.S_IMODE(backup.stat().st_mode)
+        mode_ok = mode == 0o600
+        if not checksum_path.exists():
+            valid, quick = _sqlite_backup_status(backup)
+            if not auto:
+                checks.append(
+                    Check(
+                        id=f"backup:{backup.name}",
+                        category="Backups & Hardening",
+                        name=backup.name,
+                        status=WARN,
+                        message=(
+                            "manual backup; checksum missing "
+                            "(reported only, not auto-repaired)"
+                        ),
+                        details={
+                            "path": str(backup),
+                            "backup_class": backup_class,
+                            "mode": oct(mode),
+                            "checksum_path": str(checksum_path),
+                            "checksum_status": "missing_checksum",
+                            "sqlite_valid": valid,
+                            "quick_check": quick,
+                        },
+                        repairable=False,
+                    )
+                )
+                continue
+            if not valid:
+                checks.append(
+                    Check(
+                        id=f"backup:{backup.name}",
+                        category="Backups & Hardening",
+                        name=backup.name,
+                        status=FAIL,
+                        message=(
+                            "invalid SQLite backup; checksum was not backfilled"
+                        ),
+                        details={
+                            "path": str(backup),
+                            "backup_class": backup_class,
+                            "mode": oct(mode),
+                            "checksum_path": str(checksum_path),
+                            "checksum_status": "missing_checksum",
+                            "sqlite_valid": False,
+                            "quick_check": quick,
+                        },
+                        repairable=False,
+                    )
+                )
+                continue
+            checks.append(
+                Check(
+                    id=f"backup:{backup.name}",
+                    category="Backups & Hardening",
+                    name=backup.name,
+                    status=WARN,
+                    message="missing_checksum (legacy backup)",
+                    details={
+                        "path": str(backup),
+                        "backup_class": backup_class,
+                        "mode": oct(mode),
+                        "checksum_path": str(checksum_path),
+                        "checksum_status": "missing_checksum",
+                        "sqlite_valid": True,
+                        "quick_check": quick,
+                        "missing_checksums": [str(backup)],
+                        "chmod_paths": [] if mode_ok else [str(backup)],
+                    },
+                    repairable=True,
+                )
+            )
+            continue
+        checksum_mode = stat.S_IMODE(checksum_path.stat().st_mode)
+        checksum_mode_ok = checksum_mode == 0o600
+        verification = verify_checksum(backup)
+        status = str(verification.get("status") or "")
+        if status == "ok" and mode_ok and checksum_mode_ok:
+            check_status = OK
+            message = "Checksum verified"
+        elif status == "ok":
+            check_status = WARN
+            message = "Checksum verified; permissions need repair"
+        elif status == "mismatch":
+            check_status = FAIL
+            message = "checksum_mismatch (manual investigation required)"
+        elif status == "invalid_checksum":
+            check_status = FAIL
+            message = "Invalid checksum sidecar"
+        else:
+            check_status = FAIL
+            message = f"Checksum status: {status}"
+        chmod_paths = []
+        if auto:
+            if not mode_ok:
+                chmod_paths.append(str(backup))
+            if not checksum_mode_ok:
+                chmod_paths.append(str(checksum_path))
+        if not auto and check_status == WARN:
+            message = f"manual backup: {message} (not auto-repaired)"
+        checks.append(
+            Check(
+                id=f"backup:{backup.name}",
+                category="Backups & Hardening",
+                name=backup.name,
+                status=check_status,
+                message=message,
+                details={
+                    "path": str(backup),
+                    "backup_class": backup_class,
+                    "mode": oct(mode),
+                    "checksum_path": str(checksum_path),
+                    "checksum_mode": oct(checksum_mode),
+                    "checksum_status": (
+                        "checksum_mismatch" if status == "mismatch" else status
+                    ),
+                    "sha256": verification.get("sha256", ""),
+                    "expected": verification.get("expected", ""),
+                    "chmod_paths": chmod_paths,
+                },
+                repairable=bool(chmod_paths),
+            )
+        )
+    return checks
+
+
+def _pipeline_check(db_path: Path) -> Check:
+    if not db_path.is_file():
+        return Check(
+            id="pipeline:recent",
+            category="Pipeline Runs",
+            name="Recent stage runs",
+            status=OK,
+            message="No database yet",
+            details={},
+        )
+    try:
+        connection = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+        connection.row_factory = sqlite3.Row
+        try:
+            tables = {
+                str(row["name"])
+                for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            if "pipeline_runs" not in tables:
+                return Check(
+                    id="pipeline:recent",
+                    category="Pipeline Runs",
+                    name="Recent stage runs",
+                    status=WARN,
+                    message="pipeline_runs table is missing",
+                    details={"db_path": str(db_path)},
+                )
+            rows = connection.execute(
+                "SELECT kind, stage, status, reason, items_out, llm_calls, created_at "
+                "FROM pipeline_runs ORDER BY id DESC LIMIT 10"
+            ).fetchall()
+            lessons = (
+                int(
+                    connection.execute(
+                        "SELECT COUNT(*) FROM session_learnings WHERE status='candidate'"
+                    ).fetchone()[0]
+                )
+                if "session_learnings" in tables
+                else 0
+            )
+        finally:
+            connection.close()
+    except (OSError, sqlite3.Error):
+        return Check(
+            id="pipeline:recent",
+            category="Pipeline Runs",
+            name="Recent stage runs",
+            status=WARN,
+            message="pipeline_runs is not readable",
+            details={"db_path": str(db_path)},
+        )
+    latest = [dict(row) for row in rows]
+    return Check(
+        id="pipeline:recent",
+        category="Pipeline Runs",
+        name="Recent stage runs",
+        status=OK,
+        message=(
+            f"{len(latest)} recent run(s); {lessons} pending lesson candidate(s)"
+            if latest
+            else f"No stage runs yet; {lessons} pending lesson candidate(s)"
+        ),
+        details={"runs": latest, "pending_session_learnings": lessons},
+    )
+
+
+def collect_checks(
+    home: str | Path,
+    config: dict[str, Any],
+    *,
+    db_path: str | Path | None = None,
+    backup_dir: str | Path | None = None,
+    cache_dir: str | Path | None = None,
+    verbose: bool = False,
+    check_network: bool = True,
+) -> DoctorReport:
+    """Run all read-only checks and return a report."""
+
+    try:
+        from importlib import invalidate_caches
+
+        invalidate_caches()
+    except ImportError:
+        pass
+    home = Path(home).expanduser()
+    raw_db = (
+        str(db_path)
+        if db_path is not None
+        else str(config.get("db_path") or "local_memory.db")
+    )
+    database = Path(os.path.expandvars(raw_db)).expanduser()
+    if not database.is_absolute():
+        database = home / database
+    backups = (
+        Path(backup_dir).expanduser()
+        if backup_dir is not None
+        else resolve_backup_dir(home, config.get("backup_dir"))
+    )
+    checks: list[Check] = []
+    checks.extend(_runtime_checks())
+    checks.append(_config_check(home))
+    checks.extend(_dependency_checks())
+    embedding_config = dict(config)
+    embedding_config.setdefault("hermes_home", str(home))
+    checks.extend(
+        _embedding_checks(
+            embedding_config,
+            cache_dir=cache_dir,
+            check_network=check_network,
+            db_path=database,
+        )
+    )
+    checks.extend(_db_checks(database, config))
+    checks.append(_pipeline_check(database))
+    checks.extend(_backup_checks(backups, verbose=verbose))
+    return DoctorReport(checks=checks)
+
+
+def build_repair_plan(report: DoctorReport) -> list[dict[str, Any]]:
+    """Return the exact safe repair actions implied by a report."""
+
+    packages: list[str] = []
+    chmod_paths: list[str] = []
+    missing_checksums: list[str] = []
+    cleanup_db_path = ""
+    cleanup_counts = {"fact_links": 0, "fact_outcomes": 0}
+    for check in report.checks:
+        if not check.repairable:
+            continue
+        if check.id == "database:orphans":
+            cleanup_db_path = str(check.details.get("db_path") or "")
+            cleanup_counts = {
+                "fact_links": int(check.details.get("fact_links") or 0),
+                "fact_outcomes": int(check.details.get("fact_outcomes") or 0),
+            }
+        for package in check.details.get("repair_packages", []):
+            if package not in packages:
+                packages.append(str(package))
+        if "package" in check.details and check.status in {FAIL, WARN}:
+            package = str(check.details.get("package") or "")
+            if package and package not in packages:
+                packages.append(package)
+        for path in check.details.get("chmod_paths", []):
+            if path not in chmod_paths:
+                chmod_paths.append(str(path))
+        for path in check.details.get("missing_checksums", []):
+            if path not in missing_checksums:
+                missing_checksums.append(str(path))
+    plan: list[dict[str, Any]] = []
+    if packages:
+        plan.append({"action": "install_packages", "packages": packages})
+    for path in chmod_paths:
+        plan.append({"action": "chmod", "path": path, "mode": "0600"})
+    for path in missing_checksums:
+        plan.append(
+            {
+                "action": "write_checksum",
+                "path": path,
+                "checksum_path": str(checksum_path_for(path)),
+            }
+        )
+    if cleanup_db_path:
+        plan.append(
+            {
+                "action": "cleanup_orphans",
+                "db_path": cleanup_db_path,
+                "fact_links": cleanup_counts["fact_links"],
+                "fact_outcomes": cleanup_counts["fact_outcomes"],
+            }
+        )
+    return plan
+
+
+def _active_python() -> str:
+    """Return the interpreter for the environment active on ``sys.path``.
+
+    Hermes launches its CLI with the base tool interpreter and injects the
+    managed environment's ``site-packages`` into ``sys.path``. Installing into
+    ``sys.executable`` there would miss the active environment, so prefer the
+    venv that owns the injected site-packages when present.
+    """
+
+    for entry in sys.path:
+        try:
+            path = Path(entry)
+        except TypeError:
+            continue
+        if path.name != "site-packages" or not path.parent.name.startswith(
+            "python"
+        ):
+            continue
+        venv = path.parent.parent.parent
+        try:
+            if Path(sys.prefix).resolve() == venv.resolve():
+                return sys.executable
+        except OSError:
+            pass
+        if not (venv / "pyvenv.cfg").is_file():
+            continue
+        for name in (
+            f"python{sys.version_info.major}.{sys.version_info.minor}",
+            "python3",
+            "python",
+        ):
+            candidate = venv / "bin" / name
+            if candidate.exists():
+                return str(candidate)
+    return sys.executable
+
+
+def _install_packages(
+    packages: Iterable[str], *, runner: Any = None
+) -> dict[str, Any]:
+    package_list = [str(package) for package in packages if str(package).strip()]
+    if not package_list:
+        return {"action": "install_packages", "status": "skipped", "packages": []}
+    runner = runner or subprocess.run
+    uv = shutil.which("uv")
+    python = _active_python()
+    no_deps = all(
+        package.split(">=")[0] in {"rich", "textual"}
+        for package in package_list
+    )
+    if uv:
+        command = [
+            uv,
+            "pip",
+            "install",
+            "--python",
+            python,
+        ]
+        if no_deps:
+            command.append("--no-deps")
+        command.extend(package_list)
+    else:
+        command = [python, "-m", "pip", "install"]
+        if no_deps:
+            command.append("--no-deps")
+        command.extend(package_list)
+    try:
+        completed = runner(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=600,
+            check=False,
+        )
+    except Exception as exc:
+        return {
+            "action": "install_packages",
+            "status": "failed",
+            "packages": package_list,
+            "command": command,
+            "error": str(exc),
+        }
+    return {
+        "action": "install_packages",
+        "status": "ok" if completed.returncode == 0 else "failed",
+        "packages": package_list,
+        "command": command,
+        "returncode": completed.returncode,
+        "stdout": (completed.stdout or "")[-2000:],
+        "stderr": (completed.stderr or "")[-2000:],
+    }
+
+
+def _write_checksum_exclusive(path: str | Path) -> dict[str, Any]:
+    target = Path(path)
+    checksum_path = checksum_path_for(target)
+    if checksum_path.exists():
+        return {
+            "action": "write_checksum",
+            "status": "skipped",
+            "path": str(target),
+            "checksum_path": str(checksum_path),
+            "reason": "checksum already exists",
+        }
+    valid, quick = _sqlite_backup_status(target)
+    if not valid:
+        return {
+            "action": "write_checksum",
+            "status": "failed",
+            "path": str(target),
+            "checksum_path": str(checksum_path),
+            "reason": f"backup failed quick_check: {quick}",
+        }
+    digest = sha256_file(target)
+    try:
+        descriptor = os.open(
+            checksum_path,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+            0o600,
+        )
+    except FileExistsError:
+        return {
+            "action": "write_checksum",
+            "status": "skipped",
+            "path": str(target),
+            "checksum_path": str(checksum_path),
+            "reason": "checksum already exists",
+        }
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(f"{digest}  {target.name}\n")
+    chmod_private(checksum_path)
+    return {
+        "action": "write_checksum",
+        "status": "ok",
+        "path": str(target),
+        "checksum_path": str(checksum_path),
+        "sha256": digest,
+    }
+
+
+def _cleanup_orphans(db_path: str) -> dict[str, Any]:
+    path = Path(db_path).expanduser()
+    connection = sqlite3.connect(str(path), timeout=5.0)
+    try:
+        connection.execute("PRAGMA busy_timeout=5000")
+        connection.execute("BEGIN IMMEDIATE")
+        links = connection.execute(
+            "DELETE FROM fact_links WHERE NOT EXISTS (SELECT 1 FROM facts s "
+            "WHERE s.id = fact_links.source_fact_id) OR NOT EXISTS "
+            "(SELECT 1 FROM facts t WHERE t.id = fact_links.target_fact_id)"
+        ).rowcount
+        outcomes = connection.execute(
+            "DELETE FROM fact_outcomes WHERE NOT EXISTS (SELECT 1 FROM facts f "
+            "WHERE f.id = fact_outcomes.fact_id)"
+        ).rowcount
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+    return {
+        "action": "cleanup_orphans",
+        "status": "ok",
+        "db_path": str(path),
+        "fact_links": int(links),
+        "fact_outcomes": int(outcomes),
+    }
+
+
+def apply_repairs(
+    plan: list[dict[str, Any]], *, runner: Any = None
+) -> list[dict[str, Any]]:
+    """Apply a repair plan; side-table orphans are the only memory-row repair."""
+
+    results: list[dict[str, Any]] = []
+    package_action = next(
+        (item for item in plan if item.get("action") == "install_packages"),
+        None,
+    )
+    if package_action is not None:
+        results.append(
+            _install_packages(package_action.get("packages", []), runner=runner)
+        )
+    for item in plan:
+        if item.get("action") == "chmod":
+            path = Path(str(item.get("path") or ""))
+            ok = chmod_private(path)
+            results.append(
+                {
+                    "action": "chmod",
+                    "status": "ok" if ok else "failed",
+                    "path": str(path),
+                    "mode": "0600",
+                }
+            )
+    for item in plan:
+        if item.get("action") == "write_checksum":
+            results.append(_write_checksum_exclusive(str(item.get("path") or "")))
+    for item in plan:
+        if item.get("action") == "cleanup_orphans":
+            try:
+                results.append(_cleanup_orphans(str(item.get("db_path") or "")))
+            except Exception as exc:
+                results.append(
+                    {
+                        "action": "cleanup_orphans",
+                        "status": "failed",
+                        "error": str(exc),
+                    }
+                )
+    return results
+
+
+def next_steps(report: DoctorReport) -> list[str]:
+    hints: list[str] = []
+    if any(
+        check.id == "backup:checksum_mismatch" or
+        (check.details.get("checksum_status") == "checksum_mismatch")
+        for check in report.checks
+    ):
+        hints.append(
+            "Investigate checksum mismatches manually; doctor never overwrites "
+            "an existing .sha256 file."
+        )
+    if report.repairable:
+        hints.append(
+            "Run 'hermes local-memory doctor --fix' to restore missing "
+            "packages, fix permissions, backfill legacy checksums, and remove "
+            "orphaned v18/v19 side rows."
+        )
+    return hints
+
+
+__all__ = [
+    "Check",
+    "DoctorReport",
+    "EXPECTED_PLUGIN_VERSION",
+    "EXPECTED_SCHEMA_VERSION",
+    "apply_repairs",
+    "build_repair_plan",
+    "collect_checks",
+    "next_steps",
+]

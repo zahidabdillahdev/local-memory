@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="local-memory social preview">
+  <rect width="1280" height="640" fill="#282828"/>
+  <rect x="24" y="24" width="1232" height="592" rx="26" fill="none" stroke="#3c3836" stroke-width="2"/>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+    <g transform="translate(71 125) scale(2.2)">
+      <path d="M 28 75 L 28 87 A 36 11 0 0 0 100 87 L 100 75 A 36 11 0 0 1 28 75 Z" fill="#504945"/>
+      <path d="M 28 58 L 28 70 A 36 11 0 0 0 100 70 L 100 58 A 36 11 0 0 1 28 58 Z" fill="#A89A85"/>
+      <path d="M 28 41 L 28 53 A 36 11 0 0 0 100 53 L 100 41 A 36 11 0 0 1 28 41 Z" fill="#fabd2f"/>
+      <ellipse cx="64" cy="41" rx="34.75" ry="10.25" fill="#282828" stroke="#fabd2f" stroke-width="2.5"/>
+      <circle cx="82" cy="41" r="3.5" fill="#fe8019"/>
+    </g>
+    <text x="432" y="272" fill="#fabd2f" font-size="86" font-weight="700">local-memory</text>
+    <text x="436" y="332" fill="#ebdbb2" font-size="27">Local-first persistent memory for Hermes Agent</text>
+    <text x="436" y="370" fill="#83a598" font-size="24">One SQLite file, zero cloud</text>
+    <circle cx="470" cy="520" r="7" fill="#b8bb26"/>
+    <text x="492" y="527" fill="#b8bb26" font-size="22" font-weight="700">100% Free &amp; MIT</text>
+    <circle cx="748" cy="520" r="7" fill="#83a598"/>
+    <text x="770" y="527" fill="#83a598" font-size="22" font-weight="700">Zero Telemetry</text>
+    <circle cx="1006" cy="520" r="7" fill="#d3869b"/>
+    <text x="1028" y="527" fill="#d3869b" font-size="22" font-weight="700">Deterministic Hot-Path</text>
+    <text x="436" y="176" fill="#504945" font-size="20">local-first · MIT · SQLite · Hermes Agent</text>
+  </g>
+</svg>

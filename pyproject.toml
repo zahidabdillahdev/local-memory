@@ -1,0 +1,117 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hermes-local-memory"
+version = "1.0.0"
+description = "Local-first SQLite memory provider for Hermes Agent"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+authors = [{ name = "local-memory contributors" }]
+keywords = [
+  "hermes-agent",
+  "memory",
+  "sqlite",
+  "fts5",
+  "local-first",
+  "embeddings",
+  "ai-agents",
+]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Database",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = ["textual>=0.86,<9.0", "rich>=13.7,<15.0"]
+
+[project.optional-dependencies]
+embeddings = [
+  "torch>=2.1,<3.0",
+  "transformers>=4.40,<6.0",
+  "sentence-transformers>=3.0,<6.0",
+  "numpy>=1.24,<3.0",
+]
+dev = ["pytest>=8,<10", "ruff>=0.6,<1.0", "build>=1.2,<2.0"]
+
+[project.urls]
+Homepage = "https://github.com/NousResearch/hermes-agent"
+Documentation = "https://github.com/NousResearch/hermes-agent/tree/main/website/docs"
+Repository = "https://github.com/NousResearch/hermes-agent"
+Issues = "https://github.com/NousResearch/hermes-agent/issues"
+Changelog = "https://github.com/NousResearch/hermes-agent/blob/main/CHANGELOG.md"
+
+[project.scripts]
+local-memory-tui = "tui:main"
+
+[tool.setuptools]
+py-modules = [
+  "builtin_import",
+  "capture",
+  "cli",
+  "config",
+  "config_schema",
+  "conflict",
+  "consolidation",
+  "distill",
+  "doctor",
+  "dream",
+  "embeddings",
+  "extraction",
+  "graph",
+  "guard",
+  "hardening",
+  "jobs",
+  "maintenance",
+  "portability",
+  "promotion",
+  "recall",
+  "render",
+  "resolution",
+  "retrieval",
+  "runtime",
+  "scoping",
+  "sessions",
+  "stages",
+  "store",
+  "summarization",
+  "summary",
+  "temporal",
+  "turn_index",
+]
+packages = [
+  "tui",
+  "tui.screens",
+  "tui.widgets",
+  "docs",
+]
+
+[tool.setuptools.package-data]
+tui = ["styles.tcss"]
+docs = [
+  "COMPATIBILITY.md",
+  "configuration.md",
+  "THREAT_MODEL.md",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B"]
+ignore = ["E501", "B008"]

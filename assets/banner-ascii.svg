@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 190" width="820" height="190" role="img" aria-label="local-memory">
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-weight="700">
+    <text x="30" y="42" fill="#fabd2f" font-size="17" xml:space="preserve">#      ##    ###   ##   #           #   #  ####  #   #   ##   # ##  #   #</text>
+    <text x="30" y="68" fill="#fe8019" font-size="17" xml:space="preserve">#     #  #  #     #  #  #           ## ##  #     ## ##  #  #  ##    #   #</text>
+    <text x="30" y="94" fill="#ebdbb2" font-size="17" xml:space="preserve">#     #  #  #     ####  #     ####  # # #  ###   # # #  #  #  #      ####</text>
+    <text x="30" y="120" fill="#83a598" font-size="17" xml:space="preserve">#     #  #  #     #  #  #           #   #  #     #   #  #  #  #         #</text>
+    <text x="30" y="146" fill="#b8bb26" font-size="17" xml:space="preserve">####   ##    ###  #  #  ####        #   #  ####  #   #   ##   #   #  #### </text>
+  </g>
+</svg>

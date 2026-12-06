@@ -1,0 +1,473 @@
+Screen {
+    background: $background;
+    color: $text;
+}
+
+Header {
+    background: $surface;
+    color: $text;
+}
+
+HeaderTitle {
+    color: $primary;
+    text-style: bold;
+}
+
+HeaderClock {
+    color: $text-muted;
+}
+
+#brand-banner {
+    width: 100%;
+    height: 3;
+    padding: 0;
+    background: $surface;
+}
+
+.banner-row {
+    height: 1;
+    layout: horizontal;
+}
+
+.banner-icon {
+    width: 6;
+}
+
+.banner-tier-1 {
+    color: $accent;
+}
+
+.banner-tier-2 {
+    color: $primary;
+}
+
+.banner-tier-3 {
+    color: $secondary;
+}
+
+.banner-ascii {
+    width: auto;
+    margin-left: 2;
+}
+
+.banner-line-1,
+.banner-line-2 {
+    color: $text;
+}
+
+.banner-line-3 {
+    color: $text-muted;
+}
+
+#splash {
+    align: center middle;
+    background: $background 80%;
+}
+
+#splash-panel {
+    width: 74;
+    height: auto;
+    padding: 1 1;
+    align-horizontal: center;
+    background: $surface;
+    border: round $primary;
+}
+
+#splash-panel #brand-banner {
+    width: auto;
+    height: 3;
+    background: transparent;
+}
+
+#splash-loading {
+    width: 100%;
+    height: 1;
+    margin-top: 1;
+    text-align: center;
+    color: $accent;
+    background: transparent;
+}
+
+#context-bar {
+    height: 1;
+    padding: 0 1;
+    background: $surface;
+    color: $primary;
+    text-style: bold;
+}
+
+#body {
+    height: 1fr;
+    layout: horizontal;
+}
+
+#scope-list {
+    width: 28;
+    height: 1fr;
+    background: $surface;
+    color: $text;
+    border: round $border;
+    padding: 0 1;
+}
+
+#scope-list:focus {
+    border: round $primary;
+}
+
+#scope-list > .option-list--option-highlighted {
+    background: $block-cursor-background;
+    color: $block-cursor-foreground;
+    text-style: bold;
+}
+
+#scope-list:focus > .option-list--option-highlighted {
+    background: $block-cursor-background;
+    color: $block-cursor-foreground;
+}
+
+#main {
+    width: 1fr;
+    height: 1fr;
+}
+
+TabbedContent {
+    height: 1fr;
+    background: $background;
+}
+
+Tabs {
+    background: $surface;
+}
+
+Tab {
+    color: $text-muted;
+    background: $surface;
+}
+
+Tab:hover {
+    color: $text;
+    background: $panel;
+}
+
+Tab.-active {
+    color: $primary;
+    background: $surface;
+    text-style: bold;
+}
+
+Tabs:focus Tab.-active {
+    color: $block-cursor-foreground;
+    background: $block-cursor-background;
+}
+
+Tabs .underline--bar {
+    color: $primary;
+    background: $panel;
+}
+
+TabPane {
+    padding: 0 1;
+    background: $background;
+}
+
+#search {
+    height: 3;
+    margin: 0 0 1 0;
+    background: $surface;
+    color: $text;
+    border: tall $border;
+}
+
+#search:focus {
+    border: tall $primary;
+}
+
+.split {
+    height: 1fr;
+    layout: horizontal;
+}
+
+.table-pane,
+#facts-table,
+#sessions-table,
+#pending-table,
+#trash-table {
+    width: 3fr;
+    height: 1fr;
+    background: $surface;
+    color: $text;
+}
+
+DataTable > .datatable--header {
+    background: $panel;
+    color: $primary;
+    text-style: bold;
+}
+
+DataTable > .datatable--cursor {
+    background: $block-cursor-background;
+    color: $block-cursor-foreground;
+    text-style: bold;
+}
+
+DataTable:focus > .datatable--cursor {
+    background: $block-cursor-background;
+    color: $block-cursor-foreground;
+    text-style: bold;
+}
+
+DataTable > .datatable--fixed-cursor {
+    background: $block-cursor-background;
+    color: $block-cursor-foreground;
+}
+
+DataTable > .datatable--header-cursor {
+    background: $primary;
+    color: $block-cursor-foreground;
+}
+
+DataTable > .datatable--hover {
+    background: $block-hover-background;
+}
+
+DataTable > .datatable--even-row {
+    background: $surface-lighten-1;
+}
+
+DataTable > .datatable--odd-row {
+    background: $surface;
+}
+
+.detail-pane {
+    width: 2fr;
+    height: 1fr;
+    background: $surface;
+    color: $text;
+    border: round $border;
+    padding: 0 1;
+    overflow-y: auto;
+}
+
+#health-scroll {
+    height: 1fr;
+}
+
+#health-view {
+    height: auto;
+    min-height: 12;
+    padding: 1 2;
+    background: $surface;
+    color: $text;
+    overflow-y: auto;
+}
+
+#doctor-panel {
+    height: auto;
+    margin-top: 1;
+    padding: 0 1;
+    background: $surface;
+    border: round $border;
+}
+
+.doctor-title {
+    color: $primary;
+    text-style: bold;
+    margin-bottom: 1;
+}
+
+.doctor-line {
+    color: $text;
+}
+
+.doctor-ok {
+    color: $success;
+}
+
+.doctor-warn {
+    color: $warning;
+}
+
+.doctor-fail {
+    color: $error;
+}
+
+.doctor-hint {
+    color: $warning;
+    text-style: bold;
+    margin-top: 1;
+}
+
+#status-line {
+    height: 1;
+    padding: 0 1;
+    background: $surface;
+    color: $primary;
+}
+
+Footer {
+    background: $surface;
+}
+
+FooterKey .footer-key--key {
+    background: $footer-key-background;
+    color: $footer-key-foreground;
+    text-style: bold;
+}
+
+FooterKey .footer-key--description {
+    background: $footer-description-background;
+    color: $footer-description-foreground;
+}
+
+SearchIcon {
+    display: none;
+}
+
+HelpScreen,
+FactEditorScreen,
+ThemePickerScreen,
+ConfirmScreen {
+    align: center middle;
+    background: $background 80%;
+}
+
+#help-dialog,
+#editor-dialog {
+    background: $surface;
+    border: thick $primary;
+}
+
+#help-dialog {
+    width: 72;
+    max-height: 90%;
+    padding: 1 2;
+}
+
+#help-title,
+#editor-title {
+    color: $primary;
+    text-style: bold;
+    margin-bottom: 1;
+}
+
+#help-body {
+    height: auto;
+    color: $text;
+    margin-bottom: 1;
+}
+
+#editor-dialog {
+    width: 76;
+    height: auto;
+    padding: 1 2;
+}
+
+#fact-text,
+#fact-category {
+    margin-bottom: 1;
+    background: $background;
+    color: $text;
+    border: tall $border;
+}
+
+#fact-text:focus,
+#fact-category:focus {
+    border: tall $primary;
+}
+
+#editor-buttons {
+    height: auto;
+    align-horizontal: right;
+}
+
+#editor-buttons Button {
+    margin-left: 1;
+}
+
+#theme-dialog {
+    width: 60;
+    height: 24;
+    background: $surface;
+    border: thick $primary;
+    padding: 1 2;
+}
+
+#theme-search {
+    height: 3;
+    margin-bottom: 1;
+    background: $background;
+    color: $text;
+    border: tall $border;
+}
+
+#theme-search:focus {
+    border: tall $primary;
+}
+
+#theme-options {
+    height: 1fr;
+    background: $surface;
+    color: $text;
+    border: round $border;
+}
+
+#theme-options > .option-list--option-highlighted {
+    background: $block-cursor-background;
+    color: $block-cursor-foreground;
+    text-style: bold;
+}
+
+#theme-hint {
+    height: 1;
+    margin-top: 1;
+    color: $text-muted;
+}
+
+#confirm-dialog {
+    width: 64;
+    height: auto;
+    background: $surface;
+    border: thick $error;
+    padding: 1 2;
+}
+
+#confirm-title {
+    color: $error;
+    text-style: bold;
+    margin-bottom: 1;
+}
+
+#confirm-message {
+    color: $text;
+    margin-bottom: 1;
+}
+
+#confirm-buttons {
+    height: auto;
+    align-horizontal: right;
+}
+
+#confirm-buttons Button {
+    margin-left: 1;
+}
+#trace-panel {
+    width: 92%;
+    height: 86%;
+    background: $surface;
+    border: thick $accent;
+    padding: 1 2;
+}
+
+#trace-query {
+    margin-bottom: 1;
+}
+
+#trace-body {
+    height: 1fr;
+    overflow-y: auto;
+}
+
+#trace-help {
+    height: 1;
+    color: $text-muted;
+}

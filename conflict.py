@@ -1,0 +1,454 @@
+"""Conservative conflict detection for durable fact writes.
+
+The detector is intentionally abstention-first.  Semantic similarity narrows
+candidate facts, while deterministic lexical/entity and contradiction signals
+decide whether to refresh a duplicate, supersede a stale fact, stage an
+ambiguous observation for review, or simply coexist.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Any, Sequence
+
+try:
+    from .store import normalize_text, query_terms
+except ImportError:  # direct import from the plugin directory
+    from store import normalize_text, query_terms
+
+_NEGATION_RE = re.compile(
+    r"(?i)\b(?:tidak|bukan|jangan|nggak|gak|never|not|no|without|tanpa)\b"
+)
+_UPDATE_CUE_RE = re.compile(
+    r"(?i)\b(?:"
+    r"now|currently|instead|rather|actually|correction|corrected|switch(?:ed)?|"
+    r"moved?|migrated?|replaced?|no\s+longer|from\s+now\s+on|"
+    r"sekarang|kini|saat\s+ini|beralih|pindah|ganti|mengganti|terganti|"
+    r"tidak\s+lagi|bukan\s+lagi|koreksi|ralat"
+    r")\b"
+)
+_SINGLE_SLOT_RE = re.compile(
+    r"(?is)^(?P<subject>.+?)\s+(?:"
+    r"primary\s+database|database|db|editor|ide|framework|language|runtime|"
+    r"package\s+manager|timezone|time\s+zone|location|city|employer|job|"
+    r"role|email|e-mail|phone|os|operating\s+system|shell|terminal|browser|"
+    r"version|hosting|deployment\s+target|cloud\s+provider"
+    r")\s*(?:is|adalah|=|:)\s*(?P<value>.+?)\s*$"
+)
+_USE_FOR_RE = re.compile(
+    r"(?is)^(?P<subject>.+?)\s+(?:uses?|pakai|memakai|menggunakan)\s+"
+    r"(?P<object>.+?)\s+(?:for|untuk|sebagai)\s+(?P<purpose>.+?)\s*$"
+)
+_ENTITY_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_.+#-]*\b")
+
+
+@dataclass(frozen=True)
+class ConflictCandidate:
+    fact: dict[str, Any]
+    semantic: float
+    lexical: float
+    entity: float
+    score: float
+
+    @property
+    def fact_id(self) -> int:
+        return int(self.fact.get("id") or 0)
+
+
+@dataclass(frozen=True)
+class ConflictDecision:
+    action: str
+    reason: str
+    fact_id: int | None = None
+    score: float = 0.0
+    semantic: float = 0.0
+    lexical: float = 0.0
+    entity: float = 0.0
+    candidate_text: str = ""
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "action": self.action,
+            "reason": self.reason,
+            "fact_id": self.fact_id,
+            "score": round(self.score, 4),
+            "semantic": round(self.semantic, 4),
+            "lexical": round(self.lexical, 4),
+            "entity": round(self.entity, 4),
+            "candidate_text": self.candidate_text,
+        }
+
+
+def _tokens(text: Any) -> set[str]:
+    tokens = set(query_terms(str(text or ""), limit=50))
+    lowered = str(text or "").lower()
+    for raw in re.findall(r"[a-z0-9_]+", lowered):
+        if raw in {"tidak", "bukan", "jangan", "nggak", "gak", "never", "not", "no"}:
+            tokens.add(f"neg:{raw}")
+    return tokens
+
+
+def _jaccard(left: set[str], right: set[str]) -> float:
+    if not left or not right:
+        return 0.0
+    union = left | right
+    return len(left & right) / len(union) if union else 0.0
+
+
+def _entities(text: Any) -> set[str]:
+    result: set[str] = set()
+    for raw in _ENTITY_RE.findall(str(text or "")):
+        has_upper = any(char.isupper() for char in raw[1:])
+        has_digit = any(char.isdigit() for char in raw)
+        if has_upper or has_digit or raw.startswith(("#", "@")):
+            result.add(raw.lower())
+    return result
+
+
+def _entity_overlap(left: set[str], right: set[str]) -> float:
+    if not left or not right:
+        return 0.0
+    return len(left & right) / max(1, min(len(left), len(right)))
+
+
+def has_negation(text: Any) -> bool:
+    return bool(_NEGATION_RE.search(str(text or "")))
+
+
+def has_update_cue(text: Any) -> bool:
+    return bool(_UPDATE_CUE_RE.search(str(text or "")))
+
+
+def _slot(text: Any) -> tuple[str, str, str] | None:
+    match = _SINGLE_SLOT_RE.match(normalize_text(text))
+    if not match:
+        return None
+    subject = " ".join(sorted(_tokens(match.group("subject"))))
+    value = " ".join(sorted(_tokens(match.group("value"))))
+    return subject, "slot", value
+
+
+def _use_for(text: Any) -> tuple[str, str, str] | None:
+    match = _USE_FOR_RE.match(normalize_text(text))
+    if not match:
+        return None
+    subject = " ".join(sorted(_tokens(match.group("subject"))))
+    purpose = " ".join(sorted(_tokens(match.group("purpose"))))
+    return subject, purpose, " ".join(sorted(_tokens(match.group("object"))))
+
+
+def _single_value_update(old_text: Any, new_text: Any) -> bool:
+    old_slot, new_slot = _slot(old_text), _slot(new_text)
+    if old_slot and new_slot:
+        if old_slot[0] == new_slot[0] and old_slot[2] != new_slot[2]:
+            return True
+    old_use, new_use = _use_for(old_text), _use_for(new_text)
+    if old_use and new_use:
+        if old_use[0] == new_use[0] and old_use[1] == new_use[1] and old_use[2] != new_use[2]:
+            return True
+    return False
+
+
+class ConflictDetector:
+    """Narrow active-fact candidates and classify a proposed fact."""
+
+    def __init__(
+        self,
+        store: Any,
+        *,
+        embedder: Any = None,
+        embeddings: Any = None,
+        config: dict[str, Any] | None = None,
+    ) -> None:
+        self._store = store
+        self._embedder = embedder
+        self._embeddings = embeddings
+        self._config = config or {}
+
+    def _number(self, key: str, default: float) -> float:
+        try:
+            return float(self._config.get(key, default))
+        except (TypeError, ValueError):
+            return default
+
+    @staticmethod
+    def compatible_category(left: str, right: str) -> bool:
+        # Deliberately strict: cross-category updates are staged as ambiguous
+        # rather than risking a false retirement.
+        return str(left or "general") == str(right or "general")
+
+    def _semantic_scores(
+        self,
+        text: str,
+        candidate_ids: Sequence[int],
+    ) -> dict[int, float]:
+        if self._embedder is None or self._embeddings is None or not candidate_ids:
+            return {}
+        try:
+            embed_one = getattr(self._embedder, "embed_one", None)
+            if callable(embed_one):
+                vector = embed_one(text)
+            else:
+                vector = self._embedder.embed_query(text)
+            if not vector:
+                return {}
+            raw = self._embeddings.scores(
+                vector,
+                "fact",
+                candidate_ids=[str(item) for item in candidate_ids],
+                limit=max(20, len(candidate_ids)),
+            )
+        except Exception:
+            return {}
+        result: dict[int, float] = {}
+        for key, value in raw.items():
+            try:
+                result[int(key)] = max(0.0, min(1.0, float(value)))
+            except (TypeError, ValueError):
+                continue
+        return result
+
+    def candidates(
+        self,
+        text: str,
+        *,
+        category: str = "general",
+        peer_id: str = "local-user",
+        workspace_id: str = "hermes",
+        scope_id: str = "",
+        limit: int = 8,
+    ) -> list[ConflictCandidate]:
+        clean = normalize_text(text)
+        if not clean:
+            return []
+        narrow = getattr(self._store, "conflict_candidate_rows", None)
+        if callable(narrow):
+            rows = narrow(
+                clean,
+                category=category,
+                peer_id=peer_id,
+                workspace_id=workspace_id,
+                scope_id=scope_id,
+                lexical_limit=200,
+                recent_limit=200,
+            )
+        else:
+            rows = self._store.list_active_facts(
+                peer_id=peer_id,
+                workspace_id=workspace_id,
+                scope_ids=[str(scope_id or "")],
+                limit=1000,
+            )
+        rows = [
+            row
+            for row in rows
+            if self.compatible_category(category, str(row.get("category") or "general"))
+        ]
+
+        # Add semantically nearest facts beyond the lexical/recent window.
+        # ``scores`` without candidate_ids searches the whole index, so newer
+        # or older valid targets are not hidden behind the old 1,000-row scan.
+        semantic_global: dict[str, float] = {}
+        if self._embedder is not None and self._embeddings is not None:
+            try:
+                embed_one = getattr(self._embedder, "embed_one", None)
+                vector = (
+                    embed_one(clean)
+                    if callable(embed_one)
+                    else self._embedder.embed_query(clean)
+                )
+                if vector:
+                    semantic_global = self._embeddings.scores(
+                        vector, "fact", limit=max(50, int(limit) * 10)
+                    )
+                    seen_ids = {int(row["id"]) for row in rows}
+                    for key in semantic_global:
+                        try:
+                            fact_id = int(key)
+                        except (TypeError, ValueError):
+                            continue
+                        if fact_id in seen_ids:
+                            continue
+                        fact = self._store.get_fact(
+                            fact_id,
+                            workspace_id=workspace_id,
+                            scope_ids=[str(scope_id or "")],
+                        )
+                        if fact is None:
+                            continue
+                        if str(fact.get("peer_id") or "") != str(peer_id):
+                            continue
+                        if not self.compatible_category(
+                            category, str(fact.get("category") or "general")
+                        ):
+                            continue
+                        seen_ids.add(fact_id)
+                        rows.append(fact)
+            except Exception:
+                semantic_global = {}
+        if not rows:
+            return []
+        ids = [int(row["id"]) for row in rows]
+        semantic = {
+            **self._semantic_scores(clean, ids),
+        }
+        for key, value in semantic_global.items():
+            try:
+                semantic[int(key)] = max(
+                    float(value), semantic.get(int(key), 0.0)
+                )
+            except (TypeError, ValueError):
+                continue
+        new_tokens = _tokens(clean)
+        new_entities = _entities(clean)
+        candidates: list[ConflictCandidate] = []
+        for row in rows:
+            fact_id = int(row["id"])
+            old_text = str(row.get("text") or "")
+            lexical = _jaccard(new_tokens, _tokens(old_text))
+            entity = _entity_overlap(new_entities, _entities(old_text))
+            semantic_score = semantic.get(fact_id, 0.0)
+            score = max(
+                semantic_score,
+                lexical,
+                0.70 * lexical + 0.30 * entity,
+            )
+            if (
+                semantic_score >= self._number("conflict_candidate_vector", 0.55)
+                or lexical >= self._number("conflict_candidate_lexical", 0.30)
+                or entity >= self._number("conflict_candidate_entity", 0.50)
+            ):
+                candidates.append(
+                    ConflictCandidate(
+                        fact=row,
+                        semantic=semantic_score,
+                        lexical=lexical,
+                        entity=entity,
+                        score=score,
+                    )
+                )
+        candidates.sort(
+            key=lambda item: (
+                item.score,
+                item.semantic,
+                item.lexical,
+                int(item.fact.get("id") or 0),
+            ),
+            reverse=True,
+        )
+        return candidates[: max(1, int(limit))]
+
+    def classify(
+        self,
+        text: str,
+        candidate: ConflictCandidate | None,
+        *,
+        category: str = "general",
+    ) -> ConflictDecision:
+        if candidate is None:
+            return ConflictDecision("coexist", "no conflict candidate")
+        old_text = str(candidate.fact.get("text") or "")
+        clean = normalize_text(text)
+        exact = clean.casefold() == normalize_text(old_text).casefold()
+        duplicate_threshold = self._number("conflict_duplicate_threshold", 0.94)
+        auto_threshold = self._number("auto_supersede_threshold", 0.72)
+        review_threshold = self._number("conflict_review_threshold", 0.72)
+        negation_flip = has_negation(clean) != has_negation(old_text)
+        update_cue = has_update_cue(clean)
+        slot_update = _single_value_update(old_text, clean)
+
+        if exact or (
+            candidate.lexical >= 0.78
+            and max(candidate.semantic, candidate.lexical) >= duplicate_threshold
+            and not negation_flip
+            and not update_cue
+            and not slot_update
+        ):
+            return ConflictDecision(
+                "duplicate",
+                "duplicate mention; refresh trust/recency",
+                fact_id=candidate.fact_id,
+                score=candidate.score,
+                semantic=candidate.semantic,
+                lexical=candidate.lexical,
+                entity=candidate.entity,
+                candidate_text=old_text,
+            )
+
+        high_confidence = candidate.score >= auto_threshold
+        if high_confidence and negation_flip and candidate.lexical >= 0.30:
+            reason = "high-confidence negation reversal"
+        elif high_confidence and update_cue and (
+            candidate.semantic >= auto_threshold or candidate.lexical >= 0.25
+        ):
+            reason = "high-confidence explicit update"
+        elif high_confidence and slot_update:
+            reason = "high-confidence single-valued update"
+        else:
+            reason = ""
+
+        if reason:
+            return ConflictDecision(
+                "supersede",
+                reason,
+                fact_id=candidate.fact_id,
+                score=candidate.score,
+                semantic=candidate.semantic,
+                lexical=candidate.lexical,
+                entity=candidate.entity,
+                candidate_text=old_text,
+            )
+
+        if candidate.score >= review_threshold or candidate.semantic >= auto_threshold:
+            return ConflictDecision(
+                "ambiguous",
+                "similar active fact needs review before replacement",
+                fact_id=candidate.fact_id,
+                score=candidate.score,
+                semantic=candidate.semantic,
+                lexical=candidate.lexical,
+                entity=candidate.entity,
+                candidate_text=old_text,
+            )
+        return ConflictDecision(
+            "coexist",
+            "related facts can coexist",
+            fact_id=candidate.fact_id,
+            score=candidate.score,
+            semantic=candidate.semantic,
+            lexical=candidate.lexical,
+            entity=candidate.entity,
+            candidate_text=old_text,
+        )
+
+    def detect(
+        self,
+        text: str,
+        *,
+        category: str = "general",
+        peer_id: str = "local-user",
+        workspace_id: str = "hermes",
+        scope_id: str = "",
+    ) -> ConflictDecision:
+        candidates = self.candidates(
+            text,
+            category=category,
+            peer_id=peer_id,
+            workspace_id=workspace_id,
+            scope_id=scope_id,
+        )
+        return self.classify(
+            text,
+            candidates[0] if candidates else None,
+            category=category,
+        )
+
+
+__all__ = [
+    "ConflictCandidate",
+    "ConflictDecision",
+    "ConflictDetector",
+    "has_negation",
+    "has_update_cue",
+]

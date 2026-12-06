@@ -1,0 +1,1856 @@
+"""Embedding providers and a small SQLite vector index for local-memory.
+
+The default install stays dependency-free: no numpy, no vector database.  An
+OpenAI-compatible embeddings endpoint is called over :mod:`urllib`; a
+deterministic hash embedder is available for tests and fully offline use.
+
+The hash embedder is lexical, not semantic.  It exists so the hybrid plumbing
+can be tested without a network, not as a replacement for a real embedding
+model.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import importlib.util
+import json
+import logging
+import math
+import os
+import re
+import sqlite3
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+from array import array
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeoutError
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Iterable, Sequence
+
+try:  # package import from the provider
+    from .summarization import build_session_index_text
+except ImportError:  # direct import from the plugin directory
+    from summarization import build_session_index_text
+
+logger = logging.getLogger(__name__)
+
+# BYOK OpenAI-compatible endpoints.  A preset is only a default: an explicit
+# ``embedding_base_url`` / ``embedding_api_key_env`` / ``embedding_model`` in
+# the provider config always wins.  Keyless presets are local servers.
+EMBEDDING_PRESETS: dict[str, dict[str, Any]] = {
+    "openrouter": {
+        "label": "OpenRouter",
+        "base_url": "https://openrouter.ai/api/v1",
+        "api_key_env": "OPENROUTER_API_KEY",
+        "model": "openai/text-embedding-3-small",
+        "keyless": False,
+    },
+    "modelark": {
+        "label": "BytePlus ModelArk",
+        "base_url": "https://ark.ap-southeast.bytepluses.com/api/v3",
+        "api_key_env": "ARK_API_KEY",
+        "model": "",
+        "keyless": False,
+    },
+    "openai": {
+        "label": "OpenAI",
+        "base_url": "https://api.openai.com/v1",
+        "api_key_env": "OPENAI_API_KEY",
+        "model": "text-embedding-3-small",
+        "keyless": False,
+    },
+    "jina": {
+        "label": "Jina AI",
+        "base_url": "https://api.jina.ai/v1",
+        "api_key_env": "JINA_API_KEY",
+        "model": "jina-embeddings-v3",
+        "keyless": False,
+    },
+    "voyage": {
+        "label": "Voyage AI",
+        "base_url": "https://api.voyageai.com/v1",
+        "api_key_env": "VOYAGE_API_KEY",
+        "model": "voyage-3",
+        "keyless": False,
+    },
+    "gemini": {
+        "label": "Google Gemini",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "api_key_env": "GEMINI_API_KEY",
+        "model": "text-embedding-004",
+        "keyless": False,
+    },
+    "ollama": {
+        "label": "Ollama",
+        "base_url": "http://127.0.0.1:11434/v1",
+        "api_key_env": "",
+        "model": "nomic-embed-text",
+        "keyless": True,
+    },
+    "lmstudio": {
+        "label": "LM Studio",
+        "base_url": "http://127.0.0.1:1234/v1",
+        "api_key_env": "",
+        "model": "text-embedding-nomic-embed-text-v1.5",
+        "keyless": True,
+    },
+    "custom": {
+        "label": "Custom OpenAI-compatible",
+        "base_url": "",
+        "api_key_env": "",
+        "model": "",
+        "keyless": True,
+    },
+}
+
+PROVIDER_ALIASES = {
+    "none": "none",
+    "fts": "none",
+    "fts-only": "none",
+    "fts_only": "none",
+    "off": "none",
+    "disabled": "none",
+    "local_hf": "huggingface",
+    "local-hf": "huggingface",
+    "qwen": "huggingface",
+    "qwen3": "huggingface",
+    "openai-compatible": "openai_compatible",
+    "openai_compatible": "openai_compatible",
+    "remote": "openai_compatible",
+    "vllm": "vllm",
+    "byteplus": "byteplus",
+    "ark": "byteplus",
+    "byteplus-multimodal": "byteplus",
+}
+
+_LEGACY_REMOTE_PROVIDERS = {"byteplus", "modelark", "ark", "byteplus-multimodal"}
+_PRESET_ALIASES = {
+    **{name: name for name in EMBEDDING_PRESETS},
+    "ark": "modelark",
+    "byteplus": "modelark",
+    "google": "gemini",
+    "local": "custom",
+}
+
+
+def normalize_embedding_provider(value: Any) -> str:
+    raw = str(value or "none").strip().lower()
+    if raw in EMBEDDING_PRESETS and raw not in _LEGACY_REMOTE_PROVIDERS:
+        return "openai_compatible"
+    return PROVIDER_ALIASES.get(raw, raw)
+
+
+def normalize_embedding_preset(value: Any) -> str:
+    raw = str(value or "").strip().lower()
+    return _PRESET_ALIASES.get(raw, raw if raw in EMBEDDING_PRESETS else "")
+
+
+def _read_dotenv_value(path: str | Path, key: str) -> str:
+    """Read one key from a dotenv file without mutating ``os.environ``.
+
+    This is a fallback for Hermes hosts that do not export a custom embedding
+    key into the process environment.  Values are never logged or returned to
+    config files.
+    """
+
+    if not key:
+        return ""
+    env_path = Path(path).expanduser()
+    try:
+        if not env_path.is_file():
+            return ""
+        for line in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if stripped.startswith("export "):
+                stripped = stripped[7:].lstrip()
+            if "=" not in stripped:
+                continue
+            name, value = stripped.split("=", 1)
+            if name.strip() != key:
+                continue
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+                value = value[1:-1]
+            return value.strip()
+    except OSError:
+        return ""
+    return ""
+
+
+def resolve_secret_value(
+    key: str,
+    hermes_home: str | Path | None = None,
+) -> str:
+    """Resolve a credential from the environment, then ``$HERMES_HOME/.env``.
+
+    The environment is authoritative.  Only the active profile's dotenv is
+    consulted as a fallback, never a global file outside the profile.
+    """
+
+    name = str(key or "").strip()
+    if not name:
+        return ""
+    value = os.environ.get(name, "")
+    if value:
+        return value.strip()
+    homes: list[Path] = []
+    if hermes_home not in (None, ""):
+        homes.append(Path(hermes_home).expanduser())
+    env_home = os.environ.get("HERMES_HOME", "")
+    if env_home:
+        homes.append(Path(env_home).expanduser())
+    if not homes:
+        homes.append(Path.home() / ".hermes")
+    seen: set[str] = set()
+    for home in homes:
+        key_path = str(home)
+        if key_path in seen:
+            continue
+        seen.add(key_path)
+        found = _read_dotenv_value(home / ".env", name)
+        if found:
+            return found
+    return ""
+
+
+def _safe_url(value: str) -> str:
+    """Drop userinfo, query and fragment before a URL reaches a log or error."""
+
+    try:
+        parsed = urllib.parse.urlsplit(str(value or ""))
+    except ValueError:
+        return "<invalid-url>"
+    host = parsed.hostname or ""
+    if parsed.port:
+        host = f"{host}:{parsed.port}"
+    path = parsed.path or ""
+    return urllib.parse.urlunsplit((parsed.scheme, host, path, "", ""))
+
+
+def _redact_error_text(
+    value: str,
+    limit: int = 300,
+    *,
+    secrets: Sequence[str] = (),
+) -> str:
+    text = str(value or "")
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "[redacted]")
+    text = re.sub(r"(?i)(bearer|authorization)\s*[:=]\s*[^\s,;]+", "[redacted]", text)
+    text = re.sub(r"(?i)(api[_-]?key|token|secret)\s*[:=]\s*[^\s,;]+", "[redacted]", text)
+    text = re.sub(r"https?://[^\s\"']+", lambda m: _safe_url(m.group(0)), text)
+    return text[:limit]
+
+
+_HF_MODEL_CACHE: dict[tuple[Any, ...], tuple[Any, threading.RLock]] = {}
+_HF_MODEL_CACHE_LOCK = threading.RLock()
+_QUERY_CACHE_ENTRIES = 128
+_HF_QUERY_CACHE: OrderedDict[tuple[Any, ...], list[float]] = OrderedDict()
+_HF_QUERY_CACHE_LOCK = threading.Lock()
+
+EMBEDDING_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS embeddings (
+    owner_type TEXT NOT NULL,
+    owner_id   TEXT NOT NULL,
+    model      TEXT NOT NULL,
+    dim        INTEGER NOT NULL,
+    vector     BLOB NOT NULL,
+    norm       REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (owner_type, owner_id, model)
+);
+
+CREATE INDEX IF NOT EXISTS idx_embeddings_owner
+    ON embeddings (owner_type, model);
+"""
+
+_WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
+
+
+class EmbeddingUnavailable(RuntimeError):
+    """Raised when an embedding backend cannot be used."""
+
+
+class EmbeddingTimeoutError(EmbeddingUnavailable):
+    """Raised when an interactive query embed exceeds its wall-clock budget.
+
+    This is a contention/deadline signal, not a provider fault: the memory
+    provider treats it as a reason to fall back to lexical recall without
+    opening the embedding circuit breaker.
+    """
+
+
+@dataclass(frozen=True)
+class EmbeddingConfig:
+    enabled: bool = False
+    provider: str = "none"
+    preset: str = ""
+    model: str = "text-embedding-3-small"
+    dimensions: int = 0
+    base_url: str = "https://api.openai.com/v1"
+    api_key_env: str = "OPENAI_API_KEY"
+    timeout: float = 20.0
+    require_key: bool = True
+    hermes_home: str = ""
+    concurrency: int = 4
+    query_instruction: str = ""
+    corpus_instruction: str = ""
+    instruction_target_modality: str = "text"
+    query_prefix: str = ""
+    local_device: str = "mps"
+    local_dtype: str = "float16"
+    local_max_seq_length: int = 1024
+    local_files_only: bool = True
+    local_query_prompt: str = "query"
+    local_batch_size: int = 8
+    local_attn_implementation: str = "sdpa"
+
+    @classmethod
+    def from_config(
+        cls,
+        config: dict[str, Any],
+        *,
+        hermes_home: str | Path | None = None,
+    ) -> "EmbeddingConfig":
+        provider = normalize_embedding_provider(config.get("embedding_provider"))
+        preset = normalize_embedding_preset(config.get("embedding_preset"))
+        raw_provider = str(config.get("embedding_provider") or "").strip().lower()
+        if provider == "openai_compatible" and not preset and raw_provider in EMBEDDING_PRESETS:
+            preset = normalize_embedding_preset(raw_provider)
+        if provider in _LEGACY_REMOTE_PROVIDERS:
+            # Keep the pre-1.17.1 BytePlus multimodal path when the provider
+            # name itself is legacy.  A preset must be opt-in for the generic
+            # OpenAI-compatible path.
+            preset = ""
+        enabled = bool(config.get("semantic_recall", False)) and provider not in {
+            "",
+            "none",
+            "off",
+            "disabled",
+        }
+        preset_spec = EMBEDDING_PRESETS.get(preset, {})
+        keyless = bool(preset_spec.get("keyless", False)) or provider in {
+            "ollama",
+            "lmstudio",
+            "hash",
+            "local-hash",
+        }
+        require_key = not keyless and provider not in {"huggingface", "local_hf", "none"}
+        try:
+            dimensions = max(0, min(8192, int(config.get("embedding_dimensions", 0))))
+        except (TypeError, ValueError):
+            dimensions = 0
+        try:
+            timeout = max(1.0, min(120.0, float(config.get("embedding_timeout", 20.0))))
+        except (TypeError, ValueError):
+            timeout = 20.0
+        try:
+            concurrency = max(1, min(8, int(config.get("embedding_concurrency", 4))))
+        except (TypeError, ValueError):
+            concurrency = 4
+        model = str(config.get("embedding_model") or "").strip()
+        if not model:
+            model = str(preset_spec.get("model") or "text-embedding-3-small")
+        base_url = str(config.get("embedding_base_url") or "").strip()
+        if not base_url:
+            base_url = str(preset_spec.get("base_url") or "https://api.openai.com/v1")
+        api_key_env = str(config.get("embedding_api_key_env") or "").strip()
+        if not api_key_env:
+            api_key_env = str(preset_spec.get("api_key_env") or "")
+        if provider == "openai_compatible" and not api_key_env:
+            api_key_env = "OPENAI_API_KEY"
+        return cls(
+            enabled=enabled,
+            provider=provider,
+            preset=preset,
+            model=model,
+            dimensions=dimensions,
+            base_url=base_url.rstrip("/"),
+            api_key_env=api_key_env,
+            timeout=timeout,
+            require_key=require_key,
+            hermes_home=str(hermes_home or config.get("hermes_home") or ""),
+            concurrency=concurrency,
+            query_instruction=str(
+                config.get("embedding_query_instruction") or ""
+            ).strip(),
+            corpus_instruction=str(
+                config.get("embedding_corpus_instruction") or ""
+            ).strip(),
+            instruction_target_modality=str(
+                config.get("embedding_instruction_target_modality") or "text"
+            ).strip()
+            or "text",
+            query_prefix=str(config.get("embedding_query_prefix") or ""),
+            local_device=str(config.get("embedding_device") or "mps").strip().lower()
+            or "mps",
+            local_dtype=str(config.get("embedding_dtype") or "float16").strip().lower()
+            or "float16",
+            local_max_seq_length=max(
+                128,
+                min(
+                    32768,
+                    int(float(config.get("embedding_max_seq_length", 1024))),
+                ),
+            ),
+            local_files_only=str(
+                config.get("embedding_local_files_only", True)
+            ).strip().lower()
+            in {"1", "true", "yes", "on"},
+            local_query_prompt=(
+                "query"
+                if config.get("embedding_query_prompt", "query") is None
+                else str(config.get("embedding_query_prompt", "query")).strip()
+            ),
+            local_batch_size=max(
+                1,
+                min(64, int(float(config.get("embedding_local_batch_size", 8)))),
+            ),
+            local_attn_implementation=str(
+                config.get("embedding_attn_implementation") or "sdpa"
+            ).strip(),
+        )
+
+
+class EmbeddingProvider:
+    """Minimal provider protocol shared by the index and the memory provider."""
+
+    @property
+    def model(self) -> str:
+        raise NotImplementedError
+
+    @property
+    def provider_name(self) -> str:
+        return self.__class__.__name__
+
+    @property
+    def dimensions(self) -> int:
+        raise NotImplementedError
+
+    def is_available(self) -> bool:
+        raise NotImplementedError
+
+    def embed(
+        self, texts: Sequence[str], *, timeout: float | None = None
+    ) -> list[list[float]]:
+        raise NotImplementedError
+
+    def embed_one(
+        self, text: str, *, timeout: float | None = None
+    ) -> list[float]:
+        rows = self.embed([text], timeout=timeout)
+        return rows[0] if rows else []
+
+    def embed_query(
+        self, text: str, *, timeout: float | None = None
+    ) -> list[float]:
+        """Embed a retrieval query.  Providers may add an instruction prefix."""
+
+        return self.embed_one(text, timeout=timeout)
+
+    def empty_cache(self) -> None:
+        """Release accelerator memory after a batch, when supported."""
+
+        return None
+
+
+class HashEmbeddingProvider(EmbeddingProvider):
+    """Deterministic lexical hashing, useful for tests and offline demos."""
+
+    def __init__(self, dimensions: int = 256) -> None:
+        self._dimensions = max(32, int(dimensions))
+        self._model = f"local-hash-{self._dimensions}"
+
+    @property
+    def model(self) -> str:
+        return self._model
+
+    @property
+    def provider_name(self) -> str:
+        return "hash"
+
+    @property
+    def dimensions(self) -> int:
+        return self._dimensions
+
+    def is_available(self) -> bool:
+        return True
+
+    def _features(self, text: str) -> Iterable[tuple[str, float]]:
+        for token in _WORD_RE.findall((text or "").lower()):
+            if len(token) < 2:
+                continue
+            yield f"w:{token}", 1.0
+            padded = f"#{token}#"
+            for index in range(len(padded) - 2):
+                yield f"c:{padded[index:index + 3]}", 0.35
+
+    def embed(
+        self, texts: Sequence[str], *, timeout: float | None = None
+    ) -> list[list[float]]:
+        vectors: list[list[float]] = []
+        for text in texts:
+            vector = [0.0] * self._dimensions
+            for feature, weight in self._features(text):
+                digest = hashlib.sha256(feature.encode("utf-8")).digest()
+                index = int.from_bytes(digest[:8], "big") % self._dimensions
+                sign = 1.0 if digest[8] & 1 else -1.0
+                vector[index] += sign * weight
+            vectors.append(_normalize(vector))
+        return vectors
+
+
+class OpenAIEmbeddingProvider(EmbeddingProvider):
+    """OpenAI-compatible ``POST /embeddings`` over urllib.
+
+    Works with OpenAI, OpenRouter-style gateways, Ollama/LM Studio, vLLM,
+    LiteLLM, and similar services.  This is deliberately dependency-free:
+    the only transport is :mod:`urllib.request`.
+    """
+
+    # Keep each request small enough for gateways with modest input limits.
+    MAX_BATCH = 32
+
+    def __init__(self, config: EmbeddingConfig) -> None:
+        self._config = config
+        base = (config.base_url or "").rstrip("/")
+        parsed = urllib.parse.urlsplit(base)
+        self._config_error = ""
+        if parsed.username or parsed.password:
+            self._config_error = (
+                "embedding_base_url must not contain credentials; "
+                "use embedding_api_key_env instead"
+            )
+        self._endpoint = base if base.endswith("/embeddings") else f"{base}/embeddings"
+        self._safe_endpoint = _safe_url(self._endpoint)
+        self._api_key = resolve_secret_value(config.api_key_env, config.hermes_home)
+        self._model = config.model
+        self._dimensions = config.dimensions
+        self._last_error_kind = ""
+
+    @property
+    def model(self) -> str:
+        return self._model
+
+    @property
+    def provider_name(self) -> str:
+        return self._config.preset or self._config.provider or "openai_compatible"
+
+    @property
+    def dimensions(self) -> int:
+        return self._dimensions
+
+    @property
+    def last_error_kind(self) -> str:
+        return self._last_error_kind
+
+    def is_available(self) -> bool:
+        if not self._endpoint or self._endpoint in {"/embeddings", "embeddings"}:
+            return False
+        if self._config_error:
+            return False
+        if self._config.require_key and not self._api_key:
+            return False
+        return True
+
+    def _request_batch(
+        self,
+        texts: Sequence[str],
+        *,
+        timeout: float | None,
+    ) -> list[list[float]]:
+        payload: dict[str, Any] = {"model": self._model, "input": list(texts)}
+        if self._dimensions > 0:
+            payload["dimensions"] = self._dimensions
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        request = urllib.request.Request(
+            self._endpoint, data=body, headers=headers, method="POST"
+        )
+        try:
+            with urllib.request.urlopen(
+                request, timeout=float(timeout or self._config.timeout)
+            ) as response:
+                raw = response.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", "replace")
+                parsed = json.loads(detail)
+                error = parsed.get("error", {}) if isinstance(parsed, dict) else {}
+                if isinstance(error, dict):
+                    message = str(error.get("message") or "")
+                    code = str(error.get("code") or "")
+                else:
+                    message, code = str(error), ""
+            except (OSError, ValueError, AttributeError):
+                message, code = "", ""
+            self._last_error_kind = "endpoint_error"
+            raise EmbeddingUnavailable(
+                f"embedding HTTP {exc.code}"
+                + (f" ({code})" if code else "")
+                + f" from {self._safe_endpoint}: "
+                + _redact_error_text(
+                    message or detail or "request rejected",
+                    secrets=(self._api_key,),
+                )
+            ) from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            self._last_error_kind = "endpoint_error"
+            raise EmbeddingUnavailable(
+                f"embedding request to {self._safe_endpoint} failed: "
+                + _redact_error_text(
+                    str(getattr(exc, "reason", exc)),
+                    secrets=(self._api_key,),
+                )
+            ) from exc
+        try:
+            parsed = json.loads(raw)
+            rows = parsed["data"]
+            rows = sorted(rows, key=lambda row: int(row.get("index", 0)))
+            vectors = [[float(value) for value in row["embedding"]] for row in rows]
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            self._last_error_kind = "endpoint_error"
+            raise EmbeddingUnavailable(
+                "embedding response was not OpenAI-shaped: "
+                + _redact_error_text(raw, 200, secrets=(self._api_key,))
+            ) from exc
+        if len(vectors) != len(texts):
+            self._last_error_kind = "endpoint_error"
+            raise EmbeddingUnavailable(
+                f"embedding response returned {len(vectors)} vectors for {len(texts)} inputs"
+            )
+        actual = len(vectors[0]) if vectors else 0
+        if actual and actual != self._dimensions:
+            if self._dimensions > 0:
+                logger.warning(
+                    "local-memory: embedding width %s differs from configured %s",
+                    actual,
+                    self._dimensions,
+                )
+            self._dimensions = actual
+        self._last_error_kind = ""
+        return [_normalize(vector) for vector in vectors]
+
+    def embed(
+        self, texts: Sequence[str], *, timeout: float | None = None
+    ) -> list[list[float]]:
+        if not texts:
+            return []
+        if not self.is_available():
+            if self._config_error:
+                self._last_error_kind = "endpoint_error"
+                raise EmbeddingUnavailable(self._config_error)
+            self._last_error_kind = "missing_api_key"
+            raise EmbeddingUnavailable(
+                f"embedding provider {self._config.provider!r} is missing "
+                f"{self._config.api_key_env or 'an API key'}"
+            )
+        vectors: list[list[float]] = []
+        for start in range(0, len(texts), self.MAX_BATCH):
+            vectors.extend(
+                self._request_batch(
+                    list(texts[start : start + self.MAX_BATCH]),
+                    timeout=timeout,
+                )
+            )
+        return vectors
+
+    def embed_query(
+        self, text: str, *, timeout: float | None = None
+    ) -> list[float]:
+        value = f"{self._config.query_prefix}{text}" if self._config.query_prefix else text
+        rows = self.embed([value], timeout=timeout)
+        return rows[0] if rows else []
+
+
+class LocalHFEmbeddingProvider(EmbeddingProvider):
+    """In-process Hugging Face sentence-transformers embedder.
+
+    The model is loaded lazily on the first encode so importing the provider
+    (CLI, gateway startup, config validation) does not load torch or allocate
+    model memory.  Qwen3-Embedding uses last-token pooling and a query prompt;
+    sentence-transformers' model config already encodes both, so this class
+    mainly adds device/dtype handling, locking, batching, and offline mode.
+    """
+
+    def __init__(self, config: EmbeddingConfig) -> None:
+        self._config = config
+        self._model_name = config.model
+        self._dimensions = max(8, int(config.dimensions or 1024))
+        self._device = str(config.local_device or "mps").lower()
+        self._dtype = str(config.local_dtype or "float16").lower()
+        self._max_seq_length = max(128, int(config.local_max_seq_length or 1024))
+        self._local_files_only = bool(config.local_files_only)
+        self._query_prompt = str(config.local_query_prompt or "").strip()
+        self._batch_size = max(1, int(config.local_batch_size or 8))
+        self._attn_implementation = str(
+            config.local_attn_implementation or "sdpa"
+        ).strip()
+        self._model: Any = None
+        self._load_error = ""
+        self._lock = threading.RLock()
+        self._cache_key = (
+            self._model_name,
+            self._device,
+            self._dtype,
+            self._max_seq_length,
+            self._attn_implementation,
+            self._local_files_only,
+        )
+        # Bounded interactive lane: one daemon worker thread with at most
+        # one submitted task.  MPS encode calls cannot be cancelled
+        # mid-kernel, so the lane is never blocked by a caller; a busy lane
+        # fails the next query fast instead of queueing behind a stuck
+        # encode.  The executor is per provider instance so close() can
+        # shut it down without touching the shared model cache.
+        self._interactive_event = threading.Event()
+        self._executor: ThreadPoolExecutor | None = None
+        self._executor_lock = threading.Lock()
+        self._query_lock = threading.Lock()
+
+    def _get_executor(self) -> ThreadPoolExecutor:
+        with self._executor_lock:
+            if self._executor is None:
+                self._executor = ThreadPoolExecutor(
+                    max_workers=1,
+                    thread_name_prefix="local-memory-embed-query",
+                )
+            return self._executor
+
+    def interactive_active(self) -> threading.Event:
+        """Event set while an interactive query is in flight or queued.
+
+        Background backfill checks this between batches and pauses early so
+        interactive turns are not starved; remaining vectors resume on the
+        next backfill pass.
+        """
+
+        return self._interactive_event
+
+    def close(self) -> None:
+        # Idempotent: only the executor is shut down.  The shared HF model
+        # cache (_HF_MODEL_CACHE) intentionally keeps its model and lock so
+        # other provider instances and later sessions do not reload torch.
+        with self._executor_lock:
+            executor = self._executor
+            self._executor = None
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=True)
+
+    @property
+    def model(self) -> str:
+        return self._model_name
+
+    @property
+    def provider_name(self) -> str:
+        return "huggingface"
+
+    @property
+    def dimensions(self) -> int:
+        return self._dimensions
+
+    @property
+    def loaded(self) -> bool:
+        return self._model is not None or self._cache_key in _HF_MODEL_CACHE
+
+    def is_available(self) -> bool:
+        # Check without importing torch: importing it at CLI startup is exactly
+        # what lazy loading is meant to avoid.
+        return (
+            importlib.util.find_spec("sentence_transformers") is not None
+            and importlib.util.find_spec("torch") is not None
+        )
+
+    def _torch_dtype(self) -> Any:
+        import torch
+
+        if self._dtype in {"float16", "fp16", "half"}:
+            return torch.float16
+        if self._dtype in {"bfloat16", "bf16"}:
+            return torch.bfloat16
+        return torch.float32
+
+    def _ensure_model(self) -> Any:
+        if self._model is not None:
+            return self._model
+        with _HF_MODEL_CACHE_LOCK:
+            cached = _HF_MODEL_CACHE.get(self._cache_key)
+            if cached is not None:
+                self._model, self._lock = cached
+                return self._model
+            if not self.is_available():
+                raise EmbeddingUnavailable(
+                    "local Hugging Face embeddings need torch and "
+                    "sentence-transformers installed in the Hermes runtime"
+                )
+            os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+            os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
+            try:
+                import torch
+                from sentence_transformers import SentenceTransformer
+                try:
+                    from transformers.utils import logging as hf_logging
+
+                    hf_logging.disable_progress_bar()
+                    hf_logging.set_verbosity_error()
+                except Exception:
+                    pass
+            except Exception as exc:
+                raise EmbeddingUnavailable(
+                    f"local embedding imports failed: {exc}"
+                ) from exc
+
+            device = self._device
+            if device == "mps" and not torch.backends.mps.is_available():
+                device = "cpu"
+            model_kwargs: dict[str, Any] = {
+                "torch_dtype": self._torch_dtype(),
+            }
+            if self._attn_implementation:
+                model_kwargs["attn_implementation"] = self._attn_implementation
+            load_kwargs: dict[str, Any] = {
+                "device": device,
+                "model_kwargs": model_kwargs,
+                "local_files_only": self._local_files_only,
+            }
+            try:
+                model = SentenceTransformer(
+                    self._model_name,
+                    processor_kwargs={"padding_side": "left"},
+                    **load_kwargs,
+                )
+            except TypeError:
+                # Older sentence-transformers versions use tokenizer_kwargs
+                # and may not accept local_files_only directly.
+                load_kwargs.pop("local_files_only", None)
+                model = SentenceTransformer(
+                    self._model_name,
+                    tokenizer_kwargs={"padding_side": "left"},
+                    **load_kwargs,
+                )
+            except Exception as exc:
+                self._load_error = str(exc)
+                raise EmbeddingUnavailable(
+                    f"could not load local embedding model {self._model_name}: {exc}"
+                ) from exc
+            try:
+                model.max_seq_length = min(
+                    int(getattr(model, "max_seq_length", self._max_seq_length) or self._max_seq_length),
+                    self._max_seq_length,
+                )
+                tokenizer = getattr(model, "tokenizer", None)
+                if tokenizer is not None:
+                    tokenizer.padding_side = "left"
+                model.eval()
+                get_dimension = (
+                    getattr(model, "get_embedding_dimension", None)
+                    or getattr(model, "get_sentence_embedding_dimension", None)
+                )
+                dimension = int(
+                    (get_dimension() if callable(get_dimension) else 0)
+                    or self._dimensions
+                )
+                if dimension:
+                    self._dimensions = dimension
+            except Exception:
+                logger.debug("local-memory: could not inspect local model", exc_info=True)
+            model_lock = threading.RLock()
+            self._model = model
+            self._lock = model_lock
+            _HF_MODEL_CACHE[self._cache_key] = (model, model_lock)
+            logger.info(
+                "local-memory: loaded local embedding model %s on %s (%s, max_seq=%s)",
+                self._model_name,
+                device,
+                self._dtype,
+                self._max_seq_length,
+            )
+            return model
+
+    def _encode(
+        self,
+        texts: Sequence[str],
+        *,
+        query: bool,
+    ) -> list[list[float]]:
+        if not texts:
+            return []
+        model = self._ensure_model()
+        try:
+            import torch
+
+            inference = torch.inference_mode()
+        except Exception:
+            inference = contextlib.nullcontext()
+
+        with self._lock, inference:
+            if query:
+                prompt = self._query_prompt
+                if prompt == "query":
+                    encoder = getattr(model, "encode_query", None) or model.encode
+                    vectors = encoder(
+                        list(texts),
+                        batch_size=1,
+                        normalize_embeddings=True,
+                        show_progress_bar=False,
+                        convert_to_numpy=True,
+                    )
+                elif prompt:
+                    vectors = model.encode(
+                        list(texts),
+                        prompt=prompt,
+                        batch_size=1,
+                        normalize_embeddings=True,
+                        show_progress_bar=False,
+                        convert_to_numpy=True,
+                    )
+                else:
+                    vectors = model.encode(
+                        list(texts),
+                        batch_size=1,
+                        normalize_embeddings=True,
+                        show_progress_bar=False,
+                        convert_to_numpy=True,
+                    )
+            else:
+                encoder = getattr(model, "encode_document", None) or model.encode
+                vectors = encoder(
+                    list(texts),
+                    batch_size=self._batch_size,
+                    normalize_embeddings=True,
+                    show_progress_bar=False,
+                    convert_to_numpy=True,
+                )
+        result: list[list[float]] = []
+        for vector in vectors:
+            values = vector.tolist() if hasattr(vector, "tolist") else list(vector)
+            result.append(_normalize(values))
+        return result
+
+    def empty_cache(self) -> None:
+        try:
+            import torch
+
+            if torch.backends.mps.is_available():
+                torch.mps.empty_cache()
+        except Exception:
+            pass
+
+    def embed(
+        self, texts: Sequence[str], *, timeout: float | None = None
+    ) -> list[list[float]]:
+        return self._encode(texts, query=False)
+
+    def embed_query(
+        self, text: str, *, timeout: float | None = None
+    ) -> list[float]:
+        key_text = str(text or "").strip()
+        if not key_text:
+            return []
+        cache_key = (self._cache_key, self._query_prompt, key_text)
+        with _HF_QUERY_CACHE_LOCK:
+            cached = _HF_QUERY_CACHE.get(cache_key)
+            if cached is not None:
+                _HF_QUERY_CACHE.move_to_end(cache_key)
+                return list(cached)
+        deadline = float(timeout if timeout is not None else self._config.timeout)
+        if deadline <= 0:
+            raise EmbeddingTimeoutError("query embed deadline is non-positive")
+        rows = self._run_interactive(lambda: self._encode([text], query=True), deadline)
+        vector = rows[0] if rows else []
+        if vector:
+            with _HF_QUERY_CACHE_LOCK:
+                _HF_QUERY_CACHE[cache_key] = list(vector)
+                _HF_QUERY_CACHE.move_to_end(cache_key)
+                while len(_HF_QUERY_CACHE) > _QUERY_CACHE_ENTRIES:
+                    _HF_QUERY_CACHE.popitem(last=False)
+        return vector
+
+    def _run_interactive(
+        self, fn: Callable[[], list[list[float]]], timeout: float
+    ) -> list[list[float]]:
+        """Run one encode on the bounded lane with a wall-clock deadline.
+
+        The caller never holds the model lock or the lifecycle lock; it
+        waits on a future.  If the lane is busy or the deadline passes the
+        call raises EmbeddingTimeoutError and the caller falls back to
+        lexical recall.  The in-flight encode is left to finish in the
+        background (MPS kernels cannot be cancelled); its result is simply
+        not used.
+        """
+
+        self._interactive_event.set()
+        acquired = False
+        try:
+            acquired = self._query_lock.acquire(blocking=False)
+            if not acquired:
+                raise EmbeddingTimeoutError(
+                    "interactive embedding lane is busy; falling back to lexical recall"
+                )
+            executor = self._get_executor()
+            future = executor.submit(fn)
+            try:
+                return future.result(timeout=timeout)
+            except FuturesTimeoutError as exc:
+                future.cancel()
+                raise EmbeddingTimeoutError(
+                    f"interactive embedding exceeded {timeout:.1f}s deadline"
+                ) from exc
+        finally:
+            if acquired:
+                self._query_lock.release()
+            self._interactive_event.clear()
+
+
+class BytePlusEmbeddingProvider(EmbeddingProvider):
+    """BytePlus ModelArk multimodal embeddings (Skylark).
+
+    Ark does not expose the standard OpenAI ``/embeddings`` shape.  Each
+    request accepts one mixed-modality input list and returns exactly one
+    vector, so a batch of N texts is N requests.  Requests are fanned out with
+    a small thread pool; Ark's published RPM limit is high enough for a
+    personal memory store.
+    """
+
+    _SUPPORTED_DIMENSIONS = frozenset({1024, 2048})
+
+    def __init__(self, config: EmbeddingConfig) -> None:
+        self._config = config
+        base = (config.base_url or "https://ark.ap-southeast.bytepluses.com/api/v3").rstrip("/")
+        if base.endswith("/embeddings/multimodal"):
+            self._endpoint = base
+        else:
+            self._endpoint = f"{base}/embeddings/multimodal"
+        self._model = config.model
+        self._dimensions = (
+            config.dimensions
+            if config.dimensions in self._SUPPORTED_DIMENSIONS
+            else 1024
+        )
+        self._timeout = config.timeout
+        self._concurrency = max(1, min(8, int(config.concurrency)))
+        self._query_instruction = str(config.query_instruction or "").strip()
+        self._corpus_instruction = str(config.corpus_instruction or "").strip()
+        self._target_modality = str(
+            config.instruction_target_modality or "text"
+        ).strip() or "text"
+        self._disabled = False
+        self._disabled_reason = ""
+
+    @property
+    def model(self) -> str:
+        return self._model
+
+    @property
+    def provider_name(self) -> str:
+        return "byteplus"
+
+    @property
+    def dimensions(self) -> int:
+        return self._dimensions
+
+    @property
+    def api_key(self) -> str:
+        return resolve_secret_value(
+            self._config.api_key_env,
+            self._config.hermes_home,
+        )
+
+    def is_available(self) -> bool:
+        return bool(self._endpoint and self.api_key and not self._disabled)
+
+    def _instructions(self, instruction: str) -> str:
+        value = str(instruction or "").strip()
+        if not value:
+            return ""
+        return (
+            f"Target_modality: {self._target_modality}.\n"
+            f"Instruction:{value}\nQuery:"
+        )
+
+    def _request(
+        self,
+        text: str,
+        *,
+        instruction: str = "",
+        timeout: float | None = None,
+    ) -> list[float]:
+        if not self.is_available():
+            reason = self._disabled_reason or (
+                f"missing {self._config.api_key_env or 'API key'}"
+            )
+            raise EmbeddingUnavailable(f"byteplus embeddings unavailable: {reason}")
+        payload: dict[str, Any] = {
+            "model": self._model,
+            "encoding_format": "float",
+            "dimensions": self._dimensions,
+            "input": [{"type": "text", "text": text}],
+        }
+        instructions = self._instructions(instruction)
+        if instructions:
+            payload["instructions"] = instructions
+        request = urllib.request.Request(
+            self._endpoint,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.api_key}",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(
+                request, timeout=float(timeout or self._timeout)
+            ) as response:
+                body = response.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "replace")
+            try:
+                error = json.loads(detail).get("error", {})
+                code = str(error.get("code") or "")
+                message = str(error.get("message") or detail)
+            except (ValueError, AttributeError):
+                code, message = "", detail
+            if "ModelNotOpen" in code or "not activated" in message:
+                self._disabled = True
+                self._disabled_reason = (
+                    "model is not activated in the Ark console; activate "
+                    f"{self._model} and restart"
+                )
+            raise EmbeddingUnavailable(
+                f"byteplus embeddings HTTP {exc.code}"
+                + (f" ({code})" if code else "")
+                + f": {_redact_error_text(message, secrets=(self.api_key,))}"
+            ) from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise EmbeddingUnavailable(
+                "byteplus embedding request failed: "
+                + _redact_error_text(
+                    str(getattr(exc, "reason", exc)),
+                    secrets=(self.api_key,),
+                )
+            ) from exc
+        try:
+            parsed = json.loads(body)
+            data = parsed.get("data")
+            if isinstance(data, dict):
+                vector = data.get("embedding")
+            elif isinstance(data, list) and data:
+                vector = data[0].get("embedding")
+            else:
+                vector = None
+            if not isinstance(vector, list) or not vector:
+                raise ValueError("missing data.embedding")
+            values = [float(value) for value in vector]
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise EmbeddingUnavailable(
+                f"byteplus embedding response was not recognized: {body[:300]!r}"
+            ) from exc
+        if values and len(values) != self._dimensions:
+            self._dimensions = len(values)
+        return _normalize(values)
+
+    def embed(
+        self, texts: Sequence[str], *, timeout: float | None = None
+    ) -> list[list[float]]:
+        if not texts:
+            return []
+        workers = min(self._concurrency, len(texts))
+        if workers <= 1:
+            return [
+                self._request(
+                    text,
+                    instruction=self._corpus_instruction,
+                    timeout=timeout,
+                )
+                for text in texts
+            ]
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            return list(
+                pool.map(
+                    lambda text: self._request(
+                        text,
+                        instruction=self._corpus_instruction,
+                        timeout=timeout,
+                    ),
+                    texts,
+                )
+            )
+
+    def embed_query(
+        self, text: str, *, timeout: float | None = None
+    ) -> list[float]:
+        return self._request(
+            text,
+            instruction=self._query_instruction,
+            timeout=timeout,
+        )
+
+
+def _sanitize_embedding_text(text: Any) -> str:
+    """Redact before any text reaches an embedding provider."""
+
+    try:
+        try:
+            from .store import redact_for_storage
+        except ImportError:
+            from store import redact_for_storage
+        return redact_for_storage(text, field="embedding text")
+    except ValueError:
+        return ""
+    except Exception:
+        # During unusual import orders, fail closed rather than risk sending
+        # raw text to a remote provider.
+        return ""
+
+
+class CachedEmbedder(EmbeddingProvider):
+    """Small LRU wrapper for query embeddings."""
+
+    def __init__(self, provider: EmbeddingProvider, max_entries: int = 128) -> None:
+        self._provider = provider
+        self._max_entries = max(8, int(max_entries))
+        self._cache: OrderedDict[Any, list[float]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    @property
+    def model(self) -> str:
+        return self._provider.model
+
+    @property
+    def provider_name(self) -> str:
+        return self._provider.provider_name
+
+    @property
+    def dimensions(self) -> int:
+        return self._provider.dimensions
+
+    @property
+    def loaded(self) -> bool:
+        return bool(getattr(self._provider, "loaded", True))
+
+    def is_available(self) -> bool:
+        return self._provider.is_available()
+
+    def embed(
+        self, texts: Sequence[str], *, timeout: float | None = None
+    ) -> list[list[float]]:
+        safe_texts = [_sanitize_embedding_text(text) for text in texts]
+        if not any(safe_texts):
+            return []
+        return self._provider.embed(safe_texts, timeout=timeout)
+
+    def _embed_cached(
+        self,
+        kind: str,
+        text: str,
+        *,
+        timeout: float | None = None,
+    ) -> list[float]:
+        key = _sanitize_embedding_text(text).strip()
+        if not key:
+            return []
+        cache_key = (kind, key)
+        with self._lock:
+            cached = self._cache.get(cache_key)
+            if cached is not None:
+                self._cache.move_to_end(cache_key)
+                return cached
+        if kind == "query":
+            embed_query = getattr(self._provider, "embed_query", None)
+            vector = (
+                embed_query(key, timeout=timeout)
+                if embed_query is not None
+                else self._provider.embed_one(key, timeout=timeout)
+            )
+        else:
+            vector = self._provider.embed_one(key, timeout=timeout)
+        if vector:
+            with self._lock:
+                self._cache[cache_key] = vector
+                self._cache.move_to_end(cache_key)
+                while len(self._cache) > self._max_entries:
+                    self._cache.popitem(last=False)
+        return vector
+
+    def embed_one(
+        self, text: str, *, timeout: float | None = None
+    ) -> list[float]:
+        return self._embed_cached("document", text, timeout=timeout)
+
+    def embed_query(
+        self, text: str, *, timeout: float | None = None
+    ) -> list[float]:
+        return self._embed_cached("query", text, timeout=timeout)
+
+    def empty_cache(self) -> None:
+        empty = getattr(self._provider, "empty_cache", None)
+        if empty is not None:
+            empty()
+
+    def interactive_active(self) -> threading.Event:
+        getter = getattr(self._provider, "interactive_active", None)
+        if getter is not None:
+            return getter()
+        return threading.Event()
+
+    def close(self) -> None:
+        closer = getattr(self._provider, "close", None)
+        if closer is not None:
+            closer()
+
+
+def build_embedder(
+    config: dict[str, Any],
+    *,
+    hermes_home: str | Path | None = None,
+) -> EmbeddingProvider | None:
+    """Build an embedder from the provider's JSON config, or ``None``."""
+    parsed = EmbeddingConfig.from_config(config, hermes_home=hermes_home)
+    if not parsed.enabled:
+        return None
+    provider_name = parsed.provider
+    if provider_name in {"hash", "local-hash"}:
+        return CachedEmbedder(HashEmbeddingProvider(parsed.dimensions or 256))
+    if provider_name in {"byteplus", "modelark", "ark", "byteplus-multimodal"}:
+        provider = BytePlusEmbeddingProvider(parsed)
+        if not provider.is_available():
+            logger.warning(
+                "local-memory: semantic recall is enabled but BytePlus embeddings "
+                "are unavailable (set %s, and activate %s in the Ark console)",
+                parsed.api_key_env or "the configured credential",
+                parsed.model,
+            )
+            return None
+        return CachedEmbedder(provider)
+    if provider_name in {"huggingface", "local_hf", "local-hf", "qwen", "qwen3"}:
+        provider = LocalHFEmbeddingProvider(parsed)
+        if not provider.is_available():
+            logger.warning(
+                "local-memory: local Hugging Face embeddings are configured but "
+                "torch/sentence-transformers are not installed in the Hermes runtime"
+            )
+            return None
+        return CachedEmbedder(provider, max_entries=_QUERY_CACHE_ENTRIES)
+    if provider_name in {
+        "openai",
+        "openai-compatible",
+        "openai_compatible",
+        "ollama",
+        "lmstudio",
+        "vllm",
+        "openrouter",
+        "jina",
+        "voyage",
+        "gemini",
+        "custom",
+    }:
+        provider = OpenAIEmbeddingProvider(parsed)
+        if not provider.is_available():
+            logger.warning(
+                "local-memory: semantic recall is enabled but embedding provider %r "
+                "is unavailable (set %s or change embedding_provider)",
+                provider_name,
+                parsed.api_key_env or "the configured credential",
+            )
+            return None
+        return CachedEmbedder(provider)
+    logger.warning("local-memory: unknown embedding provider %r", provider_name)
+    return None
+
+
+def _normalize(vector: Sequence[float]) -> list[float]:
+    values = [float(value) for value in vector]
+    norm = math.sqrt(sum(value * value for value in values))
+    if norm <= 0.0:
+        return values
+    return [value / norm for value in values]
+
+
+def pack_vector(vector: Sequence[float]) -> bytes:
+    return array("f", (float(value) for value in vector)).tobytes()
+
+
+def unpack_vector(blob: bytes, dim: int | None = None) -> list[float]:
+    values = array("f")
+    values.frombytes(blob)
+    result = [float(value) for value in values]
+    return result[:dim] if dim else result
+
+
+def cosine(left: Sequence[float], right: Sequence[float]) -> float:
+    if not left or not right or len(left) != len(right):
+        return 0.0
+    dot = 0.0
+    left_norm = 0.0
+    right_norm = 0.0
+    for a, b in zip(left, right, strict=False):
+        dot += a * b
+        left_norm += a * a
+        right_norm += b * b
+    if left_norm <= 0.0 or right_norm <= 0.0:
+        return 0.0
+    return dot / math.sqrt(left_norm * right_norm)
+
+
+class EmbeddingIndex:
+    """SQLite-backed vector storage for facts and session summaries.
+
+    One short-lived instance is owned by the memory provider.  It uses its own
+    connection because the provider already has two (facts and sessions);
+    SQLite WAL keeps readers concurrent.
+    """
+
+    def __init__(self, db_path: str | Path, embedder: EmbeddingProvider) -> None:
+        self.db_path = Path(db_path).expanduser()
+        if not self.db_path.is_absolute():
+            self.db_path = self.db_path.resolve()
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._embedder = embedder
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(
+            str(self.db_path), check_same_thread=False, timeout=5.0
+        )
+        self._conn.row_factory = sqlite3.Row
+        try:
+            from .store import configure_connection
+        except ImportError:  # direct import from the plugin directory
+            from store import configure_connection
+
+        configure_connection(self._conn)
+        with self._lock, self._conn:
+            self._conn.executescript(EMBEDDING_TABLE_SQL)
+        self._dimension_mismatch = False
+        self._mismatch_details: dict[str, Any] = {}
+        self._refresh_dimension_state()
+        # Existing v1.17.0 databases have vectors but no fingerprint rows.
+        # If the stored width already matches the active provider, adopt the
+        # fingerprint instead of waiting for the next backfill/reindex.
+        if (
+            not self._dimension_mismatch
+            and int(self.dimensions or 0) > 0
+            and self._stored_dimension() == int(self.dimensions or 0)
+            and (
+                not self._get_meta("embedding_index_model")
+                or int(self._get_meta("embedding_index_dimensions", "0") or 0) == 0
+            )
+        ):
+            self.refresh_fingerprint()
+
+    @property
+    def model(self) -> str:
+        return self._embedder.model
+
+    @property
+    def provider_name(self) -> str:
+        return self._embedder.provider_name
+
+    @property
+    def dimensions(self) -> int:
+        return self._embedder.dimensions
+
+    @property
+    def dimension_mismatch(self) -> bool:
+        return bool(self._dimension_mismatch)
+
+    @property
+    def mismatch_details(self) -> dict[str, Any]:
+        return dict(self._mismatch_details)
+
+    def _get_meta(self, key: str, default: str = "") -> str:
+        try:
+            row = self._conn.execute(
+                "SELECT value FROM meta WHERE key = ?", (str(key),)
+            ).fetchone()
+        except sqlite3.Error:
+            return default
+        return str(row["value"]) if row is not None else default
+
+    def _set_meta(self, key: str, value: Any) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (str(key), str(value)),
+            )
+
+    def _delete_meta(self, key: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM meta WHERE key = ?", (str(key),))
+
+    def _stored_dimension(self) -> int:
+        try:
+            row = self._conn.execute(
+                "SELECT dim FROM embeddings WHERE model = ? LIMIT 1",
+                (self.model,),
+            ).fetchone()
+        except sqlite3.Error:
+            return 0
+        return int(row["dim"]) if row is not None else 0
+
+    def _refresh_dimension_state(self) -> None:
+        expected = int(self.dimensions or 0)
+        stored = self._stored_dimension()
+        meta_model = self._get_meta("embedding_index_model", "")
+        meta_provider = self._get_meta("embedding_index_provider", "")
+        try:
+            meta_dim = int(self._get_meta("embedding_index_dimensions", "0") or 0)
+        except ValueError:
+            meta_dim = 0
+        mismatch = False
+        reason = ""
+        if expected > 0 and stored > 0 and expected != stored:
+            mismatch = True
+            reason = "stored vectors have a different width"
+        elif (
+            expected > 0
+            and meta_dim > 0
+            and meta_model == self.model
+            and meta_dim != expected
+        ):
+            mismatch = True
+            reason = "embedding metadata has a different width"
+        self._dimension_mismatch = mismatch
+        self._mismatch_details = {
+            "dimension_mismatch": mismatch,
+            "reason": reason,
+            "provider": self.provider_name,
+            "configured_provider": meta_provider,
+            "model": self.model,
+            "configured_dimensions": expected,
+            "stored_dimensions": stored or meta_dim,
+            "meta_model": meta_model,
+        }
+        if mismatch:
+            logger.warning(
+                "local-memory: embedding dimension mismatch for %s: "
+                "configured=%s stored=%s; vector recall disabled until reindex",
+                self.model,
+                expected,
+                stored or meta_dim,
+            )
+
+    def refresh_fingerprint(self) -> dict[str, Any]:
+        self._set_meta("embedding_index_provider", self.provider_name)
+        self._set_meta("embedding_index_model", self.model)
+        self._set_meta("embedding_index_dimensions", int(self.dimensions or 0))
+        self._set_meta(
+            "embedding_index_updated_at",
+            datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        )
+        self._refresh_dimension_state()
+        return self.fingerprint()
+
+    def fingerprint(self) -> dict[str, Any]:
+        return {
+            "provider": self.provider_name,
+            "model": self.model,
+            "dimensions": int(self.dimensions or 0),
+            "dimension_mismatch": self.dimension_mismatch,
+            **self._mismatch_details,
+        }
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def upsert(
+        self,
+        owner_type: str,
+        owner_id: str | int,
+        vector: Sequence[float],
+        *,
+        model: str | None = None,
+    ) -> None:
+        if not vector:
+            return
+        if self._dimension_mismatch:
+            logger.warning(
+                "local-memory: refusing to store a vector while embedding "
+                "dimensions are mismatched; run local-memory reindex --force"
+            )
+            return
+        values = _normalize(vector)
+        model_name = model or self.model
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        with self._lock, self._conn:
+            self._conn.execute(
+                "DELETE FROM embeddings WHERE owner_type = ? AND owner_id = ? AND model = ?",
+                (owner_type, str(owner_id), model_name),
+            )
+            self._conn.execute(
+                """
+                INSERT INTO embeddings
+                    (owner_type, owner_id, model, dim, vector, norm, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    owner_type,
+                    str(owner_id),
+                    model_name,
+                    len(values),
+                    pack_vector(values),
+                    1.0,
+                    now,
+                ),
+            )
+
+    def get(
+        self, owner_type: str, owner_id: str | int, *, model: str | None = None
+    ) -> list[float] | None:
+        if self._dimension_mismatch:
+            return None
+        model_name = model or self.model
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT vector, dim FROM embeddings "
+                "WHERE owner_type = ? AND owner_id = ? AND model = ?",
+                (owner_type, str(owner_id), model_name),
+            ).fetchone()
+        return unpack_vector(row["vector"], int(row["dim"])) if row else None
+
+    def vectors(self, owner_type: str) -> dict[str, list[float]]:
+        """Return every stored vector of one owner type, keyed by owner id."""
+        if self._dimension_mismatch:
+            return {}
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT owner_id, vector, dim FROM embeddings "
+                "WHERE owner_type = ? AND model = ?",
+                (owner_type, self.model),
+            ).fetchall()
+        return {
+            str(row["owner_id"]): unpack_vector(row["vector"], int(row["dim"]))
+            for row in rows
+        }
+
+    def count(self, owner_type: str | None = None) -> int:
+        with self._lock:
+            if owner_type:
+                row = self._conn.execute(
+                    "SELECT COUNT(*) AS n FROM embeddings WHERE owner_type = ?",
+                    (owner_type,),
+                ).fetchone()
+            else:
+                row = self._conn.execute("SELECT COUNT(*) AS n FROM embeddings").fetchone()
+        return int(row["n"]) if row else 0
+
+    def clear(
+        self, *, model: str | None = None, owner_type: str | None = None
+    ) -> int:
+        """Delete stored vectors for one model, e.g. before a forced reindex."""
+
+        model_name = model or self.model
+        sql = "DELETE FROM embeddings WHERE model = ?"
+        params: list[Any] = [model_name]
+        if owner_type:
+            sql += " AND owner_type = ?"
+            params.append(str(owner_type))
+        with self._lock, self._conn:
+            cursor = self._conn.execute(sql, tuple(params))
+            cleared = int(cursor.rowcount or 0)
+        if model_name == self.model and not owner_type:
+            self._dimension_mismatch = False
+            self._mismatch_details = {}
+            for key in (
+                "embedding_index_provider",
+                "embedding_index_model",
+                "embedding_index_dimensions",
+                "embedding_index_updated_at",
+            ):
+                self._delete_meta(key)
+        return cleared
+
+    def scores(
+        self,
+        query_vector: Sequence[float],
+        owner_type: str,
+        *,
+        candidate_ids: Sequence[str | int] | None = None,
+        limit: int = 50,
+    ) -> dict[str, float]:
+        """Return ``{owner_id: cosine}`` for stored vectors of one type."""
+        if not query_vector or self._dimension_mismatch:
+            return {}
+        model_name = self.model
+        sql = (
+            "SELECT owner_id, vector, dim FROM embeddings "
+            "WHERE owner_type = ? AND model = ?"
+        )
+        params: list[Any] = [owner_type, model_name]
+        if candidate_ids:
+            ids = [str(item) for item in candidate_ids]
+            placeholders = ",".join("?" for _ in ids)
+            sql += f" AND owner_id IN ({placeholders})"
+            params.extend(ids)
+        with self._lock:
+            rows = self._conn.execute(sql, tuple(params)).fetchall()
+        scored: list[tuple[str, float]] = []
+        for row in rows:
+            if int(row["dim"]) != len(query_vector):
+                continue
+            score = cosine(query_vector, unpack_vector(row["vector"], int(row["dim"])))
+            if score > 0.0:
+                scored.append((str(row["owner_id"]), score))
+        scored.sort(key=lambda item: item[1], reverse=True)
+        if limit > 0:
+            scored = scored[:limit]
+        return dict(scored)
+
+    def backfill(
+        self,
+        *,
+        target: str = "all",
+        batch_size: int = 32,
+    ) -> dict[str, Any]:
+        """Embed facts and session summaries that do not have a vector yet.
+
+        Between small batches the loop checks the embedder's interactive
+        lane and pauses early if a user query is in flight or queued, so a
+        long backfill never starves interactive recall.  Remaining vectors
+        are resumed on the next backfill pass (init or maintenance).
+        """
+        if not self._embedder.is_available():
+            return {"status": "unavailable", "facts": 0, "summaries": 0}
+        batch_size = max(1, min(128, int(batch_size)))
+        interactive_getter = getattr(self._embedder, "interactive_active", None)
+        interactive_event = (
+            interactive_getter() if callable(interactive_getter) else None
+        )
+
+        def interactive_active() -> bool:
+            return bool(
+                interactive_event is not None and interactive_event.is_set()
+            )
+
+        result = {"status": "ok", "facts": 0, "summaries": 0}
+        if target in {"all", "facts"}:
+            result["facts"] = self._backfill_facts(batch_size, interactive_active)
+        if interactive_active():
+            result["status"] = "paused"
+        if target in {"all", "summaries"} and not interactive_active():
+            result["summaries"] = self._backfill_summaries(
+                batch_size, interactive_active
+            )
+        if interactive_active():
+            result["status"] = "paused"
+        if result["status"] == "paused":
+            logger.info(
+                "local-memory: embedding backfill paused for interactive query; "
+                "remaining vectors resume on next pass"
+            )
+        try:
+            self._embedder.empty_cache()
+        except Exception:
+            pass
+        if result["status"] != "unavailable":
+            self.refresh_fingerprint()
+        return result
+
+    def _table_exists(self, table: str) -> bool:
+        row = self._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (table,),
+        ).fetchone()
+        return row is not None
+
+    def _existing(self, owner_type: str) -> set[str]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT owner_id FROM embeddings WHERE owner_type = ? AND model = ?",
+                (owner_type, self.model),
+            ).fetchall()
+        return {str(row["owner_id"]) for row in rows}
+
+    def _backfill_facts(
+        self,
+        batch_size: int,
+        should_pause: Callable[[], bool] | None = None,
+    ) -> int:
+        if not self._table_exists("facts"):
+            return 0
+        existing = self._existing("fact")
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, text FROM facts WHERE valid_to IS NULL ORDER BY id"
+            ).fetchall()
+        pending = [(str(row["id"]), row["text"]) for row in rows if str(row["id"]) not in existing]
+        inserted = 0
+        for start in range(0, len(pending), batch_size):
+            if should_pause is not None and should_pause():
+                logger.info(
+                    "local-memory: fact backfill paused for interactive query"
+                )
+                break
+            batch = pending[start:start + batch_size]
+            try:
+                vectors = self._embedder.embed([text for _, text in batch])
+            except Exception as exc:
+                logger.warning("local-memory: fact embedding batch failed: %s", exc)
+                break
+            for (owner_id, _), vector in zip(batch, vectors, strict=False):
+                self.upsert("fact", owner_id, vector)
+                inserted += 1
+        return inserted
+
+    def _backfill_summaries(
+        self,
+        batch_size: int,
+        should_pause: Callable[[], bool] | None = None,
+    ) -> int:
+        if not self._table_exists("session_summaries"):
+            return 0
+        existing = self._existing("summary")
+        with self._lock:
+            columns = {
+                str(row["name"])
+                for row in self._conn.execute(
+                    "PRAGMA table_info(session_summaries)"
+                ).fetchall()
+            }
+            card_column = ", card" if "card" in columns else ""
+            rows = self._conn.execute(
+                "SELECT session_id, title, summary, topics"
+                f"{card_column} FROM session_summaries"
+            ).fetchall()
+        pending = [
+            (
+                str(row["session_id"]),
+                build_session_index_text(
+                    str(row["title"] or ""),
+                    str(row["card"] or "") if "card" in columns else "",
+                    str(row["summary"] or ""),
+                ),
+            )
+            for row in rows
+            if str(row["session_id"]) not in existing
+        ]
+        inserted = 0
+        for start in range(0, len(pending), batch_size):
+            if should_pause is not None and should_pause():
+                logger.info(
+                    "local-memory: summary backfill paused for interactive query"
+                )
+                break
+            batch = pending[start:start + batch_size]
+            try:
+                vectors = self._embedder.embed([text for _, text in batch])
+            except Exception as exc:
+                logger.warning("local-memory: summary embedding batch failed: %s", exc)
+                break
+            for (owner_id, _), vector in zip(batch, vectors, strict=False):
+                self.upsert("summary", owner_id, vector)
+                inserted += 1
+        return inserted

@@ -1,0 +1,72 @@
+# Changelog
+
+All notable changes to `local-memory` are documented here. The project follows
+[Semantic Versioning](https://semver.org/); the SQLite schema version is
+independent of the package version and is called out explicitly.
+
+## [1.0.0] — 2026-12-07
+
+First public open-source debut (MIT). `local-memory` is a local-first
+persistent memory provider for Hermes Agent: one SQLite file, zero cloud, zero
+telemetry, deterministic recall.
+
+### Memory and retrieval
+
+- SQLite store for durable facts, redacted conversation turns, session
+  summaries/cards, FTS5 indexes, and optional embeddings.
+- Deterministic hybrid recall: FTS5/BM25, optional vector candidates,
+  graph-link expansion, temporal windows, and retrieval feedback fused with
+  RRF and calibrated importance/recency/trust features.
+- Evidence-sufficiency and answer-type gates suppress unsupported context
+  instead of injecting it.
+- Bi-temporal `as_of` / belief-time recall with reversible supersede lineage.
+- Three pluggable retrieval modes: zero-download FTS5, BYOK OpenAI-compatible
+  `/v1/embeddings`, and optional local air-gapped embeddings.
+- Zero-LLM hot path; LLM extraction, session summaries, and profile synthesis
+  are explicit opt-ins.
+
+### Scopes, automation, and conflicts
+
+- Typed scopes: `global`, `project:<slug>`, `agent:<name>`, and `task:<id>`,
+  backward-compatible with legacy `git:`/`dir:` scope strings.
+- Subagent and cron/scheduled runs read Global + parent project + their own
+  scope, never a sibling's; captures write only to their own scope by default
+  (`isolate_subagent_writes`, `isolate_cron_writes`).
+- `scopes` listing and `promote-scope` promotion with audit provenance.
+- Conflict staging into the Pending queue, duplicate reinforcement, and
+  conservative auto-supersede with reversible history.
+- Gated session distillation (`improve`) with per-session watermarks, stage
+  reports, consolidation, and offline dreaming.
+
+### Portability and feedback
+
+- Lossless JSONL export (metadata header plus typed fact/link/outcome/learning
+  records) and readable Markdown export; `0600` files, optional secret
+  redaction.
+- Idempotent JSONL import with `skip` / `stage` / `overwrite` policies,
+  `--scope-override`, and `--dry-run`.
+- Deterministic retrieval feedback (`helpful`, `unhelpful`, `harmful`,
+  `stale`) with a bounded ranking modifier (harmful is suppressed) and
+  visibility in `trace`, `quality`, and the TUI.
+
+### Operators and interfaces
+
+- Rich human-readable CLI with stable `--json` output, including `trace`,
+  `quality`, `scopes`, `export`, `import`, and `feedback`.
+- Keyboard-driven five-tab Textual TUI (Facts, Sessions, Pending, Health,
+  Trash) with a trace inspector, scope switcher, doctor pane, and quick
+  feedback keys.
+- Default agent surface stays at seven tools; operator handlers are opt-in via
+  `expose_operator_tools`.
+
+### Security, privacy, and packaging
+
+- Local-only storage; database, WAL/SHM sidecars, backups, and exports are
+  `0600`; backup directories are `0700`; `PRAGMA secure_delete=ON`.
+- Secret-shaped values are redacted before persistence; only embedding-key
+  environment variable names are stored in configuration.
+- Verified backups with SHA-256 sidecars, transactional migrations, and
+  `doctor` diagnostics with safe repairs.
+- MIT license; runtime dependencies are `textual` and `rich` with declared
+  upper bounds; local embedding packages remain optional extras.
+- Schema v21, with the full v18 -> v19 -> v20 -> v21 migration chain preserved.

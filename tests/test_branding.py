@@ -1,0 +1,203 @@
+"""Branding assets, README debut header, and privacy hygiene."""
+
+from __future__ import annotations
+
+import re
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+ROOT = Path(__file__).resolve().parents[1]
+GRUVBOX = (
+    "#282828",
+    "#3c3836",
+    "#ebdbb2",
+    "#fabd2f",
+    "#fe8019",
+    "#b8bb26",
+    "#83a598",
+    "#d3869b",
+)
+
+
+class BrandingTests(unittest.TestCase):
+    def test_icon_is_borderless_gruvbox_sqlite(self) -> None:
+        icon = (ROOT / "assets" / "icon.svg").read_text(encoding="utf-8")
+        # Tight viewBox: the 28..100 cylinder fills 90% of the 80x80 canvas.
+        self.assertIn('viewBox="24 24 80 80"', icon)
+        self.assertIn('width="128"', icon)
+        self.assertIn('height="128"', icon)
+        self.assertIn('aria-label="local-memory logo"', icon)
+        self.assertIn('xmlns="http://www.w3.org/2000/svg"', icon)
+        # Exact 3-layer cylinder: dark base, mid tone, Gruvbox top.
+        self.assertIn(
+            'd="M 28 75 L 28 87 A 36 11 0 0 0 100 87 L 100 75 '
+            'A 36 11 0 0 1 28 75 Z" fill="#504945"',
+            icon,
+        )
+        self.assertIn(
+            'd="M 28 58 L 28 70 A 36 11 0 0 0 100 70 L 100 58 '
+            'A 36 11 0 0 1 28 58 Z" fill="#A89A85"',
+            icon,
+        )
+        self.assertIn(
+            'd="M 28 41 L 28 53 A 36 11 0 0 0 100 53 L 100 41 '
+            'A 36 11 0 0 1 28 41 Z" fill="#fabd2f"',
+            icon,
+        )
+        self.assertIn(
+            '<ellipse cx="64" cy="41" rx="34.75" ry="10.25" '
+            'fill="#282828" stroke="#fabd2f" stroke-width="2.5"/>',
+            icon,
+        )
+        self.assertIn('<circle cx="82" cy="41" r="3.5" fill="#fe8019"/>', icon)
+        self.assertEqual(icon.count("<path"), 3)
+        # Borderless: no outer rectangle/background box behind the icon.
+        self.assertNotIn("<rect", icon)
+
+    def test_ascii_banner_is_gruvbox_monospace(self) -> None:
+        banner = (ROOT / "assets" / "banner-ascii.svg").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('aria-label="local-memory"', banner)
+        self.assertIn("monospace", banner)
+        self.assertGreaterEqual(banner.count("<text"), 5)
+        for color in ("#fabd2f", "#fe8019", "#ebdbb2", "#83a598", "#b8bb26"):
+            self.assertIn(color, banner)
+
+    def test_architecture_and_pipeline_diagrams_exist(self) -> None:
+        architecture = (ROOT / "assets" / "architecture.svg").read_text(
+            encoding="utf-8"
+        )
+        pipeline = (ROOT / "assets" / "pipeline.svg").read_text(encoding="utf-8")
+        for svg in (architecture, pipeline):
+            self.assertIn("<svg", svg)
+            self.assertIn("#282828", svg)
+            self.assertIn("#fabd2f", svg)
+        self.assertIn("SQLite", architecture)
+        self.assertIn("global", architecture)
+        self.assertIn("agent:", architecture)
+        self.assertIn("task:", architecture)
+        self.assertIn("HOT PATH", pipeline)
+        self.assertIn("COLD PATH", pipeline)
+
+    def test_social_preview_is_1280_by_640(self) -> None:
+        social = (ROOT / "assets" / "social-preview.svg").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('viewBox="0 0 1280 640"', social)
+        self.assertIn('width="1280"', social)
+        self.assertIn('height="640"', social)
+        self.assertIn("local-memory", social)
+        self.assertIn("One SQLite file, zero cloud", social)
+        self.assertIn("100% Free", social)
+        self.assertIn("Zero Telemetry", social)
+        self.assertIn("Deterministic Hot-Path", social)
+        # The social card icon is the exact same 3-layer design as icon.svg.
+        self.assertIn('<path d="M 28 75 L 28 87 A 36 11 0 0 0 100 87 ', social)
+        self.assertIn('fill="#504945"', social)
+        self.assertIn('fill="#A89A85"', social)
+        self.assertIn('fill="#fabd2f"', social)
+        self.assertIn('rx="34.75" ry="10.25"', social)
+        self.assertIn('<circle cx="82" cy="41" r="3.5" fill="#fe8019"/>', social)
+        self.assertNotIn("Q60 66", social)
+
+    def test_readme_public_debut_header(self) -> None:
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertTrue(readme.startswith('<p align="center">'))
+        self.assertIn('src="assets/icon.svg"', readme)
+        self.assertIn('width="104"', readme)
+        self.assertIn('src="assets/banner-ascii.svg"', readme)
+        self.assertIn(
+            "Local-first persistent memory for Hermes Agent · One SQLite file, "
+            "zero cloud",
+            readme,
+        )
+        for badge in (
+            "RELEASE-V1.0.0-fabd2f",
+            "PYTHON-3.10%2B-d5c4a1",
+            "STORAGE-SQLITE-504945",
+            "LICENSE-MIT-d5c4a1",
+        ):
+            self.assertIn(badge, readme)
+        self.assertEqual(readme.count("labelColor=282828"), 4)
+        self.assertIn("Choose Your Mode in 10 Seconds", readme)
+        self.assertIn("100% Free & Open Source (MIT)", readme)
+        self.assertIn("## Privacy, Security & Disclosure", readme)
+        self.assertGreaterEqual(readme.count("```mermaid"), 2)
+        self.assertIn("assets/architecture.svg", readme)
+        self.assertIn("assets/pipeline.svg", readme)
+        self.assertIn("hermes local-memory doctor", readme)
+        self.assertIn("## Contributing", readme)
+        self.assertIn("## License", readme)
+
+    def test_readme_has_no_benchmark_hype_or_dangling_internal_links(self) -> None:
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertNotIn("LONG" + "MEMEVAL", readme)
+        self.assertNotIn("98.0", readme)
+        self.assertNotIn("## Long" + "MemEval", readme)
+        self.assertNotIn("docs/" + "AGENT_" + "RUNBOOK.md", readme)
+        self.assertNotIn("docs/" + "bench" + "marks", readme)
+        self.assertNotIn("Research References", readme)
+        links = re.findall(r"\]\(([^)]+)\)", readme)
+        for link in links:
+            if link.startswith(("http://", "https://", "#", "mailto:")):
+                continue
+            target = link.split("#", 1)[0]
+            if not target:
+                continue
+            self.assertTrue(
+                (ROOT / target).exists(),
+                f"README links to missing path: {target}",
+            )
+
+    def test_security_policy_documents_the_local_security_model(self) -> None:
+        security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
+        self.assertIn("0600", security)
+        self.assertIn("sha256", security.lower())
+        self.assertIn("[REDACTED]", security)
+        self.assertIn("Reporting a vulnerability", security)
+        self.assertIn("No telemetry", security.replace("no telemetry", "No telemetry"))
+
+    def test_public_docs_contain_no_personal_paths_or_internal_benchmarks(self) -> None:
+        public_docs = [
+            ROOT / "README.md",
+            ROOT / "CHANGELOG.md",
+            ROOT / "CONTRIBUTING.md",
+            ROOT / "SECURITY.md",
+            ROOT / "docs" / "COMPATIBILITY.md",
+            ROOT / "docs" / "configuration.md",
+            ROOT / "docs" / "THREAT_MODEL.md",
+        ]
+        for path in public_docs:
+            text = path.read_text(encoding="utf-8")
+            personal_prefixes = (
+                "/" + "Users/",
+                "/" + "home/" + "[a-z]",
+                "C:" + "\\\\" + "Users",
+            )
+            for prefix in personal_prefixes:
+                self.assertNotIn(
+                    prefix,
+                    text,
+                    f"personal absolute path in {path.name}",
+                )
+            self.assertNotIn("LONG" + "MEMEVAL", text)
+            self.assertNotIn("98.0%", text)
+
+    def test_tui_styles_and_banner_use_theme_variables(self) -> None:
+        css = (ROOT / "tui" / "styles.tcss").read_text(encoding="utf-8")
+        banner = (ROOT / "tui" / "widgets" / "banner.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIsNone(re.search(r"#[0-9A-Fa-f]{6}\b", css))
+        self.assertNotIn("#10B981", banner)
+        self.assertIn("$primary", css)
+        self.assertIn("$background", css)
+        self.assertIn("$surface", css)
+
+
+if __name__ == "__main__":
+    unittest.main()

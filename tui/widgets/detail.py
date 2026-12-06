@@ -1,0 +1,286 @@
+"""Read-only detail panes for facts, sessions, observations, and health."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from textual.widgets import Static
+
+
+def _value(row: dict[str, Any], key: str, default: str = "-") -> str:
+    value = row.get(key)
+    return str(value) if value not in (None, "") else default
+
+
+def _feedback_line(row: dict[str, Any]) -> str:
+    summary = row.get("feedback") or {}
+    if not summary:
+        return "feedback:   -"
+    return (
+        f"feedback:   helpful={summary.get('helpful', 0)} "
+        f"unhelpful={summary.get('unhelpful', 0)} "
+        f"harmful={summary.get('harmful', 0)} "
+        f"stale={summary.get('stale', 0)}"
+    )
+
+
+def _timestamp(value: Any) -> str:
+    """Format ISO timestamps as a compact ``YYYY-MM-DD HH:MM`` label."""
+
+    text = str(value or "").strip()
+    if not text:
+        return "-"
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text[:16].replace("T", " ") if "T" in text else text
+    return parsed.strftime("%Y-%m-%d %H:%M")
+
+
+class DetailPane(Static):
+    def __init__(self, *, id: str | None = None, classes: str | None = None) -> None:
+        super().__init__("", id=id, classes=classes, markup=False)
+
+    def show_fact(
+        self,
+        row: dict[str, Any] | None,
+        *,
+        show_links: bool = True,
+        show_outcomes: bool = True,
+    ) -> None:
+        if not row:
+            self.update("No fact selected.")
+            return
+        lineage = row.get("_lineage") or {}
+        predecessors = lineage.get("supersedes") or []
+        successor = lineage.get("superseded_by") or None
+        lines = [
+            f"Fact {_value(row, 'id')}",
+            "",
+            _value(row, "text", ""),
+            "",
+            f"category:   {_value(row, 'category')}",
+            (
+                f"outcome:    [outcome:{row.get('outcome_status')}] "
+                f"exit={_value(row, 'evidence_exit_code')} "
+                f"verified_by={_value(row, 'verified_by')}"
+                if row.get("outcome_status")
+                else "outcome:    -"
+            ),
+            (
+                f"evidence:   {_value(row, 'evidence_summary')}"
+                if row.get("evidence_summary")
+                else "evidence:   -"
+            ),
+            f"pinned:     {'[PIN] human rule' if row.get('pinned') else 'no'}",
+            f"trust_tier: {_value(row, 'trust_tier', 'agent_extracted')}",
+            f"importance: {_value(row, 'importance')}",
+            f"trust:      {_value(row, 'trust')}",
+            f"source:     {_value(row, 'source')}",
+            f"workspace:  {_value(row, 'workspace_id')}",
+            f"scope:      {_value(row, 'scope_id') or 'Global'}",
+            _feedback_line(row),
+            f"valid_from: {_timestamp(row.get('valid_from'))}",
+            f"valid_to:   {_timestamp(row.get('valid_to'))}",
+            f"recorded:   {_timestamp(row.get('recorded_at'))}",
+            f"superseded_at: {_timestamp(row.get('superseded_at'))}",
+            f"source_event: #{_value(row, 'source_event_id')}",
+            f"source_session: {_value(row, 'source_session_id')}",
+            f"created:    {_timestamp(row.get('created_at'))}",
+            f"updated:    {_timestamp(row.get('updated_at'))}",
+        ]
+        if not show_outcomes:
+            lines = [
+                line
+                for line in lines
+                if not line.startswith(("outcome:", "evidence:"))
+            ]
+        lineage = row.get("_lineage") or {}
+        event = lineage.get("source_event") or {}
+        session = lineage.get("source_session") or {}
+        if event:
+            lines.append(
+                f"event:      {event.get('role') or '-'} "
+                f"{_timestamp(event.get('created_at'))} "
+                f"{_value(event, 'snippet', '')}"
+            )
+        if session:
+            lines.append(
+                f"session:    {_value(session, 'title', session.get('session_id', '-'))}"
+            )
+        if row.get("quarantine_reason"):
+            lines.append(f"quarantine: {row.get('quarantine_reason')}")
+        if row.get("supersede_reason"):
+            lines.append(f"supersede:  {row.get('supersede_reason')}")
+        if row.get("superseded_by") not in (None, ""):
+            lines.append(f"superseded_by: #{row.get('superseded_by')}")
+        if predecessors:
+            ids = ", ".join(f"#{item.get('id')}" for item in predecessors)
+            lines.append(f"supersedes: {ids}")
+            reasons = [
+                str(item.get("supersede_reason") or "")
+                for item in predecessors
+                if item.get("supersede_reason")
+            ]
+            if reasons:
+                lines.append(f"reason:     {reasons[0]}")
+        if successor:
+            lines.append(f"successor:  #{successor.get('id')}")
+        conflicts = lineage.get("conflicts") or []
+        if conflicts:
+            lines.append("conflicts:")
+            for conflict in conflicts:
+                lines.append(
+                    f"  {conflict.get('resolution')} "
+                    f"#{conflict.get('fact_id')} ↔ #{conflict.get('conflicting_fact_id')} "
+                    f"{conflict.get('resolved_at') or ''} "
+                    f"{conflict.get('resolution_reason') or ''}"
+                )
+        links = lineage.get("links") or []
+        if links and show_links:
+            lines.append("links:")
+            for link in links:
+                neighbor = link.get("neighbor") or {}
+                lines.append(
+                    f"  {link.get('relation')} #{neighbor.get('id')} "
+                    f"w={float(link.get('weight') or 0):.2f} "
+                    f"c={float(link.get('confidence') or 0):.2f} "
+                    f"{neighbor.get('text') or ''}"
+                )
+        self.update("\n".join(lines))
+
+    def show_session(self, row: dict[str, Any] | None) -> None:
+        if not row:
+            self.update("No session selected.")
+            return
+        self.update(
+            "\n".join(
+                [
+                    _value(row, "title", "Session"),
+                    "",
+                    f"id:       {_value(row, 'session_id')}",
+                    f"updated:  {_timestamp(row.get('updated_at'))}",
+                    f"messages: {_value(row, 'message_count')}",
+                    "",
+                    _value(row, "summary", ""),
+                    "",
+                    _value(row, "card", ""),
+                ]
+            )
+        )
+
+    def show_pending(self, row: dict[str, Any] | None) -> None:
+        if not row:
+            self.update("No pending observation selected.")
+            return
+        lines = [
+            f"Observation {_value(row, 'id')}",
+            "",
+            _value(row, "text", ""),
+            "",
+            f"type:       {_value(row, 'type')}",
+            f"confidence: {_value(row, 'confidence')}",
+            f"trust:      {_value(row, 'trust')}",
+            f"evidence:   {_value(row, 'evidence')}",
+            f"workspace:  {_value(row, 'workspace_id')}",
+            f"scope:      {_value(row, 'scope_id') or 'Global'}",
+            f"created:    {_timestamp(row.get('created_at'))}",
+        ]
+        if row.get("quarantine_reason"):
+            lines.extend(
+                [
+                    f"quarantine: {_value(row, 'quarantine_reason')}",
+                    "",
+                    "a: approve as human rule · x: reject",
+                ]
+            )
+        if row.get("_kind") == "lesson":
+            lines.extend(
+                [
+                    f"session:    {_value(row, 'session_id')}",
+                    f"turn_ids:   {', '.join(str(x) for x in row.get('turn_ids') or []) or '-'}",
+                    f"watermark:  {_value(row, 'watermark')}",
+                    f"evidence:   {_value(row, 'evidence_summary')}",
+                    f"helpfulness:{_value(row, 'helpfulness')}",
+                    "",
+                    "a: accept as durable fact · x: reject",
+                ]
+            )
+        if row.get("conflicts_with") not in (None, ""):
+            lines.extend(
+                [
+                    f"conflicts_with: #{row.get('conflicts_with')}",
+                    f"conflict:   {_value(row, 'conflict_reason')}",
+                    "",
+                    "a: approve and supersede · x: reject",
+                ]
+            )
+        self.update("\n".join(lines))
+
+    def show_trash_item(self, row: dict[str, Any] | None) -> None:
+        if not row:
+            self.update("Trash is empty.")
+            return
+        self.update(
+            "\n".join(
+                [
+                    f"{str(row.get('kind', '')).title()} {row.get('id')}",
+                    "",
+                    _value(row, "content", ""),
+                    "",
+                    f"type:      {_value(row, 'kind')}",
+                    f"workspace: {_value(row, 'workspace_id')}",
+                    f"scope:     {_value(row, 'scope_id')}",
+                    f"deleted:   {_timestamp(row.get('deleted_at'))}",
+                ]
+            )
+        )
+
+    def show_health(self, stats: dict[str, Any]) -> None:
+        jobs = stats.get("job_health") or {}
+        backup = stats.get("backup") or {}
+        self.update(
+            "\n".join(
+                [
+                    "Local-memory health",
+                    "",
+                    f"quick_check:  {_value(stats, 'quick_check')}",
+                    f"schema:       {_value(stats, 'schema_version')}",
+                    f"facts:        {_value(stats, 'facts_active')} active / "
+                    f"{_value(stats, 'facts_total')} total",
+                    f"events:       {_value(stats, 'events')}",
+                    f"sessions:     {_value(stats, 'session_summaries')}",
+                    f"pending:      {_value(stats, 'observations_candidate')}",
+                    f"lessons:      {_value((stats.get('session_learnings') or {}), 'candidate')} candidate",
+                    "",
+                    "Stage runs",
+                    *[
+                        f"  {kind}: {details.get('last_status') or '-'} "
+                        f"{details.get('last_reason') or ''}"
+                        for kind, details in (
+                            (stats.get("pipeline_runs") or {}).get("by_kind") or {}
+                        ).items()
+                    ],
+                    "",
+                    "Quality",
+                    f"  recalls:    {_value((stats.get('quality') or {}), 'total_recalls')}",
+                    f"  empty:      {_value((stats.get('quality') or {}), 'empty_rate')}",
+                    f"  gate drop:  {_value((stats.get('quality') or {}), 'gate_drop_rate')}",
+                    f"  p95:        {_value((stats.get('quality') or {}), 'latency_ms_p95')} ms",
+                    f"  conflicts:  {_value((stats.get('quality') or {}), 'open_conflicts')}",
+                    "",
+                    "Jobs",
+                    f"  queued:     {_value(jobs, 'queued')}",
+                    f"  running:    {_value(jobs, 'running')}",
+                    f"  failed:     {_value(jobs, 'failed')}",
+                    f"  stale:      {_value(jobs, 'stale_running')}",
+                    "",
+                    "Backups",
+                    f"  count:      {_value(backup, 'count')}",
+                    f"  latest:     {_value(backup, 'latest')}",
+                    f"  checksum:   {_value(backup, 'checksum_status')}",
+                    f"  sha256:     {_value(backup, 'sha256')}",
+                ]
+            )
+        )

@@ -1,0 +1,66 @@
+name: Bug report
+description: Report a reproducible problem with local-memory
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping make local-memory reliable. Please do not paste
+        API keys, bearer tokens, `.env` values, or personal memory contents.
+        Redact anything sensitive before submitting.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and what you expected instead.
+      placeholder: "When I run `hermes local-memory ...`, I expected ..., but ..."
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Exact commands or steps, stripped of secrets and personal paths.
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: local-memory / Hermes versions
+      description: Output of `hermes local-memory doctor --json` (version fields only) and `hermes --version`.
+      placeholder: "local-memory 1.0.0 · Hermes 0.23.6"
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Retrieval mode
+      options:
+        - Zero-Download (FTS5 only)
+        - BYOK OpenAI-compatible (/v1/embeddings)
+        - Local offline embeddings
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs (redacted)
+      description: Paste only the relevant lines; remove secrets, tokens, and personal memory text.
+      render: shell
+    validations:
+      required: false
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations
+      options:
+        - label: I removed secrets, tokens, and personal memory contents from this report.
+          required: true
+        - label: I searched existing issues before opening this one.
+          required: true

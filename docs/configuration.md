@@ -1,0 +1,276 @@
+# Configuration
+
+`local-memory` reads `local_memory.json` from the active Hermes profile home
+(usually `~/.hermes`). A relative `db_path` resolves against that directory.
+Environment variables in `db_path` are expanded.
+
+## Core
+
+| Key | Default | Description |
+|---|---:|---|
+| `db_path` | `local_memory.db` | SQLite database path |
+| `prefetch_limit` | `5` | Maximum facts injected per turn |
+| `session_prefetch_limit` | `5` | Maximum session summaries injected per turn; `0` disables |
+| `prefetch_char_limit` | `6000` | Character budget for the recall block |
+| `session_summary_chars` | `300` | L1 summary characters per session |
+| `session_card_chars` | `250` | L1 card characters per session |
+| `evidence_reserve_chars` | `900` | Budget reserved for L2 turn evidence |
+| `skip_builtin_mirrors` | `true` | Avoid duplicating `MEMORY.md` / `USER.md` entries |
+| `skip_builtin_imports` | `true` | Skip imported built-in memories during recall |
+| `default_importance` | `0.6` | Default importance for new facts |
+| `min_trust` | `0.3` | Minimum trust for injected facts |
+| `multi_user` | `false` | Derive peer ids from the gateway user |
+| `peer_id` | `local-user` | Peer id in single-user mode |
+| `workspace_id` | `hermes` | Default workspace |
+| `scope_id` | `""` | Explicit scope override; empty means automatic/Global |
+| `isolate_subagent_writes` | `true` | Subagent captures write only to their `agent:<name>` scope |
+| `isolate_cron_writes` | `true` | Scheduled-run captures write only to their `task:<id>` scope |
+
+## Automatic project scoping and conflicts
+
+| Key | Default | Description |
+|---|---:|---|
+| `auto_scope` | `true` | Resolve `git:<repo>` / `dir:<folder>` from the working directory |
+| `global_categories` | `["user_pref"]` | Categories always written to Global |
+| `project_categories` | `["project","decision","tool"]` | Categories written to the active project |
+| `conflict_detection` | `true` | Enable the two-stage conflict pipeline |
+| `auto_supersede_threshold` | `0.72` | Minimum similarity for high-confidence supersede |
+| `conflict_review_threshold` | `0.72` | Similarity above which uncertain conflicts go to Pending |
+| `conflict_duplicate_threshold` | `0.94` | Similarity for duplicate refresh |
+| `conflict_review_mode` | `pending` | `pending` stages ambiguous conflicts; `coexist` stores them |
+| `conflict_candidate_vector` | `0.55` | Semantic candidate floor |
+| `conflict_candidate_lexical` | `0.30` | Lexical candidate floor |
+| `conflict_candidate_entity` | `0.50` | Entity-overlap candidate floor |
+
+With auto-scoping enabled, `user_pref` writes stay Global and project-bound
+categories use the active repository/folder. Reads include **Global + active
+scope** so legacy unscoped memories remain available while another project's
+facts stay isolated. Use `--scope` for an exact scope or `--all-scopes` for
+maintenance searches.
+
+Conflict handling is abstention-first. Exact/near duplicates refresh the
+existing row, high-confidence factual updates retire the old fact with
+`valid_to`, `superseded_by`, and `supersede_reason`, and ambiguous pairs are
+staged in `3 Pending` with `conflicts_with: #<id>`. Approving an annotated
+observation supersedes the referenced fact; rejecting leaves it untouched.
+Set `temporal_arm_weight` above `0` to let historical questions retrieve
+superseded facts (shown with a `[superseded YYYY-MM-DD]` marker).
+
+## Retrieval and fusion
+
+| Key | Default | Description |
+|---|---:|---|
+| `relevance_min_match_score` | `0.45` | Minimum calibrated session match score |
+| `relevance_min_vector` | `0.30` | Minimum vector score for session candidates |
+| `turn_retrieval_enabled` | `true` | Enable turn-level candidate rescue |
+| `turn_fusion_mode` | `adaptive_blend` | `adaptive_blend`, `max`, or `summary_only` |
+| `turn_fusion_alpha_strong` | `0.25` | Turn weight for strong summaries |
+| `turn_fusion_alpha_weak` | `0.75` | Turn weight for weak summaries |
+| `turn_strong_summary_threshold` | `0.60` | Strong-summary cutoff |
+| `advice_fusion_alpha` | `0.0` | Summary-heavy fusion for advice requests |
+| `global_coverage_gate` | `0.72` | Minimum query evidence coverage |
+| `global_coverage_drop` | `true` | Return no context when evidence is insufficient |
+| `global_answer_type_gate` | `true` | Require numbers, dates, durations, names, etc. |
+| `global_answer_type_max_coverage` | `1.0` | Coverage above which the answer-type gate is skipped |
+| `global_answer_type_drop` | `false` | Drop all context on answer-type failure instead of falling back |
+| `global_gate_skip_advice` | `true` | Do not suppress open-ended advice requests |
+| `global_coverage_drop_top_score` | `0.70` | Confidence guard for terse queries |
+| `global_coverage_borderline_floor` | `0.65` | Coverage below which the low-coverage guard applies |
+| `global_coverage_borderline_top_score` | `0.75` | Confidence guard for borderline coverage |
+| `hybrid_vector_weight` | `0.45` | Vector weight in fact fusion |
+| `hybrid_bm25_weight` | `0.30` | BM25 weight in fact fusion |
+| `hybrid_importance_weight` | `0.10` | Importance weight in fact fusion |
+| `hybrid_recency_weight` | `0.10` | Recency weight in fact fusion |
+| `hybrid_trust_weight` | `0.05` | Trust weight in fact fusion |
+
+### Temporal and entity-graph arms (opt-in)
+
+Both arms are disabled by default so an existing v1.10 installation keeps its
+current retrieval behavior. They use only local SQLite data and the configured
+embedding model; neither arm calls an LLM on the retrieval path.
+
+| Key | Default | Description |
+|---|---:|---|
+| `temporal_arm_weight` | `0.0` | Boost for sessions inside a parsed time window; `0` disables |
+| `temporal_arm_limit` | `10` | Maximum temporal candidates added |
+| `temporal_bucket_count` | `8` | Time buckets used for coverage-aware selection |
+| `temporal_reference` | `""` | ISO timestamp used as "now"; empty uses the latest session |
+| `entity_graph_weight` | `0.0` | Boost for sessions connected through shared entities; `0` disables |
+| `entity_graph_hops` | `2` | Maximum graph traversal depth |
+| `entity_graph_seed_limit` | `5` | Base retrieval seeds for graph expansion |
+| `entity_graph_limit` | `10` | Maximum graph candidates retained per hop |
+| `multilingual_fallback` | `false` | Enable the Indonesian semantic gate fallback |
+| `multilingual_min_vector` | `0.36` | Vector floor for balanced semantic admission |
+| `multilingual_min_match` | `0.37` | Match floor for balanced semantic admission |
+| `multilingual_high_vector` | `0.40` | Vector floor for the high-vector admission band |
+| `multilingual_high_vector_match` | `0.30` | Match floor for the high-vector admission band |
+| `multilingual_lexical_floor` | `0.40` | Lexical coverage floor for the bilingual bridge |
+| `multilingual_lexical_min_vector` | `0.30` | Vector floor for the bilingual bridge |
+| `multilingual_candidate_match` | `0.20` | Candidate-stage match floor for Indonesian |
+| `multilingual_candidate_vector` | `0.05` | Candidate-stage vector floor for Indonesian |
+
+The temporal parser understands common English and Indonesian expressions
+(`last week`, `March 2023`, `minggu lalu`, `Maret lalu`, `2 weeks ago`, and
+`kemarin`). It returns no window for duration questions such as "how many
+months ago", so those queries do not trigger temporal candidate expansion.
+
+Schema v13 adds nullable `occurred_at` and `learned_at` columns to events,
+facts, session summaries, and turn chunks. `occurred_at` is when the underlying
+event happened; `learned_at` is when local-memory stored it. Existing rows are
+migrated idempotently and are never rewritten with invented historical times.
+
+Schema v15 adds `facts.supersede_reason` plus
+`observations.conflicts_with` / `conflict_reason` for reversible conflict
+lineage. The migration is additive; existing facts, observations, and vectors
+are preserved.
+
+## Embeddings
+
+Semantic recall is opt-in. Without it, FTS5 remains fully functional.
+`expose_operator_tools` (default `false`) adds `explain`/`improve` to the
+agent tool list; the CLI and TUI always expose them.
+
+Use the setup command rather than hand-editing JSON:
+
+```bash
+hermes local-memory setup --embedding=fts-only --yes
+hermes local-memory setup --embedding=openai-compatible --preset=jina --model=jina-embeddings-v3
+hermes local-memory setup --embedding=huggingface   # consent required
+```
+
+### FTS5 only (default, zero download)
+
+```json
+{
+  "semantic_recall": false,
+  "embedding_provider": "none"
+}
+```
+
+### OpenAI-compatible BYOK
+
+```json
+{
+  "semantic_recall": true,
+  "embedding_provider": "openai_compatible",
+  "embedding_preset": "openai",
+  "embedding_model": "text-embedding-3-small",
+  "embedding_dimensions": 0,
+  "embedding_base_url": "https://api.openai.com/v1",
+  "embedding_api_key_env": "OPENAI_API_KEY"
+}
+```
+
+Presets fill `embedding_base_url` and `embedding_api_key_env`: `openrouter`,
+`modelark`, `openai`, `jina`, `voyage`, `gemini`, `ollama`, `lmstudio`, and
+`custom`. Explicit values always win. `embedding_dimensions: 0` lets the
+endpoint decide. Ollama/LM Studio are keyless. A 4xx/5xx/network failure or the
+interactive deadline falls back to FTS5.
+
+### Local Qwen3
+
+```json
+{
+  "semantic_recall": true,
+  "embedding_provider": "huggingface",
+  "embedding_model": "Qwen/Qwen3-Embedding-0.6B",
+  "embedding_dimensions": 1024,
+  "embedding_device": "mps",
+  "embedding_dtype": "float16",
+  "embedding_local_files_only": true,
+  "embedding_local_batch_size": 8
+}
+```
+
+Install the optional stack with `pip install 'hermes-local-memory[embeddings]'`.
+Use `embedding_device: "cpu"` and `embedding_dtype: "float32"` on machines
+without Apple Silicon. The model is loaded from the local Hugging Face cache
+when `embedding_local_files_only` is true; setup never triggers a silent
+download.
+
+### BytePlus ModelArk (legacy multimodal)
+
+```json
+{
+  "semantic_recall": true,
+  "embedding_provider": "byteplus",
+  "embedding_model": "skylark-embedding-vision-251215",
+  "embedding_dimensions": 1024,
+  "embedding_base_url": "https://ark.ap-southeast.bytepluses.com/api/v3",
+  "embedding_api_key_env": "ARK_API_KEY",
+  "embedding_concurrency": 4
+}
+```
+
+`embedding_provider: "modelark"` keeps the legacy multimodal path. To use the
+OpenAI-compatible ModelArk `/embeddings` endpoint, set
+`embedding_provider: "openai_compatible"` with `embedding_preset: "modelark"`.
+
+### Dimension mismatch
+
+The active `(provider, model, dimensions)` fingerprint is stored in the v20
+`meta` table. If stored vectors disagree with the configured width, vector
+scoring is skipped, FTS5 recall continues, and `doctor` reports
+`dimension_mismatch`. Run `hermes local-memory reindex --force` after changing
+models or dimensions; reindex clears the old vectors and updates the
+fingerprint without a schema migration.
+
+## Extraction and consolidation
+
+| Key | Default | Description |
+|---|---:|---|
+| `llm_extraction` | `false` | Use structured LLM extraction instead of rules |
+| `llm_extraction_min_confidence` | `0.65` | Minimum extraction confidence |
+| `llm_extraction_max_observations` | `8` | Maximum observations per turn |
+| `llm_auto_accept` | `true` | Auto-accept high-confidence observations |
+| `llm_auto_accept_min_confidence` | `0.85` | Auto-accept threshold |
+| `mem0_resolution_enabled` | `true` | Use ADD/UPDATE/DELETE/NOOP resolution |
+| `consolidation_enabled` | `true` | Enable Dream-lite consolidation |
+| `consolidation_interval_hours` | `24` | Consolidation cadence |
+| `consolidation_merge_similarity` | `0.84` | Near-duplicate merge threshold |
+| `consolidation_contradiction_similarity` | `0.72` | Contradiction candidate threshold |
+| `consolidation_decay_enabled` | `false` | Decay stale low-value facts |
+| `representation_enabled` | `true` | Build a peer profile representation |
+| `representation_llm_enabled` | `false` | Use the auxiliary LLM for profiles |
+| `representation_keep` | `10` | Profile versions retained |
+| `representation_max_facts` | `12` | Facts per profile |
+
+## Capture, retention, and backups
+
+| Key | Default | Description |
+|---|---:|---|
+| `auto_capture` | `true` | Capture durable facts from user turns |
+| `auto_capture_min_confidence` | `0.75` | Auto-capture confidence threshold |
+| `session_summary_llm` | `true` | Use the auxiliary LLM for session summaries |
+| `auto_backfill` | `true` | Import old sessions from `state.db` once |
+| `purge_on_session_delete` | `false` | Purge archived turns when a session is deleted |
+| `event_retention_days` | `0` | Delete old events; `0` keeps forever |
+| `max_events` | `0` | Maximum archived events; `0` is unlimited |
+| `auto_backup` | `true` | Create verified periodic backups |
+| `backup_dir` | `backups/local-memory` | Backup directory |
+| `backup_interval_hours` | `24` | Minimum hours between backups |
+| `backup_keep` | `7` | Backup files retained |
+
+New backups are written with mode `0600` and a `<backup>.db.sha256` checksum
+sidecar. `hermes local-memory backup --force` returns the digest and checksum
+path; `hermes local-memory health` reports checksum verification status.
+Existing manual backups are never rewritten or pruned.
+
+## Operational commands
+
+```bash
+hermes local-memory improve --since 7d --dry-run --json
+hermes local-memory improve --session <id> --budget 5
+hermes local-memory resolve <lesson-id> --decision approve --by user \
+  --reason "confirmed durable preference"
+hermes local-memory trace "preferred editor" --json
+hermes local-memory quality --since 7d --json
+hermes local-memory health
+hermes local-memory doctor
+hermes local-memory doctor --fix --dry-run
+hermes local-memory status
+hermes local-memory reindex --target all
+hermes local-memory backup --force
+hermes local-memory consolidate --dry-run
+hermes local-memory tui
+```

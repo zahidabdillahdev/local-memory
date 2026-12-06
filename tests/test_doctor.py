@@ -1,0 +1,443 @@
+"""Doctor diagnostics and safe-repair tests.
+
+Every test uses a temporary home, database, backup directory, and cache.
+The live Hermes profile and Hugging Face cache are never touched.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import io
+import json
+import os
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import cli
+import doctor
+from hardening import checksum_path_for, verify_checksum
+from maintenance import backup_if_due
+from store import MemoryStore
+
+try:
+    from textual.widgets import TabbedContent
+
+    from tui.app import MemoryTUIApp
+    from tui.widgets import DoctorPane
+
+    TEXTUAL_AVAILABLE = True
+except ImportError:
+    TEXTUAL_AVAILABLE = False
+
+
+def _package_versions(name: str) -> str:
+    return {"rich": "14.0.0", "textual": "8.2.8"}.get(name, "1.0.0")
+
+
+def _healthy_packages(name: str) -> bool:
+    return True
+
+
+_OPTIONAL_LOCAL_PACKAGES = {"torch", "transformers", "sentence_transformers", "numpy"}
+
+
+def _optional_packages_missing(name: str) -> bool:
+    """Installed runtime deps, absent optional local-HF stack."""
+
+    return name not in _OPTIONAL_LOCAL_PACKAGES
+
+
+class DoctorTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tempdir = tempfile.TemporaryDirectory(prefix="lm-doctor-")
+        self.home = Path(self.tempdir.name)
+        self.db_path = self.home / "local_memory.db"
+        self.backup_dir = self.home / "backups"
+        self.cache_dir = self.home / "hf-cache"
+        self.cache_dir.mkdir()
+        self.config: dict[str, object] = {
+            "db_path": str(self.db_path),
+            "backup_dir": str(self.backup_dir),
+        }
+        (self.home / "local_memory.json").write_text(
+            json.dumps(self.config), encoding="utf-8"
+        )
+        store = MemoryStore(self.db_path)
+        store.add_fact("User suka kopi", category="user_pref")
+        store.close()
+
+    def tearDown(self) -> None:
+        self.tempdir.cleanup()
+
+    def _collect(self, config: dict[str, object] | None = None):
+        return doctor.collect_checks(
+            self.home,
+            config or self.config,
+            db_path=self.db_path,
+            backup_dir=self.backup_dir,
+            cache_dir=self.cache_dir,
+            check_network=False,
+        )
+
+    def test_healthy_environment_is_ok(self) -> None:
+        backup_if_due(self.db_path, self.backup_dir, interval_hours=0)
+        with mock.patch.object(
+            doctor, "_package_available", side_effect=_healthy_packages
+        ), mock.patch.object(
+            doctor, "_package_version", side_effect=_package_versions
+        ):
+            report = self._collect()
+        self.assertEqual(report.status, doctor.OK)
+        self.assertEqual(report.exit_code, 0)
+        self.assertFalse(report.repairable)
+
+    def test_v114_doctor_aligns_plugin_and_schema_versions(self) -> None:
+        backup_if_due(self.db_path, self.backup_dir, interval_hours=0)
+        with mock.patch.object(
+            doctor, "_package_available", side_effect=_healthy_packages
+        ), mock.patch.object(
+            doctor, "_package_version", side_effect=_package_versions
+        ):
+            report = self._collect()
+        checks = {check.id: check for check in report.checks}
+        plugin = checks["runtime:plugin-version"]
+        schema = checks["database:schema"]
+        self.assertEqual(plugin.status, doctor.OK)
+        self.assertEqual(plugin.details["expected"], "1.0.0")
+        self.assertEqual(schema.status, doctor.OK)
+        self.assertEqual(schema.details["version"], 21)
+        self.assertEqual(schema.details["expected"], 21)
+
+    def test_fts5_mode_reports_local_hf_packages_as_optional(self) -> None:
+        backup_if_due(self.db_path, self.backup_dir, interval_hours=0)
+        with mock.patch.object(
+            doctor, "_package_available", side_effect=_optional_packages_missing
+        ), mock.patch.object(
+            doctor, "_package_version", side_effect=_package_versions
+        ):
+            report = self._collect()
+        checks = {check.id: check for check in report.checks}
+        self.assertNotIn("package:torch", checks)
+        self.assertNotIn("package:transformers", checks)
+        self.assertNotIn("package:sentence_transformers", checks)
+        self.assertNotIn("package:numpy", checks)
+        optional = checks["embedding:local-deps"]
+        self.assertEqual(optional.status, doctor.OK)
+        self.assertIn("optional", optional.message)
+        self.assertFalse(optional.details["required_by_active_backend"])
+        self.assertEqual(optional.details["active_backend"], "fts5")
+        self.assertEqual(
+            report.status,
+            doctor.OK,
+            [c.id for c in report.checks if c.status == doctor.FAIL],
+        )
+        self.assertEqual(report.exit_code, 0)
+        self.assertFalse(report.repairable)
+
+    def test_byok_mode_reports_local_hf_packages_as_optional(self) -> None:
+        backup_if_due(self.db_path, self.backup_dir, interval_hours=0)
+        config = {
+            **self.config,
+            "semantic_recall": True,
+            "embedding_provider": "ollama",
+            "embedding_base_url": "http://localhost:11434",
+            "embedding_model": "nomic-embed-text",
+        }
+        with mock.patch.object(
+            doctor, "_package_available", side_effect=_optional_packages_missing
+        ), mock.patch.object(
+            doctor, "_package_version", side_effect=_package_versions
+        ):
+            report = self._collect(config)
+        checks = {check.id: check for check in report.checks}
+        self.assertEqual(checks["embedding:status"].status, doctor.OK)
+        self.assertNotIn("package:torch", checks)
+        optional = checks["embedding:local-deps"]
+        self.assertEqual(optional.status, doctor.OK)
+        self.assertEqual(optional.details["active_backend"], "remote")
+        self.assertEqual(
+            report.status,
+            doctor.OK,
+            [c.id for c in report.checks if c.status == doctor.FAIL],
+        )
+        self.assertFalse(report.repairable)
+
+    def test_local_hf_mode_keeps_packages_required(self) -> None:
+        config = {
+            **self.config,
+            "semantic_recall": True,
+            "embedding_provider": "huggingface",
+            "embedding_model": "Qwen/Qwen3-Embedding-0.6B",
+            "embedding_local_files_only": True,
+        }
+        with mock.patch.object(
+            doctor, "_package_available", side_effect=_optional_packages_missing
+        ), mock.patch.object(
+            doctor, "_package_version", side_effect=_package_versions
+        ):
+            report = self._collect(config)
+        checks = {check.id: check for check in report.checks}
+        self.assertEqual(checks["package:torch"].status, doctor.FAIL)
+        self.assertEqual(checks["embedding:status"].status, doctor.FAIL)
+        self.assertNotIn("embedding:local-deps", checks)
+        self.assertTrue(report.repairable)
+        self.assertEqual(report.exit_code, 1)
+
+    def test_missing_tui_and_embedding_packages_are_repairable(self) -> None:
+        config = {
+            **self.config,
+            "semantic_recall": True,
+            "embedding_provider": "huggingface",
+            "embedding_model": "Qwen/Qwen3-Embedding-0.6B",
+            "embedding_local_files_only": True,
+        }
+        with mock.patch.object(
+            doctor, "_package_available", return_value=False
+        ), mock.patch.object(doctor, "_package_version", return_value=""):
+            report = self._collect(config)
+        ids = {check.id for check in report.checks}
+        self.assertIn("package:textual", ids)
+        self.assertIn("package:torch", ids)
+        self.assertIn("package:sentence_transformers", ids)
+        self.assertIn("embedding:model-cache", ids)
+        self.assertTrue(report.repairable)
+        self.assertEqual(report.exit_code, 1)
+
+    def test_fix_installs_missing_packages_with_active_python(self) -> None:
+        config = {
+            **self.config,
+            "semantic_recall": True,
+            "embedding_provider": "huggingface",
+        }
+        with mock.patch.object(
+            doctor, "_package_available", return_value=False
+        ), mock.patch.object(doctor, "_package_version", return_value=""):
+            report = self._collect(config)
+        plan = doctor.build_repair_plan(report)
+        install = next(
+            item for item in plan if item["action"] == "install_packages"
+        )
+        self.assertIn("textual", install["packages"])
+        self.assertIn("torch", install["packages"])
+        calls = []
+
+        def fake_runner(command, **kwargs):
+            calls.append((command, kwargs))
+            return subprocess.CompletedProcess(command, 0, "installed", "")
+
+        results = doctor.apply_repairs(plan, runner=fake_runner)
+        self.assertEqual(len(calls), 1)
+        command = calls[0][0]
+        self.assertIn("install", command)
+        if "--python" in command:
+            # uv-managed environment: uv pip install --python <active python>
+            self.assertIn(sys.executable, command)
+        else:
+            # plain pip fallback: <active python> -m pip install <packages>
+            self.assertEqual(command[0], sys.executable)
+            self.assertIn("pip", command)
+        self.assertIn("torch", command)
+        self.assertTrue(
+            any(item.get("status") == "ok" for item in results)
+        )
+
+    def test_fix_dry_run_writes_nothing(self) -> None:
+        os.chmod(self.db_path, 0o644)
+        self.backup_dir.mkdir()
+        legacy = self.backup_dir / "local_memory-auto-legacy.db"
+        sqlite3.connect(legacy).close()
+        os.chmod(legacy, 0o644)
+        parser = argparse.ArgumentParser()
+        subs = parser.add_subparsers()
+        local_memory = subs.add_parser("local-memory")
+        cli.register_cli(local_memory)
+        args = parser.parse_args(
+            ["local-memory", "doctor", "--fix", "--dry-run"]
+        )
+        stdout = io.StringIO()
+        with mock.patch.object(cli, "_home", return_value=self.home), mock.patch.object(
+            cli, "_config", return_value=self.config
+        ), contextlib.redirect_stdout(stdout):
+            args.func(args)
+        self.assertEqual(stat.S_IMODE(self.db_path.stat().st_mode), 0o644)
+        self.assertFalse(checksum_path_for(legacy).exists())
+        self.assertIn("chmod", stdout.getvalue())
+        self.assertIn("write_checksum", stdout.getvalue())
+
+    def test_fix_repairs_permissions_and_backfills_legacy_checksum(self) -> None:
+        result = backup_if_due(
+            self.db_path, self.backup_dir, interval_hours=0
+        )
+        backup = Path(result["path"])
+        checksum = checksum_path_for(backup)
+        checksum.unlink()
+        os.chmod(self.db_path, 0o644)
+        os.chmod(backup, 0o644)
+        with mock.patch.object(
+            doctor, "_package_available", side_effect=_healthy_packages
+        ), mock.patch.object(
+            doctor, "_package_version", side_effect=_package_versions
+        ):
+            report = self._collect()
+        plan = doctor.build_repair_plan(report)
+        self.assertFalse(
+            any(item["action"] == "install_packages" for item in plan)
+        )
+        doctor.apply_repairs(plan)
+        self.assertEqual(stat.S_IMODE(self.db_path.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o600)
+        self.assertTrue(checksum.exists())
+        self.assertEqual(stat.S_IMODE(checksum.stat().st_mode), 0o600)
+        self.assertEqual(verify_checksum(backup)["status"], "ok")
+
+    def test_cli_fix_repairs_then_reruns_checks(self) -> None:
+        self.backup_dir.mkdir()
+        legacy = self.backup_dir / "local_memory-auto-legacy.db"
+        sqlite3.connect(legacy).close()
+        os.chmod(self.db_path, 0o644)
+        os.chmod(legacy, 0o644)
+        parser = argparse.ArgumentParser()
+        subs = parser.add_subparsers()
+        local_memory = subs.add_parser("local-memory")
+        cli.register_cli(local_memory)
+        args = parser.parse_args(["local-memory", "doctor", "--fix"])
+        stdout = io.StringIO()
+        with mock.patch.object(cli, "_home", return_value=self.home), mock.patch.object(
+            cli, "_config", return_value=self.config
+        ), mock.patch.object(
+            doctor, "_package_available", side_effect=_healthy_packages
+        ), mock.patch.object(
+            doctor, "_package_version", side_effect=_package_versions
+        ), contextlib.redirect_stdout(stdout):
+            code = args.func(args)
+        self.assertEqual(code, 0)
+        self.assertEqual(stat.S_IMODE(self.db_path.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(legacy.stat().st_mode), 0o600)
+        checksum = checksum_path_for(legacy)
+        self.assertTrue(checksum.exists())
+        self.assertEqual(stat.S_IMODE(checksum.stat().st_mode), 0o600)
+        self.assertIn("Repair results", stdout.getvalue())
+
+    def test_checksum_mismatch_is_never_overwritten(self) -> None:
+        result = backup_if_due(
+            self.db_path, self.backup_dir, interval_hours=0
+        )
+        backup = Path(result["path"])
+        checksum = checksum_path_for(backup)
+        original = checksum.read_text(encoding="utf-8")
+        with backup.open("ab") as handle:
+            handle.write(b"tampered")
+        with mock.patch.object(
+            doctor, "_package_available", side_effect=_healthy_packages
+        ), mock.patch.object(
+            doctor, "_package_version", side_effect=_package_versions
+        ):
+            report = self._collect()
+        mismatch = next(
+            check
+            for check in report.checks
+            if check.details.get("checksum_status") == "checksum_mismatch"
+        )
+        self.assertEqual(mismatch.status, doctor.FAIL)
+        plan = doctor.build_repair_plan(report)
+        self.assertFalse(
+            any(
+                item.get("action") == "write_checksum"
+                and item.get("path") == str(backup)
+                for item in plan
+            )
+        )
+        doctor.apply_repairs(plan)
+        self.assertEqual(checksum.read_text(encoding="utf-8"), original)
+        self.assertEqual(verify_checksum(backup)["status"], "mismatch")
+
+    def test_cli_json_output_has_stable_shape(self) -> None:
+        parser = argparse.ArgumentParser()
+        subs = parser.add_subparsers()
+        local_memory = subs.add_parser("local-memory")
+        cli.register_cli(local_memory)
+        args = parser.parse_args(["local-memory", "doctor", "--json"])
+        stdout = io.StringIO()
+        with mock.patch.object(cli, "_home", return_value=self.home), mock.patch.object(
+            cli, "_config", return_value=self.config
+        ), mock.patch.object(
+            doctor, "_package_available", side_effect=_healthy_packages
+        ), mock.patch.object(
+            doctor, "_package_version", side_effect=_package_versions
+        ), contextlib.redirect_stdout(stdout):
+            code = args.func(args)
+        payload = json.loads(stdout.getvalue())
+        self.assertIn(payload["status"], {"ok", "warn", "fail"})
+        self.assertIn("summary", payload)
+        self.assertIn("checks", payload)
+        self.assertIn("next_steps", payload)
+        self.assertIsInstance(code, int)
+
+
+@unittest.skipUnless(TEXTUAL_AVAILABLE, "textual is not installed")
+class DoctorTUITests(unittest.IsolatedAsyncioTestCase):
+    async def _wait_for_doctor(self, app, pilot) -> None:
+        for _ in range(40):
+            if not app._doctor_running:
+                await pilot.pause()
+                return
+            await asyncio.sleep(0.05)
+            await pilot.pause()
+        self.assertFalse(app._doctor_running)
+
+    async def test_health_doctor_panel_refresh_and_help(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-doctor-tui-") as tmp:
+            home = Path(tmp)
+            (home / "local_memory.json").write_text("{}", encoding="utf-8")
+            db_path = home / "tui.db"
+            store = MemoryStore(db_path)
+            store.add_fact("Doctor TUI fact")
+            store.close()
+            app = MemoryTUIApp(db_path, home=home)
+            async with app.run_test(size=(130, 40)) as pilot:
+                await pilot.pause()
+                await self._wait_for_doctor(app, pilot)
+                await pilot.press("4")
+                await pilot.pause()
+                pane = app.query_one(DoctorPane)
+                text = "\n".join(
+                    str(child.render()) for child in pane.children
+                )
+                self.assertIn("Environment & Dependencies (Doctor)", text)
+
+                await pilot.press("D")
+                await pilot.pause()
+                await self._wait_for_doctor(app, pilot)
+
+                await pilot.press("?")
+                await pilot.pause()
+                help_text = str(app.screen.query_one("#help-body").render())
+                self.assertIn("CLI & Maintenance", help_text)
+                self.assertIn("hermes local-memory doctor --fix", help_text)
+                await pilot.press("escape")
+                await pilot.pause()
+
+                await pilot.press("ctrl+p")
+                await pilot.pause()
+                await pilot.press("d", "o", "c", "t", "o", "r")
+                await pilot.pause()
+                await pilot.press("enter")
+                await pilot.pause()
+                await self._wait_for_doctor(app, pilot)
+                tabs = app.query_one("#tabs", TabbedContent)
+                self.assertEqual(tabs.active, "health")
+                await pilot.press("ctrl+c")
+
+
+if __name__ == "__main__":
+    unittest.main()

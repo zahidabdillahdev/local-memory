@@ -1,0 +1,315 @@
+"""Tests for the TUI data path, Textual shell, and CLI surface."""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import cli
+import tui
+from store import MemoryStore
+
+try:
+    from textual.command import SearchIcon
+    from textual.widgets import Footer, TabbedContent
+    from textual.widgets._footer import FooterKey
+
+    from tui.app import MemoryTUIApp, _short_path
+    from tui.screens import FactEditorScreen, HelpScreen, ThemePickerScreen
+    from tui.theme import LOCAL_MEMORY_THEME, THEME_NAME
+    from tui.widgets import BrandBanner
+    from tui.widgets.banner import BANNER_TEXT
+    from tui.widgets.detail import _timestamp
+
+    TEXTUAL_AVAILABLE = True
+except ImportError:  # the headless data path still works without Textual
+    TEXTUAL_AVAILABLE = False
+
+
+class TUITests(unittest.TestCase):
+    def test_smoke_test_exercises_store_and_restore(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-tui-") as tmp:
+            result = tui.smoke_test(Path(tmp) / "tui.db")
+        self.assertEqual(result["status"], "ok")
+        self.assertTrue(result["restored"])
+        self.assertGreaterEqual(result["search_hits"], 1)
+
+    def test_smoke_test_runs_through_compatibility_entrypoint(self) -> None:
+        plugin_dir = Path(__file__).resolve().parents[1]
+        completed = subprocess.run(
+            [sys.executable, "tui.py", "--smoke-test"],
+            cwd=plugin_dir,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        payload = json.loads(completed.stdout)
+        self.assertEqual(payload["status"], "ok")
+
+    def test_soft_delete_and_undo(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-tui-") as tmp:
+            store = MemoryStore(Path(tmp) / "tui.db")
+            try:
+                fact = store.add_fact("temporary", workspace_id="hermes")
+                result = store.forget_fact(
+                    int(fact["id"]), workspace_id="hermes"
+                )
+                self.assertEqual(result["status"], "forgotten")
+                self.assertEqual(store.list_facts(workspace_id="hermes"), [])
+                restored = store.restore_fact(
+                    int(fact["id"]), workspace_id="hermes"
+                )
+                self.assertEqual(restored["status"], "restored")
+                self.assertEqual(
+                    store.list_facts(workspace_id="hermes")[0]["text"],
+                    "temporary",
+                )
+            finally:
+                store.close()
+
+    def test_all_cli_subcommands_have_help(self) -> None:
+        parser = argparse.ArgumentParser(prog="hermes")
+        subs = parser.add_subparsers()
+        lm = subs.add_parser("local-memory")
+        cli.register_cli(lm)
+        action = next(
+            item
+            for item in lm._actions
+            if isinstance(item, argparse._SubParsersAction)
+        )
+        for name in action.choices:
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                with self.assertRaises(SystemExit) as raised:
+                    parser.parse_args(["local-memory", name, "--help"])
+            self.assertEqual(raised.exception.code, 0)
+            self.assertIn("usage:", stdout.getvalue())
+
+
+@unittest.skipUnless(TEXTUAL_AVAILABLE, "textual is not installed")
+class TextualTUITests(unittest.IsolatedAsyncioTestCase):
+    def test_short_path_and_compact_timestamps(self) -> None:
+        self.assertEqual(
+            _short_path(Path.home() / ".hermes" / "local_memory.db"),
+            "~/.hermes/local_memory.db",
+        )
+        self.assertEqual(
+            _timestamp("2026-12-03T15:36:27+00:00"),
+            "2026-12-03 15:36",
+        )
+
+    async def test_escape_clears_search_and_restores_table_focus(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-tui-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            store = MemoryStore(db_path)
+            store.add_fact("User suka kopi", category="user_pref")
+            store.close()
+            app = MemoryTUIApp(db_path)
+            async with app.run_test(size=(120, 40)) as pilot:
+                await pilot.press("/")
+                await pilot.press("k", "o", "p", "i")
+                await pilot.pause()
+                self.assertEqual(app.model.query, "kopi")
+                self.assertEqual(app.focused.id, "search")
+
+                await pilot.press("escape")
+                await pilot.pause()
+                self.assertEqual(app.model.query, "")
+                self.assertEqual(app.query_one("#search").value, "")
+                self.assertEqual(app.focused.id, "facts-table")
+                await pilot.press("ctrl+c")
+
+    async def test_escape_dismisses_editor_help_and_palette(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-tui-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            store = MemoryStore(db_path)
+            store.add_fact("User suka kopi")
+            store.close()
+            app = MemoryTUIApp(db_path)
+            async with app.run_test(size=(120, 40)) as pilot:
+                await pilot.press("n")
+                await pilot.pause()
+                self.assertIsInstance(app.screen, FactEditorScreen)
+                await pilot.press("escape")
+                await pilot.pause()
+                self.assertNotIsInstance(app.screen, FactEditorScreen)
+
+                await pilot.press("?")
+                await pilot.pause()
+                self.assertIsInstance(app.screen, HelpScreen)
+                await pilot.press("escape")
+                for _ in range(20):
+                    if not isinstance(app.screen, HelpScreen):
+                        break
+                    await pilot.pause(0.05)
+                self.assertNotIsInstance(app.screen, HelpScreen)
+
+                await pilot.press("ctrl+p")
+                await pilot.pause()
+                self.assertEqual(type(app.screen).__name__, "CommandPalette")
+                await pilot.press("escape")
+                await pilot.pause()
+                self.assertNotEqual(type(app.screen).__name__, "CommandPalette")
+                await pilot.press("ctrl+c")
+
+    async def test_custom_theme_live_preview_apply_and_revert(self) -> None:
+        self.assertEqual(LOCAL_MEMORY_THEME.name, THEME_NAME)
+        self.assertEqual(LOCAL_MEMORY_THEME.primary, "#10B981")
+        with tempfile.TemporaryDirectory(prefix="lm-tui-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            store = MemoryStore(db_path)
+            store.add_fact("User suka kopi")
+            store.close()
+            app = MemoryTUIApp(db_path)
+            async with app.run_test(size=(120, 40)) as pilot:
+                await pilot.pause()
+                self.assertEqual(app.theme, THEME_NAME)
+                self.assertIn(THEME_NAME, app.available_themes)
+
+                original_background = app.screen.styles.background
+                app.theme = "textual-light"
+                await pilot.pause()
+                self.assertNotEqual(
+                    app.screen.styles.background, original_background
+                )
+                app.theme = THEME_NAME
+                await pilot.pause()
+
+                original = app.theme
+                app.action_change_theme()
+                await pilot.pause()
+                self.assertIsInstance(app.screen, ThemePickerScreen)
+                await pilot.press("down")
+                await pilot.pause()
+                self.assertNotEqual(app.theme, original)
+
+                await pilot.press("escape")
+                await pilot.pause()
+                self.assertEqual(app.theme, original)
+                self.assertNotIsInstance(app.screen, ThemePickerScreen)
+
+                app.action_change_theme()
+                await pilot.pause()
+                await pilot.press("down")
+                await pilot.pause()
+                previewed = app.theme
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertEqual(app.theme, previewed)
+                self.assertNotIsInstance(app.screen, ThemePickerScreen)
+                await pilot.press("ctrl+c")
+
+    async def test_command_palette_hides_search_icon(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-tui-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            store = MemoryStore(db_path)
+            store.add_fact("User suka kopi")
+            store.close()
+            app = MemoryTUIApp(db_path)
+            async with app.run_test(size=(120, 40)) as pilot:
+                await pilot.press("ctrl+p")
+                await pilot.pause()
+                icons = list(app.screen.query(SearchIcon))
+                self.assertEqual(len(icons), 1)
+                self.assertFalse(icons[0].display)
+                await pilot.press("escape")
+                await pilot.press("ctrl+c")
+
+    async def test_banner_asset_and_single_palette_entry(self) -> None:
+        self.assertEqual(len(BANNER_TEXT.splitlines()), 3)
+        self.assertIn(
+            "Local-first memory for AI agents · One SQLite file, zero cloud",
+            BANNER_TEXT,
+        )
+        with tempfile.TemporaryDirectory(prefix="lm-tui-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            store = MemoryStore(db_path)
+            store.add_fact("User suka kopi")
+            store.close()
+            app = MemoryTUIApp(db_path)
+            async with app.run_test(size=(120, 40)) as pilot:
+                await pilot.pause()
+                self.assertEqual(list(app.query(BrandBanner)), [])
+                palette_entries = [
+                    key
+                    for key in app.query_one(Footer).query(FooterKey)
+                    if key.key == "ctrl+p"
+                ]
+                self.assertEqual(len(palette_entries), 1)
+
+                await pilot.resize_terminal(80, 24)
+                await pilot.pause()
+                self.assertEqual(list(app.query(BrandBanner)), [])
+                await pilot.press("ctrl+c")
+
+    async def test_numbered_tabs_help_palette_and_graceful_quit(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-tui-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            store = MemoryStore(db_path)
+            store.add_fact("User suka kopi", category="user_pref")
+            store.add_observation(
+                "s1", "User mencoba Textual", type="project", confidence=0.8
+            )
+            store.close()
+
+            app = MemoryTUIApp(db_path)
+            async with app.run_test(size=(120, 40)) as pilot:
+                await pilot.pause()
+                tabs = app.query_one("#tabs", TabbedContent)
+                self.assertEqual(tabs.active, "facts")
+                self.assertTrue(app.query(Footer))
+
+                await pilot.press("2")
+                await pilot.pause()
+                self.assertEqual(tabs.active, "sessions")
+
+                await pilot.press("3")
+                await pilot.pause()
+                self.assertEqual(tabs.active, "pending")
+
+                await pilot.press("1")
+                await pilot.press("/")
+                await pilot.press("k", "o", "p", "i")
+                await pilot.pause()
+                self.assertEqual(app.model.query, "kopi")
+                self.assertEqual(len(app.model.fact_rows), 1)
+
+                await pilot.press("ctrl+p")
+                for _ in range(40):
+                    if type(app.screen).__name__ == "CommandPalette":
+                        break
+                    await pilot.pause(0.05)
+                self.assertEqual(type(app.screen).__name__, "CommandPalette")
+
+                await pilot.press("escape")
+                for _ in range(40):
+                    if len(app.screen_stack) == 1:
+                        break
+                    await pilot.pause(0.05)
+
+                await pilot.press("?")
+                await pilot.pause()
+                self.assertIsInstance(app.screen, HelpScreen)
+                app.screen.dismiss(None)
+                await pilot.pause()
+                self.assertNotIsInstance(app.screen, HelpScreen)
+                await pilot.press("ctrl+c")
+                for _ in range(40):
+                    if not app.is_running:
+                        break
+                    await pilot.pause(0.05)
+                self.assertFalse(app.is_running)
+
+
+if __name__ == "__main__":
+    unittest.main()

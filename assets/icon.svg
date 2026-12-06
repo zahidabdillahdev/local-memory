@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="24 24 80 80" width="128" height="128" role="img" aria-label="local-memory logo">
+  <path d="M 28 75 L 28 87 A 36 11 0 0 0 100 87 L 100 75 A 36 11 0 0 1 28 75 Z" fill="#504945"/>
+  <path d="M 28 58 L 28 70 A 36 11 0 0 0 100 70 L 100 58 A 36 11 0 0 1 28 58 Z" fill="#A89A85"/>
+  <path d="M 28 41 L 28 53 A 36 11 0 0 0 100 53 L 100 41 A 36 11 0 0 1 28 41 Z" fill="#fabd2f"/>
+  <ellipse cx="64" cy="41" rx="34.75" ry="10.25" fill="#282828" stroke="#fabd2f" stroke-width="2.5"/>
+  <circle cx="82" cy="41" r="3.5" fill="#fe8019"/>
+</svg>

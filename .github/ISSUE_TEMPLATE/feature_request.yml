@@ -1,0 +1,56 @@
+name: Feature request
+description: Suggest an improvement to local-memory
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea. local-memory favors a small, deterministic hot
+        path and a lean seven-tool agent surface, so describe the problem
+        before the proposed implementation.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or motivation
+      description: What pain point does this solve? Who benefits?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior you would like, including CLI/TUI/config surface if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other approaches, workarounds, or related tools.
+    validations:
+      required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Retrieval quality
+        - Scopes and isolation
+        - Portability (export/import)
+        - Feedback and ranking
+        - CLI
+        - TUI
+        - Packaging and docs
+        - Other
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations
+      options:
+        - label: This request keeps the hot recall path zero-LLM (or explains why not).
+          required: true
+        - label: I searched existing issues and discussions first.
+          required: true

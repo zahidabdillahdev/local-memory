@@ -1,0 +1,263 @@
+"""Declarative Desktop/dashboard config panel for local-memory.
+
+This file is loaded by Hermes's memory-provider UI by path, not imported as a
+package, so it must stay pure data.  The provider implements
+``read_config_fields`` / ``write_config_fields`` for ``storage=provider``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
+
+try:  # Hermes host
+    from plugins.memory.config_schema import (  # type: ignore[import-not-found]
+        KIND_BOOL,
+        KIND_NUMBER,
+        KIND_SELECT,
+        KIND_TEXT,
+        STORAGE_PROVIDER,
+        ProviderConfigSchema,
+        ProviderField,
+        ProviderFieldOption,
+    )
+except ImportError:  # standalone tests / packaging smoke
+    KIND_TEXT = "text"
+    KIND_SELECT = "select"
+    KIND_BOOL = "bool"
+    KIND_NUMBER = "number"
+    STORAGE_PROVIDER = "provider"
+
+    @dataclass(frozen=True)
+    class ProviderFieldOption:
+        value: str
+        label: str
+        description: str = ""
+
+    @dataclass(frozen=True)
+    class ProviderField:
+        key: str
+        label: str
+        kind: str = KIND_TEXT
+        default: str = ""
+        description: str = ""
+        placeholder: str = ""
+        options: tuple[ProviderFieldOption, ...] = ()
+        env_key: str | None = None
+        aliases: tuple[str, ...] = ()
+        env_fallbacks: tuple[str, ...] = ()
+        inline: bool = False
+        group: str = ""
+        info: str = ""
+        scope: str = "host"
+
+    @dataclass(frozen=True)
+    class ProviderConfigSchema:
+        name: str
+        label: str
+        storage: str = "flat_json"
+        docs_url: str = ""
+        fields: tuple[ProviderField, ...] = dataclass_field(default_factory=tuple)
+
+_NONE = ProviderFieldOption("none", "FTS5 only", "Zero downloads, zero cloud")
+_REMOTE = ProviderFieldOption(
+    "openai_compatible",
+    "BYOK OpenAI-compatible",
+    "Any /embeddings endpoint; key stays in the environment",
+)
+_LOCAL = ProviderFieldOption(
+    "huggingface",
+    "Local Qwen3",
+    "Qwen3-Embedding-0.6B via sentence-transformers; optional download",
+)
+_BYTEPLUS = ProviderFieldOption(
+    "byteplus",
+    "BytePlus multimodal",
+    "Legacy ModelArk multimodal embeddings",
+)
+
+
+CONFIG_SCHEMA = ProviderConfigSchema(
+    name="local-memory",
+    label="Local Memory",
+    storage=STORAGE_PROVIDER,
+    docs_url="https://github.com/NousResearch/hermes-agent",
+    fields=(
+        ProviderField(
+            key="semantic_recall",
+            label="Semantic recall",
+            kind=KIND_BOOL,
+            default="false",
+            description="Enable vector recall in addition to FTS5/BM25.",
+            inline=True,
+            group="Retrieval",
+        ),
+        ProviderField(
+            key="expose_operator_tools",
+            label="Expose operator tools to the agent",
+            kind=KIND_BOOL,
+            default="false",
+            description=(
+                "Adds local_memory_explain and local_memory_improve to the "
+                "agent tool list. Default keeps the 7-tool surface."
+            ),
+            group="Operator",
+        ),
+        ProviderField(
+            key="embedding_provider",
+            label="Embedding mode",
+            kind=KIND_SELECT,
+            default="none",
+            options=(_NONE, _REMOTE, _LOCAL, _BYTEPLUS),
+            description="FTS5-only is the safe default; remote and local are opt-in.",
+            inline=True,
+            group="Retrieval",
+        ),
+        ProviderField(
+            key="embedding_preset",
+            label="BYOK preset",
+            kind=KIND_SELECT,
+            default="",
+            options=(
+                ProviderFieldOption("", "None / custom", "Set base URL manually"),
+                ProviderFieldOption("openrouter", "OpenRouter", "OPENROUTER_API_KEY"),
+                ProviderFieldOption("modelark", "BytePlus ModelArk", "ARK_API_KEY"),
+                ProviderFieldOption("openai", "OpenAI", "OPENAI_API_KEY"),
+                ProviderFieldOption("jina", "Jina AI", "JINA_API_KEY"),
+                ProviderFieldOption("voyage", "Voyage AI", "VOYAGE_API_KEY"),
+                ProviderFieldOption("gemini", "Gemini", "GEMINI_API_KEY"),
+                ProviderFieldOption("ollama", "Ollama (local)", "No key"),
+                ProviderFieldOption("lmstudio", "LM Studio (local)", "No key"),
+                ProviderFieldOption("custom", "Custom endpoint", "Optional key"),
+            ),
+            description="Fills base URL and API-key variable for a known vendor.",
+            group="Embeddings",
+        ),
+        ProviderField(
+            key="embedding_model",
+            label="Model",
+            kind=KIND_TEXT,
+            default="text-embedding-3-small",
+            placeholder="text-embedding-3-small",
+            description="Provider-specific embedding model id.",
+            group="Embeddings",
+        ),
+        ProviderField(
+            key="embedding_base_url",
+            label="Base URL",
+            kind=KIND_TEXT,
+            default="",
+            placeholder="https://api.openai.com/v1",
+            description="OpenAI-compatible /v1 endpoint. A preset fills this.",
+            group="Embeddings",
+        ),
+        ProviderField(
+            key="embedding_api_key_env",
+            label="API key environment variable",
+            kind=KIND_TEXT,
+            default="",
+            placeholder="OPENAI_API_KEY",
+            description="Name only; the secret stays in the environment/.env.",
+            group="Embeddings",
+        ),
+        ProviderField(
+            key="embedding_dimensions",
+            label="Dimensions",
+            kind=KIND_NUMBER,
+            default="0",
+            description="0 lets the endpoint decide. Mismatch falls back to FTS5.",
+            group="Embeddings",
+        ),
+        ProviderField(
+            key="embedding_prefetch_timeout",
+            label="Interactive deadline (seconds)",
+            kind=KIND_NUMBER,
+            default="5.0",
+            description="Recall falls back to FTS5 when this deadline expires.",
+            inline=True,
+            group="Retrieval",
+        ),
+        ProviderField(
+            key="prefetch_limit",
+            label="Facts per recall",
+            kind=KIND_NUMBER,
+            default="5",
+            description="Maximum facts injected into one turn.",
+            group="Retrieval",
+        ),
+        ProviderField(
+            key="isolate_subagent_writes",
+            label="Isolate subagent writes",
+            kind=KIND_BOOL,
+            default="true",
+            description=(
+                "Captures from subagent sessions write only to their own "
+                "agent:<name> scope and never to primary user memory."
+            ),
+            inline=True,
+            group="Scopes",
+        ),
+        ProviderField(
+            key="isolate_cron_writes",
+            label="Isolate scheduled-run writes",
+            kind=KIND_BOOL,
+            default="true",
+            description=(
+                "Captures from cron/scheduled sessions write only to their own "
+                "task:<id> scope."
+            ),
+            inline=True,
+            group="Scopes",
+        ),
+        ProviderField(
+            key="auto_capture",
+            label="Capture turns",
+            kind=KIND_BOOL,
+            default="true",
+            description="Store redacted conversation turns for later recall.",
+            group="Capture",
+        ),
+        ProviderField(
+            key="consolidation_enabled",
+            label="Consolidation",
+            kind=KIND_BOOL,
+            default="true",
+            description="Background fact dedupe and representation refresh.",
+            group="Maintenance",
+        ),
+        ProviderField(
+            key="dream_enabled",
+            label="Dreaming",
+            kind=KIND_BOOL,
+            default="true",
+            description="Offline Zettelkasten link synthesis.",
+            group="Maintenance",
+        ),
+        ProviderField(
+            key="auto_backup",
+            label="Automatic backups",
+            kind=KIND_BOOL,
+            default="true",
+            description="Verified SQLite backups under the profile directory.",
+            group="Maintenance",
+        ),
+        ProviderField(
+            key="backup_keep",
+            label="Backups to keep",
+            kind=KIND_NUMBER,
+            default="7",
+            description="Retention count for automatic backups.",
+            group="Maintenance",
+        ),
+        ProviderField(
+            key="purge_on_session_delete",
+            label="Purge deleted sessions",
+            kind=KIND_BOOL,
+            default="false",
+            description="Hard-delete session rows when Hermes deletes a chat.",
+            group="Privacy",
+        ),
+    ),
+)
+
+__all__ = ["CONFIG_SCHEMA"]
