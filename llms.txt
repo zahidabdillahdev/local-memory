@@ -64,6 +64,7 @@ hermes local-memory setup --embedding=fts-only --yes
 # 3) Verify
 hermes local-memory doctor --json
 hermes local-memory status --json
+hermes local-memory stats --json      # storage, memory breakdown, embedding coverage
 hermes memory status
 ```
 
@@ -114,6 +115,9 @@ hermes local-memory doctor --json     # 0 fail expected
 hermes local-memory status --json     # counts, db path, embedding status
 hermes local-memory scopes --json     # global/project/agent/task scopes
 hermes local-memory quality --json    # recall quality + feedback counts
+hermes local-memory stats --json      # DB/WAL sizes, schema, scopes, coverage
+hermes local-memory compact --dry-run # preview orphan/FTS/WAL maintenance
+hermes local-memory compact --vacuum  # compact storage + optional VACUUM
 hermes local-memory trace "some query" --json   # channels, gates, feedback modifier
 hermes local-memory list --json       # active facts without embeddings
 hermes local-memory tui               # 5-tab UI

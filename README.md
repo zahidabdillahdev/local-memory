@@ -9,7 +9,7 @@
   Local-first persistent memory for Hermes Agent · One SQLite file, zero cloud
 </p>
 <p align="center">
-  <img src="https://img.shields.io/badge/RELEASE-V1.0.1-fabd2f?style=for-the-badge&labelColor=282828" alt="Release v1.0.1" />
+  <img src="https://img.shields.io/badge/RELEASE-V1.0.2-fabd2f?style=for-the-badge&labelColor=282828" alt="Release v1.0.2" />
   <img src="https://img.shields.io/badge/PYTHON-3.10%2B-d5c4a1?style=for-the-badge&labelColor=282828" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/STORAGE-SQLITE-504945?style=for-the-badge&labelColor=282828" alt="SQLite" />
   <img src="https://img.shields.io/badge/LICENSE-MIT-d5c4a1?style=for-the-badge&labelColor=282828" alt="MIT License" />
@@ -81,9 +81,30 @@ hermes local-memory setup --embedding=none
 # 3. Check that everything is healthy
 hermes local-memory doctor
 hermes local-memory status
+hermes local-memory stats
 
 # 4. Browse the same SQLite file in the TUI
 hermes local-memory tui
+```
+
+### Maintenance commands
+
+`stats` is an instant, read-only overview of the SQLite file and retrieval
+health: DB/WAL/SHM sizes, journal mode, `0600` status, schema v21, active vs.
+deprecated facts, entities, graph edges, events, summaries, per-scope counts,
+embedding coverage, helpful/harmful/stale feedback, and top-recalled facts
+(redacted and truncated). Use `--json` for automation.
+
+`compact` is safe SQLite housekeeping: it removes orphaned fact embeddings,
+optimizes FTS5 segments, checkpoints the WAL passively, and runs
+`PRAGMA optimize`; add `--vacuum` for a full rebuild. `--dry-run` reports what
+would change without touching the database, and a locked database is reported
+gracefully instead of crashing.
+
+```bash
+hermes local-memory stats --json
+hermes local-memory compact --dry-run
+hermes local-memory compact --vacuum
 ```
 
 ### Provider presets

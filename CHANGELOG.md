@@ -4,6 +4,51 @@ All notable changes to `local-memory` are documented here. The project follows
 [Semantic Versioning](https://semver.org/); the SQLite schema version is
 independent of the package version and is called out explicitly.
 
+## [1.0.2] — 2026-12-07
+
+Operator maintenance and deeper hardening. SQLite schema stays at **v21**
+(unchanged migration chain); the seven default agent tools are unchanged.
+
+### New CLI maintenance commands
+
+- `hermes local-memory stats` (human table + `--json`): instant, read-only
+  storage/schema overview (DB/WAL/SHM sizes, journal mode, `0600` check, schema
+  v21), memory breakdown (active/deprecated facts, entities, graph edges,
+  events, summaries, per-scope counts), embedding coverage, retrieval feedback
+  (`helpful`/`harmful`/`stale`), and safely truncated top-recalled facts.
+- `hermes local-memory compact` (`--dry-run`, `--vacuum`, `--json`): removes
+  orphaned fact embeddings, optimizes FTS5 segments, runs a passive WAL
+  checkpoint and `PRAGMA optimize`, and optionally `VACUUM`; reports before/
+  after/saved bytes and survives a database locked by another process without
+  crashing.
+
+### Security & resilience hardening
+
+- Eliminated the six CodeQL `py/clear-text-logging-sensitive-data` alerts by
+  removing credential environment-variable names from CLI/doctor/log output
+  (booleans and static labels only); rescan reports **0 open alerts**.
+- Validated every dynamic SQL identifier (`_ensure_column`, scope predicates,
+  FTS table optimization) and removed string-built column selection; user
+  values remain fully parameterized.
+- Hardened export/import against symlink writes, non-regular files, invalid
+  UTF-8, malformed JSONL, and oversized input (bounded file/line/record sizes);
+  exports remain `0600` from creation.
+- Added malformed-FTS5-query fuzz coverage (quotes, operators, `NEAR`,
+  punctuation, NULs, emoji) across lexical, hybrid, event, summary, and
+  turn-chunk search.
+
+### Lightness
+
+- `stats`/`compact` and plugin import/remember/recall load no `rich`,
+  `textual`, `torch`, `transformers`, `sentence-transformers`, or `numpy`;
+  Rich is now imported lazily for human CLI rendering.
+- Fresh FTS5 installs still report `doctor --json` with **0 fail**.
+
+### Compatibility
+
+- Version `1.0.2` across `plugin.yaml`, `pyproject.toml`, `doctor.py`, README,
+  and `llms.txt`; schema v21 and Hermes `>=0.21.6` unchanged.
+
 ## [1.0.1] — 2026-12-07
 
 Agent experience (AX), first-time UX, and visual-proof polish. SQLite schema
