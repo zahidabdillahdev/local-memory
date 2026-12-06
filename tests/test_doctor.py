@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import cli
 import doctor
+from config import _coerce_config, _load_config
 from hardening import checksum_path_for, verify_checksum
 from maintenance import backup_if_due
 from store import MemoryStore
@@ -113,7 +114,7 @@ class DoctorTests(unittest.TestCase):
         plugin = checks["runtime:plugin-version"]
         schema = checks["database:schema"]
         self.assertEqual(plugin.status, doctor.OK)
-        self.assertEqual(plugin.details["expected"], "1.0.0")
+        self.assertEqual(plugin.details["expected"], "1.0.1")
         self.assertEqual(schema.status, doctor.OK)
         self.assertEqual(schema.details["version"], 21)
         self.assertEqual(schema.details["expected"], 21)
@@ -437,6 +438,81 @@ class DoctorTUITests(unittest.IsolatedAsyncioTestCase):
                 tabs = app.query_one("#tabs", TabbedContent)
                 self.assertEqual(tabs.active, "health")
                 await pilot.press("ctrl+c")
+
+
+class FreshInstallFirstRunTests(unittest.TestCase):
+    """A brand-new empty HERMES_HOME must look healthy out of the box.
+
+    Defaults resolve to the zero-download FTS5 backend, so absent optional
+    local-HF packages (torch/transformers/sentence-transformers/numpy) must not
+    produce failing doctor checks for a first-time user.
+    """
+
+    def _fresh_report(self, home: Path):
+        config = _coerce_config({})
+        config["hermes_home"] = str(home)
+        return doctor.collect_checks(
+            home,
+            config,
+            db_path=home / "local_memory.db",
+            backup_dir=home / "backups",
+            cache_dir=home / "hf-cache",
+            check_network=False,
+        )
+
+    def test_empty_home_defaults_to_fts5_zero_doctor_failures(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-doctor-fresh-") as tmp:
+            home = Path(tmp)
+            report = self._fresh_report(home)
+            failures = [c for c in report.checks if c.status == doctor.FAIL]
+            self.assertEqual([], [c.id for c in failures])
+            self.assertEqual(report.exit_code, 0)
+            checks = {check.id: check for check in report.checks}
+            self.assertEqual(checks["embedding:status"].status, doctor.OK)
+            self.assertIn("FTS5", checks["embedding:status"].message)
+            self.assertEqual(checks["embedding:mode"].details["provider"], "none")
+            self.assertEqual(checks["embedding:local-deps"].status, doctor.OK)
+            self.assertFalse(
+                checks["embedding:local-deps"].details["required_by_active_backend"]
+            )
+            # A missing first-run database is a warning, never a failure.
+            self.assertEqual(checks["database:exists"].status, doctor.WARN)
+
+    def test_explicit_local_embedding_preference_is_preserved(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-doctor-explicit-") as tmp:
+            home = Path(tmp)
+            explicit = {
+                "semantic_recall": True,
+                "embedding_provider": "huggingface",
+                "embedding_model": "Qwen/Qwen3-Embedding-0.6B",
+                "embedding_local_files_only": True,
+            }
+            config_path = home / "local_memory.json"
+            config_path.write_text(json.dumps(explicit), encoding="utf-8")
+
+            config = _load_config(home)
+            self.assertTrue(config["semantic_recall"])
+            self.assertEqual(config["embedding_provider"], "huggingface")
+            self.assertEqual(
+                config["embedding_model"], "Qwen/Qwen3-Embedding-0.6B"
+            )
+            config["hermes_home"] = str(home)
+            report = doctor.collect_checks(
+                home,
+                config,
+                db_path=home / "local_memory.db",
+                backup_dir=home / "backups",
+                cache_dir=home / "hf-cache",
+                check_network=False,
+            )
+            # The explicit local backend is still validated (its optional
+            # stack may be absent), but the user's stored choice is untouched.
+            after = json.loads(config_path.read_text(encoding="utf-8"))
+            for key, value in explicit.items():
+                self.assertEqual(after[key], value, key)
+            checks = {check.id: check for check in report.checks}
+            self.assertIn("embedding:status", checks)
+            self.assertTrue(config["semantic_recall"])
 
 
 if __name__ == "__main__":

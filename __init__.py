@@ -2323,6 +2323,10 @@ class LocalMemoryProvider(MemoryProvider):
             if query_vector
             else None
         )
+        # Match trace semantics to the actual recall path: with no vector
+        # channel (zero-download FTS5) the operator trace must show the lexical
+        # candidates instead of dropping them at the semantic floor.
+        lexical_only_trace = not vector_scores
         facts = self._store.search_hybrid(
             normalized,
             vector_scores=vector_scores,
@@ -2337,10 +2341,16 @@ class LocalMemoryProvider(MemoryProvider):
             user_pref_min_vector=float(
                 self._config.get("relevance_user_pref_vector", 0.45)
             ),
-            min_match_score=float(
-                self._config.get("relevance_min_match_score", 0.45)
+            min_match_score=(
+                0.0
+                if lexical_only_trace
+                else float(self._config.get("relevance_min_match_score", 0.45))
             ),
-            min_vector=float(self._config.get("relevance_min_vector", 0.30)),
+            min_vector=(
+                0.0
+                if lexical_only_trace
+                else float(self._config.get("relevance_min_vector", 0.30))
+            ),
             profile_min_match_score=float(
                 self._config.get("profile_min_match_score", 0.20)
             ),

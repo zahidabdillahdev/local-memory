@@ -1,0 +1,174 @@
+# Recipes
+
+Copy-paste, verified configurations for common `local-memory` setups. Every
+recipe uses the same single SQLite file and Schema v21; switching modes never
+rewrites existing facts, and you can always return to zero-download with
+Recipe 1.
+
+All commands are run by the user (or their AI agent) in a normal shell. Before
+any mode change you may want a verified backup:
+
+```bash
+hermes local-memory backup
+```
+
+---
+
+## 1. 100% Offline Zero-Download (FTS5 + temporal + graph)
+
+**0 MB downloads · 0 API keys · 100% offline.** This is the default and the
+recommended starting point: fast lexical recall plus temporal windows and offline
+graph links, with no model, no key, and no network calls.
+
+```bash
+hermes local-memory setup --embedding=fts-only --yes
+hermes local-memory doctor --json
+hermes local-memory status --json
+```
+
+Expected results:
+
+- `local_memory.json` gets `"semantic_recall": false`,
+  `"embedding_provider": "none"`, `"embedding_preset": ""`.
+- `doctor --json` reports `embedding:status` = FTS5/BM25 only, **0 fail**, and
+  `embedding:local-deps` as optional (torch/transformers are not needed).
+- Recall uses FTS5/BM25 with calibrated importance/recency/trust, temporal
+  windows, graph-link expansion, and retrieval feedback.
+
+To undo any other recipe: run this recipe again (`setup --embedding=fts-only`).
+Existing facts stay; only future recall modes change.
+
+---
+
+## 2. Local Semantic Search via Ollama (no API key)
+
+Use a local Ollama server for embeddings. The preset talks to
+`http://127.0.0.1:11434/v1` and needs no key.
+
+```bash
+# 1) Start Ollama and pull an embedding model (once)
+ollama serve
+ollama pull nomic-embed-text
+
+# 2) Point local-memory at it
+hermes local-memory setup --embedding=openai-compatible \
+  --preset=ollama --model=nomic-embed-text --yes
+
+# 3) Verify
+hermes local-memory doctor --json
+hermes local-memory status --json
+```
+
+Expected results:
+
+- config: `"semantic_recall": true`, `"embedding_provider":
+  "openai_compatible"`, `"embedding_preset": "ollama"`,
+  `"embedding_base_url": "http://127.0.0.1:11434/v1"`,
+  `"embedding_api_key_env": ""`.
+- `doctor --json`: `embedding:status` = configured and ready (or a warning if
+  Ollama is not reachable — FTS5 continues to work).
+- If you change models later, rebuild vectors:
+  `hermes local-memory reindex --force`.
+
+`bge-m3` works the same way:
+
+```bash
+ollama pull bge-m3
+hermes local-memory setup --embedding=openai-compatible \
+  --preset=ollama --model=bge-m3 --yes
+hermes local-memory reindex --force
+```
+
+---
+
+## 3. BYOK Cloud OpenAI-Compatible (`/v1/embeddings`)
+
+Bring your own key; the secret lives only in the environment (or the profile's
+`$HERMES_HOME/.env`), never in `local_memory.json` or logs. Config stores only
+the *variable name* and is written `0600`.
+
+```bash
+# Example: OpenRouter (use $OPENAI_API_KEY / $ARK_API_KEY for other presets)
+export OPENROUTER_API_KEY="..."          # never commit or echo this value
+hermes local-memory setup --embedding=openai-compatible \
+  --preset=openrouter --model=openai/text-embedding-3-small
+
+hermes local-memory doctor --json
+hermes local-memory reindex
+```
+
+Other presets take the same shape:
+
+```bash
+# OpenAI
+export OPENAI_API_KEY="..."
+hermes local-memory setup --embedding=openai-compatible \
+  --preset=openai --model=text-embedding-3-small
+
+# BytePlus ModelArk
+export ARK_API_KEY="..."
+hermes local-memory setup --embedding=openai-compatible \
+  --preset=modelark --model=<your-endpoint-model-id>
+```
+
+Custom endpoint (vLLM, LM Studio, any OpenAI-compatible server):
+
+```bash
+hermes local-memory setup --embedding=openai-compatible \
+  --base-url=http://127.0.0.1:1234/v1 \
+  --model=text-embedding-nomic-embed-text-v1.5 --yes
+```
+
+Expected results:
+
+- config: `"embedding_provider": "openai_compatible"`,
+  `"embedding_preset": "<preset>"`, `"embedding_api_key_env":
+  "OPENROUTER_API_KEY"` (name only), and the preset's base URL/model.
+- `doctor --json`: `embedding:status` = ready; if the variable is missing,
+  `embedding:status` = missing API key (`fail`) — export it and re-run `doctor`.
+- Never paste keys into `local_memory.json` or commits; rotate the key if it is
+  ever exposed.
+
+---
+
+## 4. Subagent & Cron Memory Isolation
+
+By default, subagent (`agent:<name>`) and cron/scheduled (`task:<id>`) sessions
+write only to their own typed scope, and read Global + the parent project + that
+own scope. Siblings never leak into each other. The defaults are already safe;
+this recipe shows how to confirm, inspect, and promote verified findings.
+
+Defaults (explicit, for reference):
+
+```json
+{
+  "isolate_subagent_writes": true,
+  "isolate_cron_writes": true
+}
+```
+
+Inspect what exists:
+
+```bash
+hermes local-memory scopes --json
+hermes local-memory trace "my query" --scope agent:researcher --json
+```
+
+`scopes --json` lists each scope with `kind` (`global`, `project`, `agent`,
+`task`), active/total facts, events, sessions, and pending review counts. Copy
+the exact `scope_id` it prints (for example a `git:<repo>-<hash>` project scope)
+for `--to`; plain slugs are preserved as-is.
+
+Promote a verified cron/subagent finding into primary memory (audited in
+`fact_history`; refuses to duplicate an identical active fact):
+
+```bash
+hermes local-memory promote-scope 42 --to global --reason "verified useful"
+hermes local-memory promote-scope 43 --to git:my-repo-1a2b3c4d --reason "project-wide"
+hermes local-memory scopes --json      # counts move to the target scope
+```
+
+To deliberately disable isolation for a session kind (only if your automation
+should write directly into primary memory), edit `local_memory.json` and set
+the relevant key to `false`; this preserves all existing scopes and facts.
+Keep the file `0600`.

@@ -1,0 +1,152 @@
+# local-memory — agent onboarding
+
+> If you are an AI agent helping a user install, configure, operate, or
+> troubleshoot `local-memory` for Hermes Agent, read this file first and follow
+> it exactly. Prefer the zero-download default; never make the user download
+> gigabytes or paste secrets unless they explicitly ask.
+
+`local-memory` is a local-first persistent memory provider for
+[Hermes Agent](https://github.com/NousResearch/hermes-agent): one SQLite file
+(`$HERMES_HOME/local_memory.db`, WAL, `0600`), zero cloud, zero telemetry, MIT.
+Retrieval is deterministic and zero-LLM on the hot path; everything is
+inspectable via CLI/TUI.
+
+## Safety rules (non-negotiable)
+
+1. **Never run raw SQL writes** against `~/.hermes/local_memory.db`. Use the
+   supported commands (`hermes local-memory ...`). Read-only `sqlite3` queries
+   are acceptable only for diagnosis when CLI output is insufficient.
+2. **Never echo, log, or commit API keys, tokens, or `.env` values.** Store
+   secrets only in the process environment or `$HERMES_HOME/.env`; config
+   stores only the *name* of the key variable.
+3. **Never auto-install PyTorch / Transformers / Sentence-Transformers /
+   NumPy** (~2 GB, `.[embeddings]` extra) unless the user explicitly requests
+   air-gapped local embeddings. `doctor` treats them as optional in every other
+   mode.
+4. **Respect file permissions and backups.** The DB, WAL/SHM sidecars,
+   exports, and backups are `0600`; backup directories are `0700`. Before any
+   risky manual operation, run `hermes local-memory backup`.
+5. **Never modify `~/.hermes/config.yaml`, `state.db`, or `local_memory.json`
+   by hand.** Prefer `hermes local-memory setup` and documented config keys.
+6. **Do not merge/push or run destructive git operations** in the user's
+   repository unless they explicitly ask.
+
+## Choose a mode (30 seconds)
+
+| Mode | Requirements | Setup | Network |
+|---|---|---|---|
+| **Zero-Download (default)** | none | `hermes local-memory setup --embedding=fts-only --yes` | none |
+| **Ollama** | Ollama running locally + an embedding model | `hermes local-memory setup --embedding=openai-compatible --preset=ollama --model=nomic-embed-text --yes` | `127.0.0.1:11434` |
+| **BYOK OpenAI-compatible** | endpoint URL + API key env var | see BYOK recipe below | your endpoint |
+| **Optional Local HF** | `.[embeddings]` extra (~2 GB model) | `hermes local-memory setup --embedding=huggingface --yes` | none after download |
+
+Rules of thumb:
+
+- If the user did not ask for semantic/vector recall: use **Zero-Download**.
+  It is faster to set up, private, and needs no model or key.
+- If the user already runs Ollama: the **Ollama** preset is the cheapest
+  semantic option and needs no key.
+- If the user names a vendor (OpenRouter, OpenAI, ModelArk, Jina, Voyage,
+  Gemini, LM Studio, vLLM): use **BYOK** with that preset and an
+  environment-variable key.
+- Only suggest **Local HF** when the user explicitly wants fully air-gapped
+  semantic search and accepts the download.
+
+## Install and initialize
+
+```bash
+# 1) Install the plugin (public repo)
+hermes plugins install https://github.com/zahidabdillahdev/local-memory
+
+# 2) Default zero-download mode (non-interactive)
+hermes local-memory setup --embedding=fts-only --yes
+
+# 3) Verify
+hermes local-memory doctor --json
+hermes local-memory status --json
+hermes memory status
+```
+
+Expected fresh-install doctor: `status` is `ok` or `warn`, **`0 fail`**, with
+`embedding:status` = "FTS5/BM25 only; no embedding download required" and
+`embedding:local-deps` = optional. A missing first-run database is a `warn`
+("Database does not exist yet"), not a failure.
+
+## Non-interactive configuration
+
+```bash
+# Ollama (keyless, local)
+hermes local-memory setup --embedding=openai-compatible --preset=ollama \
+  --model=nomic-embed-text --yes
+
+# BYOK cloud — export the key first; never inline or echo $OPENROUTER_API_KEY
+export OPENROUTER_API_KEY="..."  # value stays in the user's environment/.env
+hermes local-memory setup --embedding=openai-compatible \
+  --preset=openrouter --model=openai/text-embedding-3-small
+
+# Alternative explicit endpoint (custom/vLLM/LM Studio)
+hermes local-memory setup --embedding=openai-compatible \
+  --base-url=http://127.0.0.1:1234/v1 --model=my-embedding-model --yes
+
+# Optional local HF (only with explicit user consent)
+hermes local-memory setup --embedding=huggingface --yes
+```
+
+After changing the embedding model or dimensions, run
+`hermes local-memory reindex` (existing facts are untouched; vectors rebuild).
+
+## Verify
+
+```bash
+hermes local-memory doctor --json     # 0 fail expected
+hermes local-memory status --json     # counts, db path, embedding status
+hermes local-memory scopes --json     # global/project/agent/task scopes
+hermes local-memory quality --json    # recall quality + feedback counts
+hermes local-memory trace "some query" --json   # channels, gates, feedback modifier
+hermes local-memory list --json       # active facts without embeddings
+hermes local-memory tui               # 5-tab UI
+hermes local-memory export --format jsonl --output ./memory-export.jsonl
+```
+
+## Troubleshooting tree (from `doctor --json` "checks")
+
+- `embedding:status` = `missing_dependencies` **and** `package:torch` = `fail`
+  → the user's *explicit* config selects local HF, but its optional stack is
+  absent. Do **not** install ~2 GB automatically. Offer:
+  `hermes local-memory setup --embedding=fts-only --yes` (or a BYOK/Ollama
+  preset). Only install `pip install 'hermes-local-memory[embeddings]'` if the
+  user explicitly asks for local embeddings.
+- `embedding:status` = `missing_api_key` → export the variable named in
+  `embedding_api_key_env` (e.g. `OPENROUTER_API_KEY`) or add it to
+  `$HERMES_HOME/.env`, then re-run `setup` and `doctor`. Never print the value.
+- `embedding:status` = `endpoint_error` / `embedding:reachability` = `warn` →
+  start Ollama/LM Studio/vLLM, or check the exact base URL; FTS5 recall keeps
+  working meanwhile.
+- `database:permissions` = `warn` → `chmod 600` the reported paths; backup
+  directories should be `700`.
+- `database:schema` = `fail` → the DB schema is newer/older than the plugin;
+  update the plugin (`hermes plugins update local-memory`) rather than editing
+  SQLite.
+- `package:textual` / `package:rich` = `fail` → reinstall plugin dependencies
+  (`hermes plugins update local-memory` or `hermes plugins install ...`).
+- `runtime:plugin-version` = `fail` → plugin.yaml/pyproject/doctor constants
+  disagree; reinstall from the published release.
+- `database:check`/`quick_check` = `fail` → stop the gateway, back up
+  immediately (`hermes local-memory backup`), and report; do not run repairs
+  that write to the DB without user approval.
+
+## Operator quick reference
+
+```bash
+hermes local-memory pending|approve|reject|resolve     # review queue
+hermes local-memory improve --dry-run                  # gated distillation
+hermes local-memory consolidate|dream                 # offline maintenance
+hermes local-memory scopes --json
+hermes local-memory promote-scope <fact_id> --to global --reason "..."
+hermes local-memory feedback <fact_id> --signal helpful|unhelpful|harmful|stale
+hermes local-memory import <path> [--conflict-policy stage] [--dry-run]
+hermes local-memory doctor --fix                      # only with user consent
+```
+
+Full docs: `README.md`, `docs/RECIPES.md`, `docs/configuration.md`,
+`docs/COMPATIBILITY.md`, `SECURITY.md`. Repository rules: `AGENTS.md`.

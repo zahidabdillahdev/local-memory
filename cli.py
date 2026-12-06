@@ -619,6 +619,11 @@ def _trace(args: argparse.Namespace) -> int:
             if query_vector and index is not None
             else None
         )
+        # FTS-only mode has no vector channel: reflect the lexical recall path
+        # that prefetch actually uses instead of dropping every fact at the
+        # semantic floor (which would make ``trace`` misleading for
+        # zero-download users).
+        lexical_only_trace = not vector_scores
         facts = store.search_hybrid(
             query,
             vector_scores=vector_scores,
@@ -630,8 +635,16 @@ def _trace(args: argparse.Namespace) -> int:
             weights=weights,
             min_trust=float(config.get("min_trust", 0.3)),
             profile_intent=is_profile_query(query),
-            min_match_score=float(config.get("relevance_min_match_score", 0.45)),
-            min_vector=float(config.get("relevance_min_vector", 0.30)),
+            min_match_score=(
+                0.0
+                if lexical_only_trace
+                else float(config.get("relevance_min_match_score", 0.45))
+            ),
+            min_vector=(
+                0.0
+                if lexical_only_trace
+                else float(config.get("relevance_min_vector", 0.30))
+            ),
             as_of=as_of,
             belief_as_of=belief_as_of,
             trace_out=fact_trace,

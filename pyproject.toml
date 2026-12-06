@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hermes-local-memory"
-version = "1.0.0"
+version = "1.0.1"
 description = "Local-first SQLite memory provider for Hermes Agent"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -100,6 +100,7 @@ packages = [
 tui = ["styles.tcss"]
 docs = [
   "COMPATIBILITY.md",
+  "RECIPES.md",
   "configuration.md",
   "THREAT_MODEL.md",
 ]

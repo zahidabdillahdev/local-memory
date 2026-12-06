@@ -116,7 +116,7 @@ class BrandingTests(unittest.TestCase):
             readme,
         )
         for badge in (
-            "RELEASE-V1.0.0-fabd2f",
+            "RELEASE-V1.0.1-fabd2f",
             "PYTHON-3.10%2B-d5c4a1",
             "STORAGE-SQLITE-504945",
             "LICENSE-MIT-d5c4a1",
@@ -152,6 +152,83 @@ class BrandingTests(unittest.TestCase):
                 (ROOT / target).exists(),
                 f"README links to missing path: {target}",
             )
+
+    def test_real_headless_preview_assets_are_valid_and_public(self) -> None:
+        import xml.etree.ElementTree as ET
+
+        for name, needles in (
+            (
+                "tui-preview.svg",
+                ("local-memory", "Gruvbox", "Facts", "Sessions", "#282828", "#3c3836"),
+            ),
+            (
+                "trace-preview.svg",
+                ("local-memory", "trace", "facts=", "#fabd2f", "#282828"),
+            ),
+        ):
+            path = ROOT / "assets" / name
+            self.assertTrue(path.is_file(), f"missing {name}")
+            text = path.read_text(encoding="utf-8")
+            ET.parse(path)  # well-formed SVG
+            self.assertIn("<svg", text)
+            self.assertGreater(len(text), 2000, name)
+            for needle in needles:
+                self.assertIn(needle, text, f"{name} missing {needle!r}")
+            user_root = "/" + "Users/"
+            home_root = "/" + "home/"
+            self.assertNotIn(user_root, text)
+            self.assertNotIn(home_root, text)
+            self.assertNotIn("/tmp", text)
+            self.assertIn("#282828", text)
+
+    def test_readme_embeds_previews_and_agent_docs(self) -> None:
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("assets/tui-preview.svg", readme)
+        self.assertIn("assets/trace-preview.svg", readme)
+        self.assertIn("## Inspectable by Design", readme)
+        self.assertIn("llms.txt", readme)
+        self.assertIn("AGENTS.md", readme)
+        self.assertIn("docs/RECIPES.md", readme)
+        self.assertIn("Using an AI Agent?", readme)
+        for asset in (
+            "assets/tui-preview.svg",
+            "assets/trace-preview.svg",
+            "llms.txt",
+            "AGENTS.md",
+            "docs/RECIPES.md",
+        ):
+            self.assertTrue((ROOT / asset).is_file(), asset)
+
+    def test_agent_onboarding_docs_are_present_and_safe(self) -> None:
+        llms = (ROOT / "llms.txt").read_text(encoding="utf-8")
+        agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        recipes = (ROOT / "docs" / "RECIPES.md").read_text(encoding="utf-8")
+
+        self.assertIn("If you are an AI agent", llms)
+        self.assertIn("Never run raw SQL writes", llms)
+        self.assertIn("Never auto-install PyTorch", llms)
+        self.assertIn("setup --embedding=fts-only", llms)
+        self.assertIn("doctor --json", llms)
+        self.assertIn("$OPENROUTER_API_KEY", llms)
+
+        self.assertIn("Seven default agent tools", agents)
+        self.assertIn("Zero-LLM deterministic hot path", agents)
+        self.assertIn("v18 -> v19 -> v20 -> v21", agents)
+        self.assertIn("ruff check .", agents)
+        self.assertIn("hermes plugins validate .", agents)
+
+        for heading in (
+            "## 1. 100% Offline Zero-Download",
+            "## 2. Local Semantic Search via Ollama",
+            "## 3. BYOK Cloud OpenAI-Compatible",
+            "## 4. Subagent & Cron Memory Isolation",
+        ):
+            self.assertIn(heading, recipes)
+        for recipe in (llms, agents, recipes):
+            user_root = "/" + "Users/"
+            self.assertNotIn(user_root, recipe)
+            self.assertNotIn("-----" + "BEGIN", recipe)
+            self.assertNotIn("gh" + "p_", recipe)
 
     def test_security_policy_documents_the_local_security_model(self) -> None:
         security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")

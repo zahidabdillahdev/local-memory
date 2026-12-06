@@ -442,6 +442,37 @@ class TraceAndQualityTests(unittest.TestCase):
             self.assertEqual(data["status"], "durable")
 
 
+    def test_trace_in_fts_only_mode_passes_lexical_facts(self) -> None:
+        """Zero-download mode has no vector channel; trace must not drop facts.
+
+        Regression for v1.0.1: ``trace`` applied the hybrid semantic floor with
+        no vectors available, reporting ``facts=0/N`` even though prefetch's
+        lexical recall returns facts in the same setup.
+        """
+
+        with tempfile.TemporaryDirectory(prefix="lm-v101-trace-") as tmp:
+            home = Path(tmp)
+            store = MemoryStore(home / "local_memory.db")
+            store.add_fact(
+                "Deploy rollback uses blue-green with a verified drill",
+                category="project",
+            )
+            store.add_fact("PostgreSQL is the primary datastore", category="project")
+            store.close()
+
+            code, out, err = run_cli(
+                home, "trace", "deploy rollback", "--all-scopes", "--json"
+            )
+            self.assertEqual(code, 0, err)
+            data = json.loads(out)
+            self.assertEqual(data["embedding"]["status"], "fts_only")
+            self.assertGreaterEqual(data["gates"]["fact_candidate_count"], 1)
+            self.assertGreaterEqual(data["gates"]["fact_passed"], 1)
+            self.assertEqual(data["gates"]["fact_gate_dropped"], 0)
+            self.assertTrue(data["fusion"]["selected_fact_ids"])
+            self.assertGreater(data["packing"]["recalled"], 0)
+
+
 class TUIParityTests(unittest.TestCase):
     def test_headless_smoke_covers_lessons_trace_and_scopes(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lm-v118-tui-") as tmp:

@@ -4,6 +4,53 @@ All notable changes to `local-memory` are documented here. The project follows
 [Semantic Versioning](https://semver.org/); the SQLite schema version is
 independent of the package version and is called out explicitly.
 
+## [1.0.1] — 2026-12-07
+
+Agent experience (AX), first-time UX, and visual-proof polish. SQLite schema
+stays at **v21** with the full `v18 -> v21` migration chain unchanged.
+
+### First-time UX: zero-fail fresh install
+
+- A brand-new empty `HERMES_HOME` now demonstrably initializes in Zero-Download
+  FTS5 mode: default `doctor --json` reports **0 fail** (a missing first-run
+  database is only a warning). Optional local-HF packages are reported as
+  optional, not failures, in FTS5/BYOK modes.
+- Existing users' explicit `local_memory.json` embedding preferences are never
+  rewritten or silently downgraded; a regression test pins both behaviors.
+- `trace`/`explain` now reflect the actual recall path in FTS-only mode:
+  previously the hybrid semantic floor dropped every fact with no vector
+  channel, reporting `facts=0/N`; zero-download users now see the lexical
+  candidates that prefetch actually returns (new regression test).
+
+### Agent-first onboarding
+
+- Add `llms.txt`: agent-facing install/configure/verify flow, mode decision
+  matrix, a `doctor`-output troubleshooting tree, and strict agent safety rules
+  (no raw SQL writes, no secrets, no automatic ~2 GB local-HF installs).
+- Add `AGENTS.md`: architectural invariants for coding agents (7 default tools,
+  zero-LLM hot path, single SQLite file/WAL/`0600`, schema v21, MIT/zero
+  telemetry, redaction) plus the exact lint/test/validation commands.
+- README gains a copy-paste “Using an AI Agent?” prompt pointing at
+  `llms.txt`, with links to `AGENTS.md` and `docs/RECIPES.md`.
+- Add `docs/RECIPES.md` with four verified copy-paste recipes: offline FTS5,
+  Ollama local semantic search, BYOK OpenAI-compatible cloud, and subagent/cron
+  scoped isolation with promotion.
+
+### Real visual proof
+
+- Add real headless captures from a seeded generic temporary database:
+  `assets/tui-preview.svg` (Gruvbox 5-tab TUI) and
+  `assets/trace-preview.svg` (Gruvbox-styled trace output), embedded in a new
+  README “Inspectable by Design” section with XML/palette tests.
+- Document the 1280x640 social-preview render workflow (SVG source committed;
+  PNG generated for GitHub upload, not committed).
+
+### Packaging
+
+- Version `1.0.1` across `pyproject.toml`, `plugin.yaml`, `doctor.py`, README
+  badge, compatibility docs, and test assertions; dependencies unchanged.
+- Ship `docs/RECIPES.md` in the wheel's docs package data.
+
 ## [1.0.0] — 2026-12-07
 
 First public open-source debut (MIT). `local-memory` is a local-first
