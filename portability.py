@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
@@ -25,6 +26,11 @@ FORMAT_NAME = "hermes-local-memory"
 OUTPUT_MODES = ("jsonl", "markdown")
 CONFLICT_POLICIES = ("skip", "stage", "overwrite")
 _METADATA_KEY = "type"
+# Hard limits keep import/export memory bounded even for hostile or corrupt
+# files. They are far above normal memory sizes but small enough to fail fast.
+MAX_SOURCE_BYTES = 256 * 1024 * 1024
+MAX_LINE_BYTES = 4 * 1024 * 1024
+MAX_RECORDS = 500_000
 
 
 def plugin_version() -> str:
@@ -244,11 +250,27 @@ def build_records(
 
 
 def _open_secure(path: Path, text: str) -> None:
-    """Write ``text`` with 0600 permissions from the moment it is created."""
+    """Write ``text`` as a 0600 regular file without following symlinks."""
 
+    try:
+        existing = path.lstat()
+    except FileNotFoundError:
+        existing = None
+    if existing is not None:
+        if stat.S_ISLNK(existing.st_mode):
+            raise ValueError(
+                f"refusing to write export through a symlink: {path}"
+            )
+        if not stat.S_ISREG(existing.st_mode):
+            raise ValueError(f"export path is not a regular file: {path}")
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    flags |= getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(str(path), flags, 0o600)
     try:
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(text)
     finally:
@@ -419,29 +441,30 @@ def write_export(
     }
 
 
-def read_export(path: str | Path) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]], list[str]]:
-    """Parse a JSONL export into a header and typed record groups."""
+def read_export(
+    path: str | Path,
+) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]], list[str]]:
+    """Parse a JSONL export into a header and typed record groups.
+
+    The file is streamed with explicit size/line/record caps so a malformed or
+    oversized input fails cleanly (or records recoverable line errors) instead
+    of exhausting memory or blocking on a non-regular file.
+    """
 
     source = Path(path).expanduser()
-    if not source.exists():
-        raise ValueError(f"export file not found: {source}")
-    text = source.read_text(encoding="utf-8")
-    lines = [line for line in text.splitlines() if line.strip()]
-    if not lines:
-        raise ValueError("export file is empty")
-    errors: list[str] = []
     try:
-        header = json.loads(lines[0])
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"invalid JSONL metadata header: {exc}") from exc
-    if not isinstance(header, dict) or header.get("type") != "meta":
-        raise ValueError("first JSONL line must be the metadata header")
-    version = header.get("format_version")
-    if not isinstance(version, int) or version < 1 or version > FORMAT_VERSION:
+        info = source.stat()
+    except OSError as exc:
+        raise ValueError(f"export file not found: {source}") from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"export path is not a regular file: {source}")
+    if info.st_size > MAX_SOURCE_BYTES:
         raise ValueError(
-            f"unsupported export format_version {version!r}; this build "
-            f"supports 1..{FORMAT_VERSION}"
+            f"export file is too large ({info.st_size} bytes; limit "
+            f"{MAX_SOURCE_BYTES})"
         )
+    errors: list[str] = []
+    header: dict[str, Any] | None = None
     groups: dict[str, list[dict[str, Any]]] = {
         "facts": [],
         "links": [],
@@ -454,21 +477,70 @@ def read_export(path: str | Path) -> tuple[dict[str, Any], dict[str, list[dict[s
         "outcome": "outcomes",
         "session_learning": "session_learnings",
     }
-    for line_number, line in enumerate(lines[1:], start=2):
-        try:
-            record = json.loads(line)
-        except json.JSONDecodeError as exc:
-            errors.append(f"line {line_number}: invalid JSON ({exc.msg})")
-            continue
-        if not isinstance(record, dict):
-            errors.append(f"line {line_number}: record is not an object")
-            continue
-        kind = str(record.get("type") or "")
-        group = mapping.get(kind)
-        if group is None:
-            errors.append(f"line {line_number}: unknown record type {kind!r}")
-            continue
-        groups[group].append(record)
+    records_seen = 0
+    try:
+        with source.open("rb") as handle:
+            for line_number, raw_line in enumerate(handle, start=1):
+                if len(raw_line) > MAX_LINE_BYTES:
+                    errors.append(
+                        f"line {line_number}: line exceeds {MAX_LINE_BYTES} bytes"
+                    )
+                    continue
+                try:
+                    line = raw_line.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    errors.append(
+                        f"line {line_number}: invalid UTF-8 ({exc.reason})"
+                    )
+                    continue
+                if not line.strip():
+                    continue
+                if header is None:
+                    try:
+                        parsed = json.loads(line)
+                    except json.JSONDecodeError as exc:
+                        raise ValueError(
+                            f"invalid JSONL metadata header: {exc}"
+                        ) from exc
+                    if not isinstance(parsed, dict) or parsed.get("type") != "meta":
+                        raise ValueError(
+                            "first JSONL line must be the metadata header"
+                        )
+                    version = parsed.get("format_version")
+                    if (
+                        not isinstance(version, int)
+                        or version < 1
+                        or version > FORMAT_VERSION
+                    ):
+                        raise ValueError(
+                            f"unsupported export format_version {version!r}; "
+                            f"this build supports 1..{FORMAT_VERSION}"
+                        )
+                    header = parsed
+                    continue
+                records_seen += 1
+                if records_seen > MAX_RECORDS:
+                    raise ValueError(
+                        f"export file contains more than {MAX_RECORDS} records"
+                    )
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    errors.append(f"line {line_number}: invalid JSON ({exc.msg})")
+                    continue
+                if not isinstance(record, dict):
+                    errors.append(f"line {line_number}: record is not an object")
+                    continue
+                kind = str(record.get("type") or "")
+                group = mapping.get(kind)
+                if group is None:
+                    errors.append(f"line {line_number}: unknown record type {kind!r}")
+                    continue
+                groups[group].append(record)
+    except OSError as exc:
+        raise ValueError(f"cannot read export file: {exc}") from exc
+    if header is None:
+        raise ValueError("export file is empty")
     return header, groups, errors
 
 
