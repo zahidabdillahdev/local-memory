@@ -32,6 +32,7 @@ try:
         CANDIDATE_POOL,
         anchor_match_score,
         apply_relative_margin,
+        derive_evidence_metadata,
         evidence_coverage,
         extract_query_anchors,
         fused_rrf,
@@ -52,6 +53,7 @@ except ImportError:  # direct import from the plugin directory
         CANDIDATE_POOL,
         anchor_match_score,
         apply_relative_margin,
+        derive_evidence_metadata,
         evidence_coverage,
         extract_query_anchors,
         fused_rrf,
@@ -2531,7 +2533,20 @@ class MemoryStore:
         if not terms and not vector_scores:
             if stats_out is not None:
                 stats_out.update(
-                    {"candidates": 0, "passed": 0, "gate_dropped": 0, "top_score": 0.0}
+                    {
+                        "candidates": 0,
+                        "passed": 0,
+                        "gate_dropped": 0,
+                        "top_score": 0.0,
+                        **derive_evidence_metadata(
+                            query_has_terms=bool(terms),
+                            vector_scores_present=bool(vector_scores),
+                            candidate_count=0,
+                            gate_dropped=0,
+                            passed=0,
+                            rows=[],
+                        ),
+                    }
                 )
             return []
         limit = max(1, min(int(limit), 50))
@@ -2701,7 +2716,20 @@ class MemoryStore:
         if not candidates:
             if stats_out is not None:
                 stats_out.update(
-                    {"candidates": 0, "passed": 0, "gate_dropped": 0, "top_score": 0.0}
+                    {
+                        "candidates": 0,
+                        "passed": 0,
+                        "gate_dropped": 0,
+                        "top_score": 0.0,
+                        **derive_evidence_metadata(
+                            query_has_terms=bool(terms),
+                            vector_scores_present=bool(vector_scores),
+                            candidate_count=0,
+                            gate_dropped=0,
+                            passed=0,
+                            rows=[],
+                        ),
+                    }
                 )
             return []
 
@@ -2945,6 +2973,14 @@ class MemoryStore:
                 }
             )
         if stats_out is not None:
+            metadata = derive_evidence_metadata(
+                query_has_terms=bool(terms),
+                vector_scores_present=bool(vector_scores),
+                candidate_count=candidate_count,
+                gate_dropped=max(0, candidate_count - len(scored)),
+                passed=len(scored),
+                rows=selected,
+            )
             stats_out.update(
                 {
                     "candidates": candidate_count,
@@ -2957,6 +2993,7 @@ class MemoryStore:
                         if multilingual
                         else 0.0
                     ),
+                    **metadata,
                 }
             )
         if selected:

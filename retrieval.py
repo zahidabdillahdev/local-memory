@@ -326,6 +326,74 @@ def passes_signal_gate(
     )
 
 
+EVIDENCE_SUPPORTED_SIGNAL = 0.50
+
+
+def derive_evidence_metadata(
+    *,
+    query_has_terms: bool,
+    vector_scores_present: bool,
+    candidate_count: int,
+    gate_dropped: int,
+    passed: int,
+    rows: Sequence[dict[str, Any]],
+    margin_dropped: int = 0,
+) -> dict[str, Any]:
+    """Derive heuristic evidence/abstention metadata from retrieval stats.
+
+    ``top_signal`` is local-memory's own fused ranking score, not a calibrated
+    probability and not comparable across stores. The tier is deliberately
+    conservative: ``supported`` needs a comparatively strong top signal;
+    weaker results are surfaced as ``related``; no results are explained so a
+    caller can distinguish "nothing matched" from "everything was filtered".
+    """
+
+    candidate_count = max(0, int(candidate_count or 0))
+    gate_dropped = max(0, int(gate_dropped or 0))
+    passed = max(0, int(passed or 0))
+    if not query_has_terms and not vector_scores_present:
+        return {
+            "evidence_tier": "unjudged",
+            "abstention_reason": None,
+            "candidate_count": 0,
+            "top_signal": None,
+        }
+    top_signal = None
+    scored_rows = [row for row in rows if row.get("match_score") is not None]
+    if scored_rows:
+        top_signal = round(
+            max(float(row.get("match_score") or 0.0) for row in scored_rows), 6
+        )
+    if top_signal is not None and top_signal >= EVIDENCE_SUPPORTED_SIGNAL:
+        return {
+            "evidence_tier": "supported",
+            "abstention_reason": None,
+            "candidate_count": candidate_count,
+            "top_signal": top_signal,
+        }
+    if rows:
+        return {
+            "evidence_tier": "related",
+            "abstention_reason": None,
+            "candidate_count": candidate_count,
+            "top_signal": top_signal,
+        }
+    if candidate_count <= 0:
+        reason = "no_candidates"
+    elif margin_dropped > 0 and passed > 0:
+        reason = "relative_margin"
+    elif gate_dropped > 0 or passed <= 0:
+        reason = "gate_dropped"
+    else:
+        reason = "evidence_floor"
+    return {
+        "evidence_tier": "none",
+        "abstention_reason": reason,
+        "candidate_count": candidate_count,
+        "top_signal": None,
+    }
+
+
 def apply_relative_margin(
     rows: list[dict[str, Any]], *, margin: float = RELATIVE_SCORE_MARGIN
 ) -> list[dict[str, Any]]:
@@ -630,6 +698,7 @@ __all__ = [
     "answer_type_satisfied",
     "apply_relative_margin",
     "extract_query_anchors",
+    "derive_evidence_metadata",
     "fused_rrf",
     "has_expansion_intent",
     "has_specific_anchor",

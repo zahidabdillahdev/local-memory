@@ -4247,6 +4247,7 @@ class LocalMemoryProvider(MemoryProvider):
                     as_of=as_of,
                     belief_as_of=belief_as_of,
                 )
+        evidence_stats: dict[str, Any] = {}
         if vector_scores:
             rows = self._store.search_hybrid(  # type: ignore[union-attr]
                 query,
@@ -4267,6 +4268,7 @@ class LocalMemoryProvider(MemoryProvider):
                     self._config.get("search_min_match_score", 0.20)
                 ),
                 min_vector=float(self._config.get("relevance_min_vector", 0.30)),
+                stats_out=evidence_stats,
             )
         else:
             rows = self._store.search(  # type: ignore[union-attr]
@@ -4294,12 +4296,33 @@ class LocalMemoryProvider(MemoryProvider):
             belief_as_of=belief_as_of,
             min_trust=float(self._config.get("min_trust", 0.3)),
         )
+        if evidence_stats:
+            metadata = {
+                "evidence_tier": evidence_stats.get("evidence_tier"),
+                "abstention_reason": evidence_stats.get("abstention_reason"),
+                "candidate_count": evidence_stats.get("candidate_count", 0),
+                "top_signal": evidence_stats.get("top_signal"),
+            }
+        else:
+            try:
+                from .retrieval import derive_evidence_metadata
+            except ImportError:  # direct import from the plugin directory
+                from retrieval import derive_evidence_metadata
+            metadata = derive_evidence_metadata(
+                query_has_terms=bool(query.strip()),
+                vector_scores_present=False,
+                candidate_count=len(rows),
+                gate_dropped=0,
+                passed=len(rows),
+                rows=rows,
+            )
         return _json(
             {
                 "ok": True,
                 "mode": "hybrid" if vector_scores else "lexical",
                 "count": len(rows),
                 "results": rows,
+                **metadata,
             }
         )
 
