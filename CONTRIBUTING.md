@@ -7,7 +7,7 @@ docs, tests, retrieval quality work, and new operator surface.
 ## Development setup
 
 ```bash
-git clone <repo-url> local-memory
+git clone https://github.com/zahidabdillahdev/local-memory.git local-memory
 cd local-memory
 python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'

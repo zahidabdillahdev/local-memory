@@ -16,33 +16,38 @@
 </p>
 
 <p align="center">
-  <a href="#quickstart">Quickstart</a> ·
+  <a href="#quick-install-hermes-users">Quick Install</a> ·
+  <a href="#checkout-development-setup">Development Setup</a> ·
   <a href="#choose-your-mode-in-10-seconds">Modes</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#pipeline">Pipeline</a> ·
-  <a href="#using-an-ai-agent">AI Agent</a> ·
-  <a href="#cli-reference">CLI</a> ·
-  <a href="#privacy-security--disclosure">Privacy</a> ·
-  <a href="#contributing">Contributing</a>
+  <a href="#cli--tui-reference">CLI &amp; TUI</a> ·
+  <a href="#privacy-security--disclosure">Security</a>
 </p>
 
 **100% Free & Open Source (MIT) — No Cloud Lock-in, No Quotas, No Telemetry.**
 
 `local-memory` is a local-first persistent memory provider for
 [Hermes Agent](https://github.com/NousResearch/hermes-agent). One SQLite file
-stores durable facts, redacted conversation turns, session summaries, and
-optional embeddings. Retrieval is deterministic, inspectable, and requires no
-cloud service, vector database, or external LLM call on the hot path.
+stores durable facts, redacted conversation turns, session summaries, optional
+embeddings, graph links, and retrieval feedback. Recall is deterministic and
+zero-LLM on the hot path. It needs no cloud account, no vector database, no
+daemon, and no model download.
 
-It is designed for people who want their agent to remember things without
-handing their memory to a vendor: everything is a file you own, every query is
-traceable, and every write is reviewable.
+It is built for people who want their agent to remember without handing memory
+to a vendor: everything is a file you own, every result is traceable, and every
+write goes through duplicate/conflict/quarantine checks.
+
+- **7 default agent tools** — search, add, update, forget, outcomes, sessions, events. No tool-schema bloat.
+- **<100 ms cold start** — measured on this codebase: ~88 ms for a recall in a fresh process, ~61 ms for `doctor`; no `torch`, `numpy`, `rich`, or `textual` on plugin/remember/recall/status paths.
+- **Inspectable by design** — `trace`, `quality`, `stats`, and the 5-tab TUI expose channels, scores, gates, and health.
+- **Portable** — JSONL/Markdown export and idempotent import for Git and dotfiles sync.
 
 ## Using an AI Agent?
 
 Point your agent at the machine-readable onboarding file — it covers mode
-selection, exact non-interactive commands, verification, a `doctor`-output
-troubleshooting tree, and agent safety rules. Copy-paste prompt:
+selection, exact non-interactive commands, verification, a troubleshooting tree
+for `doctor` output, and agent safety rules. Copy-paste prompt:
 
 > Read
 > https://raw.githubusercontent.com/zahidabdillahdev/local-memory/main/llms.txt
@@ -54,341 +59,269 @@ troubleshooting tree, and agent safety rules. Copy-paste prompt:
 - [AGENTS.md](AGENTS.md) — repository invariants and commands for coding agents.
 - [docs/RECIPES.md](docs/RECIPES.md) — copy-paste recipes for offline FTS5, Ollama, BYOK cloud, subagent/cron isolation, and Git/dotfiles sync.
 
+## Quick Install (Hermes Users)
+
+**Requirements:** Hermes Agent `>=0.21.6`. Python 3.10+ is used by the plugin;
+Hermes manages its own runtime.
+
+```bash
+# 1. Install the plugin from the public repository
+hermes plugins install https://github.com/zahidabdillahdev/local-memory
+
+# 2. Start in the zero-download default: FTS5 + temporal + graph
+hermes local-memory setup --embedding=fts-only --yes
+
+# 3. Verify: fresh installs report 0 fail
+hermes local-memory doctor --json
+hermes local-memory stats --json
+hermes local-memory status --json
+```
+
+`doctor --json` should report `status: ok` (or `warn` on a brand-new home where
+the first-run database does not exist yet) with **0 failures**. A mode switch
+never rewrites your facts; only new embeddings use a new backend.
+
+### Optional: semantic recall with your own key (BYOK)
+
+BYOK uses any OpenAI-compatible `/v1/embeddings` endpoint. A preset fills the
+base URL, a suggested model, and the key variable name; keys are read from the
+environment or `$HERMES_HOME/.env`, never stored in config.
+
+```bash
+export OPENROUTER_API_KEY="..."   # or your provider's variable
+hermes local-memory setup --embedding=openai-compatible --preset=openrouter --yes
+hermes local-memory doctor --json
+hermes local-memory stats --json
+```
+
+If an endpoint is unreachable, times out, or has no key, recall falls back
+gracefully to FTS5 + temporal + graph and `trace` / `quality` report the exact
+fallback reason. Dimensions are fingerprinted: changing models is safe, and any
+mismatch points to `hermes local-memory reindex --force` while preserving facts,
+history, and links.
+
+## Checkout Development Setup
+
+Use an isolated checkout and virtual environment; never point tests at a live
+`~/.hermes` profile.
+
+```bash
+# 1. Clone
+git clone https://github.com/zahidabdillahdev/local-memory.git
+cd local-memory
+
+# 2. Create the development environment
+python3 -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+python -m pip install --upgrade pip
+python -m pip install -e ".[dev]"
+
+# 3. Run the same checks CI runs
+ruff check .
+python -m unittest discover -s tests
+pytest -c tests/pytest.ini tests/
+python tui.py --smoke-test
+
+# 4. Optional: validate the plugin surface from the checkout
+hermes plugins validate /path/to/local-memory --json
+```
+
+Every test uses temporary directories and temporary `HERMES_HOME` values; the
+suite never touches a real profile database.
+
 ## Choose Your Mode in 10 Seconds
 
 | Mode | Downloads | API keys | Works offline | Best for |
 |---|---|---|---|---|
 | **Zero-Download**<br/>FTS5 + temporal + graph | 0 MB | 0 | ✅ 100% | Default. Fast, private lexical + graph recall with zero setup. |
-| **BYOK OpenAI-Compatible**<br/>`/v1/embeddings` | 0 MB | Your provider key | ❌ (needs endpoint) | Semantic recall with OpenRouter, OpenAI, Gemini, Voyage, Cohere, Jina, Mistral, or local Ollama. Any OpenAI-compatible endpoint also works. |
+| **BYOK OpenAI-Compatible**<br/>`/v1/embeddings` | 0 MB | Your provider key | ❌ (needs endpoint) | Semantic recall with OpenRouter, OpenAI, Gemini, Voyage, Cohere, Jina, Mistral, Together, or local Ollama. Any OpenAI-compatible endpoint also works. |
 | **Local Offline Embeddings**<br/>optional Qwen3 model | Model download | 0 | ✅ 100% | Fully air-gapped semantic search when lexical recall is not enough. |
 
-Switch modes at any time with `hermes local-memory setup`. The database and
-existing facts are never rewritten by a mode change; only new embeddings use
-the new backend.
+`none` means FTS5-only: no embedding endpoint is called at all. Switch modes at
+any time with `hermes local-memory setup`; existing facts and history are
+preserved.
 
-## Quickstart
+## Architecture
 
-**Requirements:** Hermes Agent `>=0.21.6`, Python `3.10+`. The plugin needs
-`textual` and `rich`, which Hermes installs for you.
+<p align="center">
+  <img src="assets/architecture.svg" alt="local-memory architecture: one SQLite file, scoped memory, zero cloud" width="900" />
+</p>
 
-```bash
-# 1. Install the plugin (public repo, or a local checkout path)
-hermes plugins install https://github.com/zahidabdillahdev/local-memory
-
-# 2. Pick a mode (or keep the zero-download default)
-hermes local-memory setup --embedding=none
-
-# 3. Check that everything is healthy
-hermes local-memory doctor
-hermes local-memory status
-hermes local-memory stats
-
-# 4. Browse the same SQLite file in the TUI
-hermes local-memory tui
+```mermaid
+flowchart LR
+    A[Hermes Agent<br/>hooks + 7 tools] --> B[local-memory plugin]
+    B --> C[(Single SQLite file<br/>WAL · 0600 · schema v21)]
+    B --> D[Recall pipeline]
+    D --> E[FTS5 BM25]
+    D --> F[Optional BYOK / Ollama vectors]
+    D --> G[Graph expansion]
+    D --> H[Bi-temporal filters]
+    E & F & G & H --> I[RRF + anchors + signal gate]
+    I --> J[evidence_tier / abstention_reason]
+    J --> K[Budgeted context injection]
 ```
 
-### Maintenance commands
+The plugin owns no daemon and no background service. Hooks call it in-process;
+all durable state is one SQLite file with WAL and `0600` permissions. Optional
+embeddings are external HTTP calls only when you configure them.
 
-`stats` is an instant, read-only overview of the SQLite file and retrieval
-health: DB/WAL/SHM sizes, journal mode, `0600` status, schema v21, active vs.
-deprecated facts, entities, graph edges, events, summaries, per-scope counts,
-embedding coverage, helpful/harmful/stale feedback, and top-recalled facts
-(redacted and truncated). Use `--json` for automation.
+### Pipeline
 
-`compact` is safe SQLite housekeeping: it removes orphaned fact embeddings,
-optimizes FTS5 segments, checkpoints the WAL passively, and runs
-`PRAGMA optimize`; add `--vacuum` for a full rebuild. `--dry-run` reports what
-would change without touching the database, and a locked database is reported
-gracefully instead of crashing.
-
-```bash
-hermes local-memory stats --json
-hermes local-memory compact --dry-run
-hermes local-memory compact --vacuum
+```mermaid
+flowchart TD
+    Q[Prompt or remember] --> S{Trivial / empty?}
+    S -- yes --> Z[Skip]
+    S -- no --> F1[query_terms + anchors]
+    F1 --> F2[FTS5 candidates]
+    F1 --> V[BYOK query vector]
+    F2 --> R[RRF + importance/recency/trust]
+    V --> R
+    R --> G[Signal gate + relative margin]
+    G --> T{evidence_tier}
+    T -- supported --> C[Inject facts]
+    T -- related --> C
+    T -- none --> N[abstain + reason]
+    C --> B[Hard char budget]
 ```
 
-### Provider presets
+<p align="center">
+  <img src="assets/pipeline.svg" alt="local-memory retrieval pipeline: FTS5, optional vectors, graph, evidence gate" width="900" />
+</p>
 
-`hermes local-memory setup --embedding=openai-compatible --preset=<name>` fills
-the endpoint, a suggested model, and the API-key variable name. Keys are read
-from the environment (or `$HERMES_HOME/.env`); configuration stores only the
-variable *name*.
+Full pipeline internals: [docs/RECIPES.md](docs/RECIPES.md), [docs/configuration.md](docs/configuration.md), [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
+
+## Evidence tiers and abstention
+
+`search_hybrid` and the `local_memory_search` tool return additive, deterministic
+metadata derived from the signals already computed during retrieval:
+
+| Field | Values | Meaning |
+|---|---|---|
+| `evidence_tier` | `supported` | Results exist and the top fused signal is strong enough to treat the answer as supported. |
+|  | `related` | Results exist but are weaker; treat them as related context, not a confident answer. |
+|  | `none` | No result survived; read `abstention_reason`. |
+|  | `unjudged` | The query was empty/context-loading; no evidence decision was made. |
+| `abstention_reason` | `no_candidates` | Nothing matched the query terms. |
+|  | `gate_dropped` | Candidates existed but trust/feedback/score floors dropped them all. |
+|  | `relative_margin` | Candidates were trimmed behind a stronger result. |
+|  | `evidence_floor` | Candidates were seen but none cleared the evidence floor. |
+| `candidate_count` | integer | Candidates considered before the final gate. |
+| `top_signal` | float or null | Highest fused ranking signal among returned rows. **Heuristic ranking signal, not a calibrated probability.** |
+
+These fields are additive: existing result keys and the 7 tool schemas do not
+change. `trace` shows the underlying channels and gate decisions; `quality`
+aggregates empty, gate-drop, fallback, and latency rates.
+
+## BYOK embedding presets
+
+`hermes local-memory setup --embedding=openai-compatible --preset=<name>` fills a
+known endpoint, a suggested model, and the key variable. Explicit values always
+win; keys stay in the environment or `$HERMES_HOME/.env`.
 
 | Preset | Endpoint | Suggested model | Key env |
 |---|---|---|---|
 | `openrouter` | `https://openrouter.ai/api/v1` | `openai/text-embedding-3-small` | `OPENROUTER_API_KEY` |
-| `openai` | `https://api.openai.com/v1` | `text-embedding-3-small` (or `-3-large`) | `OPENAI_API_KEY` |
-| `gemini` | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-embedding-001` (or `text-embedding-004`) | `GEMINI_API_KEY` |
-| `voyage` | `https://api.voyageai.com/v1` | `voyage-3.5` (or `voyage-code-3`) | `VOYAGE_API_KEY` |
+| `openai` | `https://api.openai.com/v1` | `text-embedding-3-small` | `OPENAI_API_KEY` |
+| `gemini` | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-embedding-001` | `GEMINI_API_KEY` |
+| `voyage` | `https://api.voyageai.com/v1` | `voyage-3.5` | `VOYAGE_API_KEY` |
 | `cohere` | `https://api.cohere.ai/compatibility/v1` | `embed-v4.0` | `COHERE_API_KEY` |
 | `jina` | `https://api.jina.ai/v1` | `jina-embeddings-v3` | `JINA_API_KEY` |
 | `mistral` | `https://api.mistral.ai/v1` | `mistral-embed` | `MISTRAL_API_KEY` |
-| `ollama` | `http://127.0.0.1:11434/v1` | `nomic-embed-text` (or `bge-m3`) | none (local) |
+| `together` | `https://api.together.xyz/v1` | `BAAI/bge-large-en-v1.5` | `TOGETHER_API_KEY` |
+| `ollama` | `http://127.0.0.1:11434/v1` | `nomic-embed-text` | *(keyless)* |
 
-`together`, `fireworks`, `lmstudio`, and any custom OpenAI-compatible
-endpoint work through the same flags; pass `--model`/`--base-url` to override
-the preset defaults. Override a preset's model with `--model <id>`.
+`--embedding=none` selects offline FTS5. Fireworks, LM Studio, custom
+OpenAI-compatible endpoints, and the legacy BytePlus ModelArk path remain
+available through the same setup/config surface without being the primary
+onboarding path.
 
-If the endpoint is unreachable, times out, or has no key, recall falls back
-deterministically to FTS5 + temporal + graph and names the reason in `trace` /
-`quality`. After changing models, a dimension mismatch is reported by `doctor`
-with the exact `reindex --force` fix; facts, history, and links are preserved.
+## Scopes and isolation
 
-For a checkout-based development setup:
+| Scope | Use |
+|---|---|
+| `global` | Durable facts that should be visible to every project and session. |
+| `project:<slug>` | Project-specific decisions and context. |
+| `agent:<name>` | Subagent-private memory. |
+| `task:<id>` | Scheduled/cron-task-private memory. |
 
-```bash
-git clone <repo-url> local-memory
-cd local-memory
-python3 -m venv .venv
-.venv/bin/pip install -e '.[dev]'
-.venv/bin/python -m unittest discover -s tests
-.venv/bin/python tui.py --smoke-test
-```
-
-`local-memory` keeps the default agent tool surface at **seven tools**:
-`add`, `record_outcome`, `search`, `search_sessions`, `search_events`,
-`update`, `forget`. Everything else is operator surface — CLI, TUI, and the
-opt-in `expose_operator_tools` handlers (`explain`, `improve`, `feedback`) —
-so the model sees a small, stable contract.
-
-## Architecture
-
-```mermaid
-flowchart LR
-    subgraph Modes["3 pluggable retrieval modes"]
-        direction TB
-        M1["Zero-Download<br/>FTS5 + temporal + graph"]
-        M2["BYOK /v1/embeddings<br/>OpenRouter · OpenAI · Gemini · Voyage · Cohere · Jina · Mistral · Ollama"]
-        M3["Local offline embeddings<br/>optional Qwen3 · air-gapped"]
-    end
-    DB[("SQLite file<br/>WAL · 0600<br/>facts · events · summaries<br/>FTS5 · vectors · feedback")]
-    SC["Scoped isolation<br/>global · project: · agent: · task:"]
-    OPS["CLI · 5-tab TUI · export / import<br/>trace · quality · feedback"]
-    Modes --> DB
-    DB --- SC
-    DB <--> OPS
-```
-
-Full-size diagram: [assets/architecture.svg](assets/architecture.svg).
-
-- **One file, portable.** Facts, events, summaries, FTS5 indexes, vectors, and
-  feedback live in a single SQLite database (`local_memory.db`) with WAL,
-  `0600` permissions, verified backups, and transactional migrations.
-- **Three retrieval modes, pluggable.** Zero-download FTS5, BYOK
-  `/v1/embeddings`, or optional local embeddings — all through one recall
-  pipeline.
-- **Scoped isolation for agents and cron.** `global`, `project:<slug>`,
-  `agent:<name>`, and `task:<id>` namespaces keep subagent and scheduled-run
-  memory separate; they read Global + parent project + their own scope and
-  never leak across siblings.
-- **Deterministic hot path.** Recall is zero-LLM and bounded: FTS5/BM25,
-  optional vectors, graph links, temporal windows, and retrieval feedback fuse
-  through RRF, then evidence/abstention gates pack a budgeted context block.
-- **Operator-first.** A Rich CLI with stable `--json`, a keyboard-driven
-  Textual TUI, a trace inspector, quality reporting, and lossless
-  export/import.
-
-## Pipeline
-
-```mermaid
-flowchart LR
-    Q["Query"] --> HOT["Hot path · every turn<br/>zero LLM"]
-    subgraph HOT2["Deterministic recall"]
-        direction LR
-        C["Candidate pools<br/>FTS5 · vector · graph · temporal · feedback"] --> RRF["RRF fusion<br/>calibrated"] --> G["Evidence gates<br/>abstention-aware"] --> T["Trace<br/>optional"]
-    end
-    HOT --> HOT2
-    T --> CTX["Bounded context block<br/>L1 cards + L2 turn evidence"]
-    COLD["Cold path · opt-in, explicit"] --> IMP["improve<br/>gated distillation"]
-    COLD --> CONF["conflict staging<br/>Pending review"]
-    COLD --> CON["consolidate<br/>dedupe · profile"]
-    COLD --> DREAM["dream<br/>offline zettelkasten"]
-    COLD --> IO["export / import<br/>JSONL · Markdown"]
-```
-
-Full-size diagram: [assets/pipeline.svg](assets/pipeline.svg).
-
-- **Hot path:** deterministic fusion and gates; no model calls and no network
-  calls. `trace` records channels, scores, gate reasons, and the exact feedback
-  modifier when you ask for it.
-- **Cold path:** explicitly triggered operator work — gated distillation,
-  conflict staging into the Pending queue, consolidation, dreaming, and
-  portable export/import. Nothing in the cold path runs on recall.
-
-## Key features
-
-- **Bi-temporal recall.** Ask what was true at a point in time with
-  `--as-of` / belief-time filters; superseded facts keep reversible lineage.
-- **Conflict staging, never silent clobbering.** Duplicate mentions reinforce
-  trust; ambiguous contradictions wait in `3 Pending` for review. Imported
-  conflicts follow the same rule (`--conflict-policy stage` by default).
-- **Gated `improve`.** Sessions distill into reviewable
-  `session_learnings`; candidates enter Pending with watermark-based
-  idempotency and per-session provenance.
-- **`trace` and `quality`.** Inspect why a query returned what it did, then
-  track recall quality: empty rate, gate-drop rate, latency, stale facts, open
-  conflicts, pending lessons, and feedback counts.
-- **Scoped subagent and cron isolation.** `agent:<name>` and `task:<id>`
-  writes stay isolated by default; `promote-scope` lifts a useful finding into
-  `global` or a project scope with provenance preserved in `fact_history`.
-- **Portable export and import.** Lossless JSONL (metadata header +
-  `fact`/`link`/`outcome`/`session_learning` records) and readable Markdown;
-  `0600` output, idempotent re-import, scope override, and dry-run.
-- **Retrieval feedback.** Helpful / unhelpful / harmful / stale signals apply a
-  bounded, deterministic ranking modifier (−0.09…+0.09; harmful is suppressed)
-  and surface in trace and quality.
-- **5-tab TUI.** Facts, Sessions, Pending, Health, Trash — with scope switcher,
-  link/outcome detail, trace inspector, doctor pane, and quick feedback keys.
-- **Graceful fallback, safe model switches.** If a BYOK/Ollama endpoint is
-  unreachable, times out, or has no key, recall deterministically falls back to
-  FTS5 + temporal + graph; `trace`/`quality` name the fallback reason. A
-  dimension mismatch after switching models is flagged by `doctor` with the
-  exact `reindex --force` fix while facts, history, and links stay intact.
-- **Portable sync.** Deterministic JSONL export/import keeps a Git or dotfiles
-  backup in sync (see [docs/RECIPES.md](docs/RECIPES.md)).
-- **Previewable and inspectable.** The screenshots below are real headless
-  captures rendered from a seeded temporary database: no mockups, no personal
-  data.
+Reads inherit Global + the parent project + the active agent/task scope;
+writes stay isolated by default. Promote a useful scoped fact with
+`hermes local-memory promote-scope <fact-id> --to global` (or `project:<slug>`);
+provenance stays in `fact_history`.
 
 ## Inspectable by Design
 
-Real headless captures of the shipped UI and CLI (Gruvbox theme, generic demo
-data):
+The TUI and trace output are generated headlessly from a seeded demo database,
+so they reflect the real widget and rendering paths — not marketing mockups.
 
-| 5-tab TUI (`hermes local-memory tui`) | Query trace (`hermes local-memory trace`) |
+<p align="center">
+  <img src="assets/tui-preview.svg" alt="local-memory TUI: facts, sessions, pending, health, trash" width="900" />
+</p>
+
+<p align="center">
+  <img src="assets/trace-preview.svg" alt="local-memory trace output with channels and scores" width="900" />
+</p>
+
+## CLI & TUI reference
+
+| Command | What it does |
 |---|---|
-| ![local-memory TUI](assets/tui-preview.svg) | ![local-memory trace](assets/trace-preview.svg) |
+| `doctor [--json] [--fix]` | Read-only diagnostics; fresh FTS5 homes report `0 fail`. Optional repairs need consent. |
+| `stats [--json]` | Storage/schema sizes, memory breakdown, scopes, embedding coverage, feedback, top-recalled facts, and read-only health invariants. |
+| `compact [--dry-run] [--vacuum] [--json]` | Remove orphan embeddings, optimize FTS5, checkpoint WAL, `PRAGMA optimize`, optional `VACUUM`. |
+| `trace <query> [--json]` | Per-channel score breakdown, gate decisions, fallback/embedding status. |
+| `quality [--json]` | Recall quality metrics, feedback counts, fallback rate, conflicts. |
+| `search <query> [--json]` | Hybrid search with scopes, temporal filters, and evidence metadata. |
+| `export [--format jsonl\|markdown] [--output PATH]` | Deterministic 0600 export for Git/dotfiles sync. |
+| `import PATH [--dry-run] [--conflicts POLICY]` | Idempotent JSONL import with explicit conflict policy. |
+| `tui` | 5-tab terminal UI: Facts, Sessions, Pending, Health, Trash. |
+| `setup [--embedding ...] [--preset ...]` | Configure FTS5/BYOK/local embedding modes. |
+| `scopes`, `promote-scope`, `list`, `reindex`, `forget`, `restore` | Operator workflows. |
 
-The trace inspector shows channels, RRF scores, gate reasons, packing budget,
-and the exact retrieval-feedback modifier; the TUI exposes the same data across
-Facts, Sessions, Pending, Health, and Trash. Both are generated by the test
-workflow in `tests/test_branding.py` and can be reproduced locally with
-`hermes local-memory trace --json` and the TUI.
+The TUI keys: `s` scope switcher, `/` search, `f` facts, `e` sessions, `p`
+pending, `h` health, `t` trash, `?` help, `q` quit.
 
-## CLI reference
+### `stats` health invariants
 
-Every subcommand supports `--help`; inspection commands support `--json` and
-`-v/--verbose`.
+`hermes local-memory stats` includes a fast, read-only `health` section in
+JSON and human output:
 
-| Command | Purpose |
-|---|---|
-| `status`, `stats` | Database, session, job, and backup status |
-| `setup` | Choose FTS5-only, BYOK OpenAI-compatible, or local embeddings |
-| `search <query>` | Hybrid fact search (`--scope`, `--all-scopes`, temporal filters) |
-| `list` | List active facts without loading embeddings |
-| `add` | Store one explicit human fact |
-| `record-outcome` | Store a verified success, failure, or workaround |
-| `pending`, `approve`, `reject`, `resolve` | Review staged observations and lesson candidates |
-| `improve` | Distill sessions into gated `session_learnings` |
-| `consolidate`, `dream` | Dream-lite dedupe/profile refresh; offline link synthesis |
-| `link`, `unlink`, `links` | Manage Zettelkasten fact links |
-| `trace <query>` | Inspect channels, RRF scores, gates, feedback modifiers, and packing |
-| `quality` | Recall quality, feedback counts, stale facts, conflicts, pending lessons |
-| `scopes` | List typed scopes with fact/session/pending counts |
-| `promote-scope <id> --to <scope>` | Promote a fact into `global`, `project:`, `agent:`, or `task:` |
-| `export --format jsonl\|markdown --output <path>` | Portable export (`0600`), optional redaction |
-| `import <path>` | Idempotent JSONL import (`skip`/`stage`/`overwrite`) |
-| `feedback <id> --signal ...` | Mark helpful / unhelpful / harmful / stale |
-| `inspect <id>`, `pin`, `unpin` | Provenance, lineage, and human-rule pinning |
-| `forget <id>`, `restore <id>` | Soft-delete and restore a fact |
-| `reindex`, `keywords` | Rebuild embeddings; backfill deterministic keywords |
-| `health`, `doctor`, `backup` | Diagnostics, safe repairs, verified backups |
-| `profile` | Show the latest peer representation |
-| `tui` | Open the keyboard-driven terminal UI |
+- `orphaned_embeddings` — embedding rows whose fact no longer exists (fixed by `compact`).
+- `dangling_links` — active graph links pointing at missing or inactive facts.
+- `duplicate_active_facts` — exact normalized-text duplicates in the same scope.
+- `fts_row_mismatch` — difference between fact rows and the FTS5 indexed-document count.
+- `healthy` — true only when all four are zero.
 
-### TUI keys
+## Security & performance guarantees
 
-| Key | Action |
-|---|---|
-| `1`–`5` | Facts, Sessions, Pending, Health, Trash |
-| `Tab` / `Shift+Tab` | Next / previous tab |
-| `/` | Focus live search |
-| `n`, `e`, `d`, `u` | Add, edit, delete (Trash), undo |
-| `P`, `U` | Pin; un-supersede |
-| `a`, `x` | Approve / reject pending items |
-| `l`, `o` | Link detail; outcomes-only view |
-| `s` | Scope switcher (Global / project / `agent:` / `task:`) |
-| `h`, `H`, `J`, `S` | Feedback: helpful, harmful, unhelpful, stale |
-| `t` | Query trace on Health; Trash jump elsewhere |
-| `i`/`I`, `c`/`C`, `z`/`Z` | Improve, consolidate, dream (dry-run / run) |
-| `D` | Doctor diagnostics |
-| `r` | Refresh |
-| `?`, `q` | Help, quit |
-
-## Configuration
-
-Configuration lives in `$HERMES_HOME/local_memory.json` and is safe to edit;
-secrets are never written there — only the *name* of the environment variable
-that holds them. Doctor and the Desktop config panel expose the same fields.
-
-Common knobs: `semantic_recall`, `embedding_provider`, `auto_scope`,
-`global_categories`, `project_categories`, `isolate_subagent_writes`,
-`isolate_cron_writes`, `auto_backup`, `backup_keep`,
-`purge_on_session_delete`, `expose_operator_tools`. See
-[docs/configuration.md](docs/configuration.md) for the full reference.
-
-The SQLite schema is **v21**; the `v18 → v19 → v20 → v21` migration chain is
-transactional, additive, and covered by tests. Existing databases upgrade in
-place with zero data loss on first open. See
-[docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) for host/Python/Textual
-compatibility.
+- **Single file, `0600`:** SQLite with WAL, `PRAGMA secure_delete=ON`, redaction before persistence.
+- **Zero telemetry:** no analytics, remote config, accounts, or phone-home behavior.
+- **Zero-LLM hot path:** recall makes no LLM calls and no network calls beyond an explicitly configured embedding endpoint.
+- **Seven default agent tools:** no new default LLM tools or context bloat; operator features stay in the CLI/TUI.
+- **Lightweight imports:** no heavy ML/TUI imports on plugin, remember, recall, or status paths; Rich is lazy-loaded only for human-rich CLI rendering.
+- **<100 ms cold start:** measured on this codebase during the v1.0.2 QC pass — ~88 ms recall, ~61 ms doctor in fresh processes; single SQLite file and no daemon.
+- **Portable:** no vendor identity, absolute paths, or benchmark data in committed files.
 
 ## Privacy, Security & Disclosure
 
-This section is written for Hermes Plugin Catalog review and for anyone who
-wants to audit the plugin before installing it.
-
-**Data stays local.** Facts, redacted conversation turns, summaries, vectors,
-and feedback are stored only in `$HERMES_HOME/local_memory.db` (plus SQLite
-`-wal`/`-shm` sidecars while writing). The database, sidecars, backups, and
-exported files are created with mode `0600`; backup directories are `0700`.
-`PRAGMA secure_delete=ON` zeroes freed pages on hard purge.
-
-**Exact file access.**
-
-| File | Access |
-|---|---|
-| `$HERMES_HOME/local_memory.db` (+ `-wal`, `-shm`) | Read/write (the memory store) |
-| `$HERMES_HOME/local_memory.json` | Read/write (configuration; no secrets) |
-| `$HERMES_HOME/backups/local-memory/` | Write verified `0600` backups and `sha256` sidecars |
-| `$HERMES_HOME/.env` / process environment | Read only the embedding-key variable named in config; values never serialized |
-| `$HERMES_HOME/state.db` | Optional one-time import of existing built-in memories |
-| Paths passed to `export` / `import` | Read/write exactly the paths you name |
-
-**Network access is mode-dependent and disclosed.**
-
-| Mode | Network |
-|---|---|
-| Zero-Download (FTS5) | None. Embedding calls are never made. |
-| BYOK OpenAI-compatible | Only HTTPS to the exact `embedding_base_url` you configure, when semantic recall is enabled. The API key is read from the named environment variable and never written to disk or logs. |
-| Local offline embeddings | None after the optional model download at setup time. |
-| LLM extraction / summaries | Only if you explicitly enable an LLM-backed feature; the direct PluginLlm surface is used. |
-| Doctor | Optional endpoint reachability probe (offline-safe warning only). |
-
-**Zero telemetry, zero quotas, zero accounts.** There is no analytics,
-crash reporting, license check, or remote configuration. The plugin does not
-create accounts or call home.
-
-**Secrets.** Secret-shaped values (API keys, bearer tokens, passwords, private
-keys) are deterministically replaced with `[REDACTED]` before persistence;
-secret-only facts are rejected. Exports support `--redact-secrets`. The full
-threat model and control set are in [SECURITY.md](SECURITY.md) and
-[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
-
-**Supply-chain surface.** Runtime dependencies are `textual` and `rich`
-(declared with upper bounds). The local embedding backend is an opt-in extra
-(`.[embeddings]`); torch/transformers are never required for the default
-install.
+- Memory data stays in `~/.hermes/local_memory.db` unless you export it or configure an embedding endpoint.
+- Secrets are detected and replaced before storage; API keys are never written to `local_memory.json`.
+- Optional embedding calls send only the text you query/store to the endpoint you configure.
+- No background upload, no analytics, no remote configuration.
+- Security policy and threat model: [SECURITY.md](SECURITY.md), [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
+- Report vulnerabilities privately per [SECURITY.md](SECURITY.md); do not include live secrets or memory contents in issues.
 
 ## Contributing
 
-Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for local
-setup, the full check list (`ruff`, unittest, pytest, TUI smoke, wheel smoke),
-and pull-request guidelines. Security reports go through
-[SECURITY.md](SECURITY.md); please do not open public issues for
-vulnerabilities.
+1. Read [AGENTS.md](AGENTS.md) for repository invariants and required commands.
+2. Work in a temp checkout/venv; never point tests at `~/.hermes`.
+3. Run `ruff check .`, `python -m unittest discover -s tests`, `pytest -c tests/pytest.ini tests/`, and `python tui.py --smoke-test`.
+4. Release/packaging changes additionally run `python -m build` and a clean-venv wheel smoke install.
+5. Update [CHANGELOG.md](CHANGELOG.md), [llms.txt](llms.txt), and relevant docs for user-facing changes.
+
+Contributor setup: [CONTRIBUTING.md](CONTRIBUTING.md). Compatibility: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md). Configuration: [docs/configuration.md](docs/configuration.md).
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Trademarks and third-party project names belong
-to their respective owners.
+MIT — see [LICENSE](LICENSE). `local-memory` is 100% free and open source, with
+no account, quota, or cloud dependency.

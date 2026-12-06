@@ -282,6 +282,18 @@ class BrandingTests(unittest.TestCase):
         self.assertIn("Reporting a vulnerability", security)
         self.assertIn("No telemetry", security.replace("no telemetry", "No telemetry"))
 
+    def test_public_docs_have_no_repository_placeholders(self) -> None:
+        for relative in (
+            "README.md",
+            "llms.txt",
+            "AGENTS.md",
+            "CONTRIBUTING.md",
+            "docs/RECIPES.md",
+        ):
+            text = (ROOT / relative).read_text(encoding="utf-8")
+            self.assertNotIn("<repo" + "-url>", text, relative)
+            self.assertNotIn("YOUR-REPO", text, relative)
+
     def test_public_docs_contain_no_personal_paths_or_internal_benchmarks(self) -> None:
         public_docs = [
             ROOT / "README.md",
