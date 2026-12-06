@@ -83,26 +83,52 @@ class BrandingTests(unittest.TestCase):
         self.assertIn("HOT PATH", pipeline)
         self.assertIn("COLD PATH", pipeline)
 
-    def test_social_preview_is_1280_by_640(self) -> None:
-        social = (ROOT / "assets" / "social-preview.svg").read_text(
-            encoding="utf-8"
-        )
+    def test_social_preview_is_flagship_1280_by_640(self) -> None:
+        import xml.etree.ElementTree as ET
+
+        path = ROOT / "assets" / "social-preview.svg"
+        social = path.read_text(encoding="utf-8")
+        ET.parse(path)  # valid XML/SVG
         self.assertIn('viewBox="0 0 1280 640"', social)
         self.assertIn('width="1280"', social)
         self.assertIn('height="640"', social)
-        self.assertIn("local-memory", social)
-        self.assertIn("One SQLite file, zero cloud", social)
-        self.assertIn("100% Free", social)
-        self.assertIn("Zero Telemetry", social)
-        self.assertIn("Deterministic Hot-Path", social)
-        # The social card icon is the exact same 3-layer design as icon.svg.
+        # Canvas: warm Gruvbox background, no outer border frame.
+        self.assertIn('fill="#1d2021"', social)
+        self.assertIn("#282828", social)
+        self.assertIn("#3c3836", social)
+        self.assertNotIn('<rect x="24"', social)
+        # Exact 3-layer borderless logo.
         self.assertIn('<path d="M 28 75 L 28 87 A 36 11 0 0 0 100 87 ', social)
         self.assertIn('fill="#504945"', social)
         self.assertIn('fill="#A89A85"', social)
         self.assertIn('fill="#fabd2f"', social)
-        self.assertIn('rx="34.75" ry="10.25"', social)
         self.assertIn('<circle cx="82" cy="41" r="3.5" fill="#fe8019"/>', social)
-        self.assertNotIn("Q60 66", social)
+        # Left column copy.
+        self.assertIn("local-memory", social)
+        self.assertIn(
+            "Local-first persistent memory for Hermes Agent", social
+        )
+        for pill in (
+            "MIT · 100% Free",
+            "Single SQLite · Zero Cloud",
+            "Zero-LLM Hot Path",
+        ):
+            self.assertIn(pill, social)
+        # Right column terminal trace card.
+        self.assertIn("hermes local-memory trace", social)
+        for line in (
+            'hermes local-memory trace "deploy staging"',
+            "mode: hybrid (fts5 + vector + graph + temporal)",
+            "Staging deploys via systemd on port 8080",
+            "Never run destructive migrations without backup",
+            "hot-path: 4.2ms · llm calls: 0 · db: 0600 WAL",
+        ):
+            self.assertIn(line, social)
+        for dot in ("#fb4934", "#fabd2f", "#b8bb26"):
+            self.assertIn(dot, social)
+        user_root = "/" + "Users/"
+        self.assertNotIn(user_root, social)
+        self.assertNotIn("/tmp", social)
 
     def test_readme_public_debut_header(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
@@ -222,8 +248,20 @@ class BrandingTests(unittest.TestCase):
             "## 2. Local Semantic Search via Ollama",
             "## 3. BYOK Cloud OpenAI-Compatible",
             "## 4. Subagent & Cron Memory Isolation",
+            "## 5. Git / Dotfiles Sync",
         ):
             self.assertIn(heading, recipes)
+        for provider in (
+            "OpenRouter",
+            "OpenAI",
+            "Gemini",
+            "Voyage",
+            "Cohere",
+            "Jina",
+            "Mistral",
+        ):
+            self.assertIn(provider, recipes)
+            self.assertIn(provider, llms)
         for recipe in (llms, agents, recipes):
             user_root = "/" + "Users/"
             self.assertNotIn(user_root, recipe)

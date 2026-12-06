@@ -31,7 +31,7 @@ from concurrent.futures import TimeoutError as FuturesTimeoutError
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 try:  # package import from the provider
     from .summarization import build_session_index_text
@@ -76,14 +76,42 @@ EMBEDDING_PRESETS: dict[str, dict[str, Any]] = {
         "label": "Voyage AI",
         "base_url": "https://api.voyageai.com/v1",
         "api_key_env": "VOYAGE_API_KEY",
-        "model": "voyage-3",
+        "model": "voyage-3.5",
         "keyless": False,
     },
     "gemini": {
         "label": "Google Gemini",
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
         "api_key_env": "GEMINI_API_KEY",
-        "model": "text-embedding-004",
+        "model": "gemini-embedding-001",
+        "keyless": False,
+    },
+    "cohere": {
+        "label": "Cohere",
+        "base_url": "https://api.cohere.ai/compatibility/v1",
+        "api_key_env": "COHERE_API_KEY",
+        "model": "embed-v4.0",
+        "keyless": False,
+    },
+    "mistral": {
+        "label": "Mistral AI",
+        "base_url": "https://api.mistral.ai/v1",
+        "api_key_env": "MISTRAL_API_KEY",
+        "model": "mistral-embed",
+        "keyless": False,
+    },
+    "together": {
+        "label": "Together AI",
+        "base_url": "https://api.together.xyz/v1",
+        "api_key_env": "TOGETHER_API_KEY",
+        "model": "BAAI/bge-large-en-v1.5",
+        "keyless": False,
+    },
+    "fireworks": {
+        "label": "Fireworks AI",
+        "base_url": "https://api.fireworks.ai/inference/v1",
+        "api_key_env": "FIREWORKS_API_KEY",
+        "model": "nomic-ai/nomic-embed-text-v1.5",
         "keyless": False,
     },
     "ollama": {
@@ -135,7 +163,12 @@ _PRESET_ALIASES = {
     "ark": "modelark",
     "byteplus": "modelark",
     "google": "gemini",
+    "google-gemini": "gemini",
     "local": "custom",
+    "together-ai": "together",
+    "fireworks-ai": "fireworks",
+    "mistral-ai": "mistral",
+    "cohere-ai": "cohere",
 }
 
 
@@ -149,6 +182,33 @@ def normalize_embedding_provider(value: Any) -> str:
 def normalize_embedding_preset(value: Any) -> str:
     raw = str(value or "").strip().lower()
     return _PRESET_ALIASES.get(raw, raw if raw in EMBEDDING_PRESETS else "")
+
+
+_KEYLESS_PROVIDERS = frozenset({"ollama", "lmstudio", "custom", "vllm"})
+
+
+def embedding_requires_key(config: Mapping[str, Any]) -> bool:
+    """True when the active embedding backend needs an API key.
+
+    Keyless presets (Ollama/LM Studio/custom/vLLM) normalize to
+    ``openai_compatible``; the preset must win over the generic provider name so
+    a local no-key setup never reports a missing key in ``doctor``/``trace``.
+    """
+
+    raw_provider = str(config.get("embedding_provider") or "").strip().lower()
+    if raw_provider in _KEYLESS_PROVIDERS:
+        # Legacy configs may name ollama/lmstudio/custom/vllm directly.
+        return False
+    provider = normalize_embedding_provider(config.get("embedding_provider"))
+    if provider in {"none", "hash", "local-hash", "huggingface"}:
+        return False
+    preset = normalize_embedding_preset(config.get("embedding_preset"))
+    spec = EMBEDDING_PRESETS.get(preset, {})
+    if spec.get("keyless"):
+        return False
+    if provider in _KEYLESS_PROVIDERS:
+        return False
+    return True
 
 
 def _read_dotenv_value(path: str | Path, key: str) -> str:

@@ -1,23 +1,77 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="local-memory social preview">
-  <rect width="1280" height="640" fill="#282828"/>
-  <rect x="24" y="24" width="1232" height="592" rx="26" fill="none" stroke="#3c3836" stroke-width="2"/>
-  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
-    <g transform="translate(71 125) scale(2.2)">
+  <defs>
+    <radialGradient id="warm-glow" cx="0.28" cy="0.42" r="0.62">
+      <stop offset="0" stop-color="#3c3836" stop-opacity="0.75"/>
+      <stop offset="0.55" stop-color="#282828" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#1d2021" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="card-sheen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#282828"/>
+      <stop offset="1" stop-color="#1d2021"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#282828" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <!-- Canvas: full-bleed Gruvbox background, subtle grid + warm glow, no border frame. -->
+  <rect width="1280" height="640" fill="#1d2021"/>
+  <rect width="1280" height="640" fill="url(#grid)" opacity="0.55"/>
+  <rect width="1280" height="640" fill="url(#warm-glow)"/>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">
+    <!-- LEFT COLUMN (~55%): exact 3-layer borderless logo, wordmark, subtitle, pills. -->
+    <g transform="translate(78 64) scale(2.35)" aria-label="local-memory logo">
       <path d="M 28 75 L 28 87 A 36 11 0 0 0 100 87 L 100 75 A 36 11 0 0 1 28 75 Z" fill="#504945"/>
       <path d="M 28 58 L 28 70 A 36 11 0 0 0 100 70 L 100 58 A 36 11 0 0 1 28 58 Z" fill="#A89A85"/>
       <path d="M 28 41 L 28 53 A 36 11 0 0 0 100 53 L 100 41 A 36 11 0 0 1 28 41 Z" fill="#fabd2f"/>
       <ellipse cx="64" cy="41" rx="34.75" ry="10.25" fill="#282828" stroke="#fabd2f" stroke-width="2.5"/>
       <circle cx="82" cy="41" r="3.5" fill="#fe8019"/>
     </g>
-    <text x="432" y="272" fill="#fabd2f" font-size="86" font-weight="700">local-memory</text>
-    <text x="436" y="332" fill="#ebdbb2" font-size="27">Local-first persistent memory for Hermes Agent</text>
-    <text x="436" y="370" fill="#83a598" font-size="24">One SQLite file, zero cloud</text>
-    <circle cx="470" cy="520" r="7" fill="#b8bb26"/>
-    <text x="492" y="527" fill="#b8bb26" font-size="22" font-weight="700">100% Free &amp; MIT</text>
-    <circle cx="748" cy="520" r="7" fill="#83a598"/>
-    <text x="770" y="527" fill="#83a598" font-size="22" font-weight="700">Zero Telemetry</text>
-    <circle cx="1006" cy="520" r="7" fill="#d3869b"/>
-    <text x="1028" y="527" fill="#d3869b" font-size="22" font-weight="700">Deterministic Hot-Path</text>
-    <text x="436" y="176" fill="#504945" font-size="20">local-first · MIT · SQLite · Hermes Agent</text>
+
+    <text x="80" y="352" fill="#ebdbb2" font-size="78" font-weight="700" letter-spacing="-2">local-memory</text>
+    <text x="83" y="400" fill="#a89984" font-size="19">Local-first persistent memory for Hermes Agent</text>
+
+    <!-- High-contrast Gruvbox pill badges -->
+    <g font-size="17" font-weight="700">
+      <rect x="80" y="438" width="214" height="46" rx="23" fill="#282828" stroke="#b8bb26" stroke-width="2"/>
+      <text x="103" y="468" fill="#b8bb26">MIT · 100% Free</text>
+
+      <rect x="312" y="438" width="318" height="46" rx="23" fill="#282828" stroke="#83a598" stroke-width="2"/>
+      <text x="335" y="468" fill="#83a598">Single SQLite · Zero Cloud</text>
+
+      <rect x="80" y="500" width="278" height="46" rx="23" fill="#282828" stroke="#fabd2f" stroke-width="2"/>
+      <text x="103" y="530" fill="#fabd2f">Zero-LLM Hot Path</text>
+    </g>
+
+    <text x="82" y="596" fill="#665c54" font-size="17">MIT licensed · zero telemetry · one file you own</text>
+
+    <!-- RIGHT COLUMN (~45%): Gruvbox terminal window with a realistic trace. -->
+    <g>
+      <rect x="668" y="92" width="560" height="454" rx="18" fill="url(#card-sheen)" stroke="#3c3836" stroke-width="2"/>
+      <!-- title bar -->
+      <circle cx="702" cy="127" r="7" fill="#fb4934"/>
+      <circle cx="728" cy="127" r="7" fill="#fabd2f"/>
+      <circle cx="754" cy="127" r="7" fill="#b8bb26"/>
+      <text x="782" y="134" fill="#a89984" font-size="17">hermes local-memory trace</text>
+      <line x1="668" y1="158" x2="1228" y2="158" stroke="#3c3836" stroke-width="1.5"/>
+
+      <g font-size="15">
+        <text x="698" y="204" fill="#b8bb26">$</text>
+        <text x="716" y="204" fill="#ebdbb2">hermes local-memory trace "deploy staging"</text>
+
+        <text x="698" y="252" fill="#83a598">mode: hybrid (fts5 + vector + graph + temporal)</text>
+
+        <text x="698" y="300" fill="#fabd2f">1. [0.94]</text>
+        <text x="788" y="300" fill="#ebdbb2">Staging deploys via systemd on port 8080</text>
+
+        <text x="698" y="348" fill="#fabd2f">2. [0.87]</text>
+        <text x="788" y="348" fill="#ebdbb2">Never run destructive migrations without backup</text>
+
+        <text x="698" y="420" fill="#a89984">hot-path: 4.2ms · llm calls: 0 · db: 0600 WAL</text>
+      </g>
+
+      <text x="698" y="486" fill="#504945" font-size="15">fts5 · vector · graph · temporal → RRF → gates → trace</text>
+    </g>
   </g>
 </svg>

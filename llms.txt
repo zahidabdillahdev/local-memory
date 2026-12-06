@@ -46,9 +46,9 @@ Rules of thumb:
   It is faster to set up, private, and needs no model or key.
 - If the user already runs Ollama: the **Ollama** preset is the cheapest
   semantic option and needs no key.
-- If the user names a vendor (OpenRouter, OpenAI, ModelArk, Jina, Voyage,
-  Gemini, LM Studio, vLLM): use **BYOK** with that preset and an
-  environment-variable key.
+- If the user names a vendor (OpenRouter, OpenAI, Gemini, Voyage, Cohere,
+  Jina, Mistral, Together, Fireworks, LM Studio, vLLM): use **BYOK** with that
+  preset and an environment-variable key.
 - Only suggest **Local HF** when the user explicitly wants fully air-gapped
   semantic search and accepts the download.
 
@@ -74,17 +74,29 @@ Expected fresh-install doctor: `status` is `ok` or `warn`, **`0 fail`**, with
 
 ## Non-interactive configuration
 
+Named presets fill the endpoint, a suggested model, and the key-variable name;
+the key itself is read from the environment or `$HERMES_HOME/.env` and never
+stored in config or logs.
+
 ```bash
 # Ollama (keyless, local)
 hermes local-memory setup --embedding=openai-compatible --preset=ollama \
   --model=nomic-embed-text --yes
 
-# BYOK cloud — export the key first; never inline or echo $OPENROUTER_API_KEY
-export OPENROUTER_API_KEY="..."  # value stays in the user's environment/.env
+# BYOK cloud — never inline or echo $OPENROUTER_API_KEY values
+export OPENROUTER_API_KEY="..."
 hermes local-memory setup --embedding=openai-compatible \
   --preset=openrouter --model=openai/text-embedding-3-small
 
-# Alternative explicit endpoint (custom/vLLM/LM Studio)
+# Same shape for the other mainstream presets:
+#   --preset=openai    --model=text-embedding-3-small     OPENAI_API_KEY
+#   --preset=gemini    --model=gemini-embedding-001       GEMINI_API_KEY
+#   --preset=voyage    --model=voyage-3.5                 VOYAGE_API_KEY
+#   --preset=cohere    --model=embed-v4.0                  COHERE_API_KEY
+#   --preset=jina      --model=jina-embeddings-v3          JINA_API_KEY
+#   --preset=mistral   --model=mistral-embed               MISTRAL_API_KEY
+
+# Alternative explicit endpoint (custom/vLLM/LM Studio/Together/Fireworks)
 hermes local-memory setup --embedding=openai-compatible \
   --base-url=http://127.0.0.1:1234/v1 --model=my-embedding-model --yes
 
@@ -108,6 +120,14 @@ hermes local-memory tui               # 5-tab UI
 hermes local-memory export --format jsonl --output ./memory-export.jsonl
 ```
 
+Back up/sync to Git or dotfiles deterministically:
+
+```bash
+hermes local-memory export --format jsonl --output ./local-memory.jsonl
+# commit ./local-memory.jsonl (0600, no keys); on another machine:
+hermes local-memory import ./local-memory.jsonl   # idempotent; conflicts stage
+```
+
 ## Troubleshooting tree (from `doctor --json` "checks")
 
 - `embedding:status` = `missing_dependencies` **and** `package:torch` = `fail`
@@ -119,6 +139,10 @@ hermes local-memory export --format jsonl --output ./memory-export.jsonl
 - `embedding:status` = `missing_api_key` → export the variable named in
   `embedding_api_key_env` (e.g. `OPENROUTER_API_KEY`) or add it to
   `$HERMES_HOME/.env`, then re-run `setup` and `doctor`. Never print the value.
+- `embedding:status` = `dimension_mismatch` → the stored vectors were built
+  with a different model/dimension. Run
+  `hermes local-memory reindex --force`; facts, history, and links are
+  preserved (only vectors are rebuilt).
 - `embedding:status` = `endpoint_error` / `embedding:reachability` = `warn` →
   start Ollama/LM Studio/vLLM, or check the exact base URL; FTS5 recall keeps
   working meanwhile.

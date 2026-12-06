@@ -134,7 +134,9 @@ Use the setup command rather than hand-editing JSON:
 
 ```bash
 hermes local-memory setup --embedding=fts-only --yes
-hermes local-memory setup --embedding=openai-compatible --preset=jina --model=jina-embeddings-v3
+hermes local-memory setup --embedding=openai-compatible --preset=openai
+hermes local-memory setup --embedding=openai-compatible --preset=gemini
+hermes local-memory setup --embedding=openai-compatible --preset=ollama
 hermes local-memory setup --embedding=huggingface   # consent required
 ```
 
@@ -161,11 +163,14 @@ hermes local-memory setup --embedding=huggingface   # consent required
 }
 ```
 
-Presets fill `embedding_base_url` and `embedding_api_key_env`: `openrouter`,
-`modelark`, `openai`, `jina`, `voyage`, `gemini`, `ollama`, `lmstudio`, and
-`custom`. Explicit values always win. `embedding_dimensions: 0` lets the
-endpoint decide. Ollama/LM Studio are keyless. A 4xx/5xx/network failure or the
-interactive deadline falls back to FTS5.
+Presets fill `embedding_base_url`, a suggested model, and
+`embedding_api_key_env`: `openrouter`, `openai`, `gemini`, `voyage`, `cohere`,
+`jina`, `mistral`, `together`, `fireworks`, `ollama`, `lmstudio`, and `custom`.
+The legacy `modelark`/`byteplus` multimodal path remains supported. Explicit
+values always win. `embedding_dimensions: 0` lets the endpoint decide.
+Ollama/LM Studio are keyless. A 4xx/5xx/network failure, an unset key, or the
+interactive deadline falls back to FTS5 + temporal + graph without crashing;
+the reason is visible in `trace` and `quality`.
 
 ### Local Qwen3
 
@@ -211,8 +216,10 @@ OpenAI-compatible ModelArk `/embeddings` endpoint, set
 The active `(provider, model, dimensions)` fingerprint is stored in the v20
 `meta` table. If stored vectors disagree with the configured width, vector
 scoring is skipped, FTS5 recall continues, and `doctor` reports
-`dimension_mismatch`. Run `hermes local-memory reindex --force` after changing
-models or dimensions; reindex clears the old vectors and updates the
+`dimension_mismatch` with the exact fix. Run
+`hermes local-memory reindex --force` after changing models or dimensions; it
+rebuilds only vectors and preserves facts, history, and links. Reindex clears
+the old vectors and updates the
 fingerprint without a schema migration.
 
 ## Extraction and consolidation

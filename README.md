@@ -52,14 +52,14 @@ troubleshooting tree, and agent safety rules. Copy-paste prompt:
 
 - [llms.txt](llms.txt) — agent onboarding: modes, commands, verification, troubleshooting, safety.
 - [AGENTS.md](AGENTS.md) — repository invariants and commands for coding agents.
-- [docs/RECIPES.md](docs/RECIPES.md) — copy-paste recipes for offline FTS5, Ollama, BYOK cloud, and subagent/cron isolation.
+- [docs/RECIPES.md](docs/RECIPES.md) — copy-paste recipes for offline FTS5, Ollama, BYOK cloud, subagent/cron isolation, and Git/dotfiles sync.
 
 ## Choose Your Mode in 10 Seconds
 
 | Mode | Downloads | API keys | Works offline | Best for |
 |---|---|---|---|---|
 | **Zero-Download**<br/>FTS5 + temporal + graph | 0 MB | 0 | ✅ 100% | Default. Fast, private lexical + graph recall with zero setup. |
-| **BYOK OpenAI-Compatible**<br/>`/v1/embeddings` | 0 MB | Your provider key | ❌ (needs endpoint) | Semantic recall with OpenRouter, ModelArk, OpenAI, Ollama, vLLM, or LM Studio. |
+| **BYOK OpenAI-Compatible**<br/>`/v1/embeddings` | 0 MB | Your provider key | ❌ (needs endpoint) | Semantic recall with OpenRouter, OpenAI, Gemini, Voyage, Cohere, Jina, Mistral, or local Ollama. Any OpenAI-compatible endpoint also works. |
 | **Local Offline Embeddings**<br/>optional Qwen3 model | Model download | 0 | ✅ 100% | Fully air-gapped semantic search when lexical recall is not enough. |
 
 Switch modes at any time with `hermes local-memory setup`. The database and
@@ -86,6 +86,33 @@ hermes local-memory status
 hermes local-memory tui
 ```
 
+### Provider presets
+
+`hermes local-memory setup --embedding=openai-compatible --preset=<name>` fills
+the endpoint, a suggested model, and the API-key variable name. Keys are read
+from the environment (or `$HERMES_HOME/.env`); configuration stores only the
+variable *name*.
+
+| Preset | Endpoint | Suggested model | Key env |
+|---|---|---|---|
+| `openrouter` | `https://openrouter.ai/api/v1` | `openai/text-embedding-3-small` | `OPENROUTER_API_KEY` |
+| `openai` | `https://api.openai.com/v1` | `text-embedding-3-small` (or `-3-large`) | `OPENAI_API_KEY` |
+| `gemini` | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-embedding-001` (or `text-embedding-004`) | `GEMINI_API_KEY` |
+| `voyage` | `https://api.voyageai.com/v1` | `voyage-3.5` (or `voyage-code-3`) | `VOYAGE_API_KEY` |
+| `cohere` | `https://api.cohere.ai/compatibility/v1` | `embed-v4.0` | `COHERE_API_KEY` |
+| `jina` | `https://api.jina.ai/v1` | `jina-embeddings-v3` | `JINA_API_KEY` |
+| `mistral` | `https://api.mistral.ai/v1` | `mistral-embed` | `MISTRAL_API_KEY` |
+| `ollama` | `http://127.0.0.1:11434/v1` | `nomic-embed-text` (or `bge-m3`) | none (local) |
+
+`together`, `fireworks`, `lmstudio`, and any custom OpenAI-compatible
+endpoint work through the same flags; pass `--model`/`--base-url` to override
+the preset defaults. Override a preset's model with `--model <id>`.
+
+If the endpoint is unreachable, times out, or has no key, recall falls back
+deterministically to FTS5 + temporal + graph and names the reason in `trace` /
+`quality`. After changing models, a dimension mismatch is reported by `doctor`
+with the exact `reindex --force` fix; facts, history, and links are preserved.
+
 For a checkout-based development setup:
 
 ```bash
@@ -110,7 +137,7 @@ flowchart LR
     subgraph Modes["3 pluggable retrieval modes"]
         direction TB
         M1["Zero-Download<br/>FTS5 + temporal + graph"]
-        M2["BYOK /v1/embeddings<br/>OpenRouter · ModelArk · OpenAI · Ollama · vLLM · LM Studio"]
+        M2["BYOK /v1/embeddings<br/>OpenRouter · OpenAI · Gemini · Voyage · Cohere · Jina · Mistral · Ollama"]
         M3["Local offline embeddings<br/>optional Qwen3 · air-gapped"]
     end
     DB[("SQLite file<br/>WAL · 0600<br/>facts · events · summaries<br/>FTS5 · vectors · feedback")]
@@ -191,6 +218,13 @@ Full-size diagram: [assets/pipeline.svg](assets/pipeline.svg).
   and surface in trace and quality.
 - **5-tab TUI.** Facts, Sessions, Pending, Health, Trash — with scope switcher,
   link/outcome detail, trace inspector, doctor pane, and quick feedback keys.
+- **Graceful fallback, safe model switches.** If a BYOK/Ollama endpoint is
+  unreachable, times out, or has no key, recall deterministically falls back to
+  FTS5 + temporal + graph; `trace`/`quality` name the fallback reason. A
+  dimension mismatch after switching models is flagged by `doctor` with the
+  exact `reindex --force` fix while facts, history, and links stay intact.
+- **Portable sync.** Deterministic JSONL export/import keeps a Git or dotfiles
+  backup in sync (see [docs/RECIPES.md](docs/RECIPES.md)).
 - **Previewable and inspectable.** The screenshots below are real headless
   captures rendered from a seeded temporary database: no mockups, no personal
   data.

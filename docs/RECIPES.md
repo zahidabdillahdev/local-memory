@@ -97,7 +97,7 @@ hermes local-memory doctor --json
 hermes local-memory reindex
 ```
 
-Other presets take the same shape:
+Other mainstream presets take the same shape (suggested defaults shown):
 
 ```bash
 # OpenAI
@@ -105,11 +105,36 @@ export OPENAI_API_KEY="..."
 hermes local-memory setup --embedding=openai-compatible \
   --preset=openai --model=text-embedding-3-small
 
-# BytePlus ModelArk
-export ARK_API_KEY="..."
+# Google Gemini (OpenAI-compatible endpoint)
+export GEMINI_API_KEY="..."
 hermes local-memory setup --embedding=openai-compatible \
-  --preset=modelark --model=<your-endpoint-model-id>
+  --preset=gemini --model=gemini-embedding-001
+
+# Voyage AI
+export VOYAGE_API_KEY="..."
+hermes local-memory setup --embedding=openai-compatible \
+  --preset=voyage --model=voyage-3.5
+
+# Cohere
+export COHERE_API_KEY="..."
+hermes local-memory setup --embedding=openai-compatible \
+  --preset=cohere --model=embed-v4.0
+
+# Jina AI
+export JINA_API_KEY="..."
+hermes local-memory setup --embedding=openai-compatible \
+  --preset=jina --model=jina-embeddings-v3
+
+# Mistral
+export MISTRAL_API_KEY="..."
+hermes local-memory setup --embedding=openai-compatible \
+  --preset=mistral --model=mistral-embed
 ```
+
+Legacy/other providers keep working through the same OpenAI-compatible path:
+`--preset=modelark`, `--preset=together`, `--preset=fireworks`, or any
+`--base-url` endpoint. See `hermes local-memory setup --help` for the full
+preset list.
 
 Custom endpoint (vLLM, LM Studio, any OpenAI-compatible server):
 
@@ -172,3 +197,47 @@ To deliberately disable isolation for a session kind (only if your automation
 should write directly into primary memory), edit `local_memory.json` and set
 the relevant key to `false`; this preserves all existing scopes and facts.
 Keep the file `0600`.
+
+---
+
+## 5. Git / Dotfiles Sync (Deterministic JSONL Export/Import)
+
+Keep a portable, reviewable copy of your memory in a private dotfiles repo and
+restore it on another machine. JSONL is lossless, deterministic, and idempotent
+to re-import: exact duplicates are skipped, and conflicts stage into Pending by
+default instead of overwriting active facts. Exports are `0600` and values are
+already redacted at capture time; never commit API keys or `.env` files.
+
+```bash
+# Export from the current machine (facts, links, outcomes, lessons)
+hermes local-memory export --format jsonl --output ./dotfiles/local-memory.jsonl
+
+# Inspect and commit only the export (private repo recommended)
+ls -l ./dotfiles/local-memory.jsonl        # should be -rw------- (0600)
+git -C ./dotfiles add local-memory.jsonl
+git -C ./dotfiles commit -m "memory backup $(date -u +%Y-%m-%d)"
+
+# On another machine: dry-run first, then import
+hermes local-memory import ./dotfiles/local-memory.jsonl --dry-run
+hermes local-memory import ./dotfiles/local-memory.jsonl
+hermes local-memory doctor --json          # 0 fail expected
+```
+
+Useful variants:
+
+```bash
+# One scope only, including superseded history
+hermes local-memory export --format jsonl --output ./dotfiles/memory-alpha.jsonl \
+  --scope git:my-repo-1a2b3c4d --include-deleted --include-learnings
+
+# Human-readable archive (Markdown) for diff review in Git
+hermes local-memory export --format markdown --output ./dotfiles/local-memory.md
+
+# Re-import after edits: --conflict-policy skip|stage|overwrite (default stage)
+hermes local-memory import ./dotfiles/local-memory.jsonl --conflict-policy skip
+```
+
+Round-trip guarantees: facts, temporal metadata, scopes, links, outcomes, and
+session learnings are preserved; the second import of the same file imports
+nothing (`skipped_duplicate`). Run `hermes local-memory backup` first if you are
+testing import options against a populated profile.

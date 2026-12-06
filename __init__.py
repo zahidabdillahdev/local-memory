@@ -2296,16 +2296,23 @@ class LocalMemoryProvider(MemoryProvider):
         )
         query_vector = self._embed_query(normalized)
         embedding_status = self._embedding_status()
+        try:
+            from .doctor import embedding_fallback_reason
+        except ImportError:
+            from doctor import embedding_fallback_reason
         fallback = ""
-        if query_vector is None and embedding_status == "ready":
-            last_error = str(self._embedding_last_error or "").lower()
-            fallback = (
-                "fts_fallback_timeout"
-                if "deadline" in last_error or "timed out" in last_error
-                else "fts_fallback_error"
-            )
-        if query_vector is None and embedding_status == "fts_only":
-            fallback = "fts_only"
+        if query_vector is None:
+            if embedding_status == "ready":
+                last_error = str(self._embedding_last_error or "").lower()
+                fallback = (
+                    "fts_fallback_timeout"
+                    if "deadline" in last_error or "timed out" in last_error
+                    else "fts_fallback_error"
+                )
+            elif embedding_status == "fts_only":
+                fallback = "fts_only"
+            else:
+                fallback = embedding_fallback_reason(embedding_status)
         weights = {
             "vector": float(self._config.get("hybrid_vector_weight", 0.45)),
             "bm25": float(self._config.get("hybrid_bm25_weight", 0.30)),
@@ -2500,6 +2507,7 @@ class LocalMemoryProvider(MemoryProvider):
                 "status": embedding_status,
                 "used": bool(query_vector),
                 "fallback": fallback,
+                "fallback_reason": fallback,
                 "model": getattr(self._embedder, "model", ""),
                 "latency_ms": round(
                     float(fact_diag.get("embed_ms") or 0.0), 3

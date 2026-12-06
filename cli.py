@@ -26,7 +26,12 @@ try:
     )
     from .consolidation import Consolidator
     from .distill import Distiller, DistillOptions, _since_cutoff
-    from .doctor import apply_repairs, build_repair_plan, collect_checks
+    from .doctor import (
+        apply_repairs,
+        build_repair_plan,
+        collect_checks,
+        embedding_fallback_reason,
+    )
     from .dream import Dreamer
     from .embeddings import (
         EMBEDDING_PRESETS,
@@ -94,7 +99,12 @@ except ImportError:  # direct import from the plugin directory
     )
     from consolidation import Consolidator
     from distill import Distiller, DistillOptions, _since_cutoff
-    from doctor import apply_repairs, build_repair_plan, collect_checks
+    from doctor import (
+        apply_repairs,
+        build_repair_plan,
+        collect_checks,
+        embedding_fallback_reason,
+    )
     from dream import Dreamer
     from embeddings import (
         EMBEDDING_PRESETS,
@@ -552,6 +562,23 @@ def _quality(args: argparse.Namespace) -> int:
             all_scopes=scope_ids is None,
         )
         result["pipeline_runs"] = store.pipeline_summary(limit=20)["by_kind"]
+        try:
+            from .doctor import _embedding_status
+        except ImportError:
+            from doctor import _embedding_status
+        embedding_status, embedding_details = _embedding_status(
+            config, db_path=store.db_path
+        )
+        result["embedding_status"] = embedding_status
+        result["fallback_reason"] = (
+            "" if embedding_status == "ready"
+            else embedding_fallback_reason(embedding_status)
+        )
+        result["embedding"] = {
+            "status": embedding_status,
+            "fallback_reason": result["fallback_reason"],
+            "details": embedding_details,
+        }
         if getattr(args, "json", False):
             print_json(result)
         else:
@@ -566,7 +593,9 @@ def _quality(args: argparse.Namespace) -> int:
                 f"lesson_candidates={result['pending_session_learnings']} "
                 f"feedback_helpful={result['helpful_count']} "
                 f"feedback_harmful={result['harmful_count']} "
-                f"feedback_stale={result['flagged_stale_count']}"
+                f"feedback_stale={result['flagged_stale_count']} "
+                f"embedding={result['embedding_status']} "
+                f"fallback={result['fallback_reason'] or '-'}"
             )
         return 0
     finally:
@@ -678,6 +707,21 @@ def _trace(args: argparse.Namespace) -> int:
         fact_id_data = None
         if args.fact_id is not None:
             fact_id_data = store.fact_lineage(int(args.fact_id))
+        fallback_reason = ""
+        if query_vector is None:
+            if embed_error:
+                lowered = embed_error.lower()
+                fallback_reason = (
+                    "fts_fallback_timeout"
+                    if "deadline" in lowered or "timed out" in lowered
+                    else "fts_fallback_error"
+                )
+            elif embedding_status == "fts_only":
+                fallback_reason = "fts_only"
+            elif embedding_status == "ready":
+                fallback_reason = "fts_fallback_error"
+            else:
+                fallback_reason = embedding_fallback_reason(embedding_status)
         feedback_selected: list[dict[str, Any]] = []
         for candidate in fact_trace.get("candidates", []):
             modifier = candidate.get("feedback_modifier")
@@ -714,13 +758,8 @@ def _trace(args: argparse.Namespace) -> int:
             "embedding": {
                 "status": embedding_status,
                 "used": bool(query_vector),
-                "fallback": (
-                    "fts_fallback_timeout" if embed_error else ""
-                    if query_vector
-                    else "fts_only"
-                    if embedding_status == "fts_only"
-                    else "fts_fallback_error"
-                ),
+                "fallback": fallback_reason,
+                "fallback_reason": fallback_reason,
                 "error": embed_error,
                 **embedding_details,
             },

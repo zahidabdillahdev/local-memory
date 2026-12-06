@@ -470,6 +470,24 @@ def _embedding_index_state(
         return {}
 
 
+_EMBEDDING_FALLBACK_REASONS = {
+    "fts_only": "fts_only",
+    "ready": "",
+    "missing_api_key": "missing_api_key",
+    "missing_dependencies": "missing_dependencies",
+    "dimension_mismatch": "dimension_mismatch",
+    "endpoint_error": "fts_fallback_error",
+}
+
+
+def embedding_fallback_reason(status: str) -> str:
+    """Map an embedding status to the recall fallback reason shown in CLI."""
+
+    return _EMBEDDING_FALLBACK_REASONS.get(
+        str(status or ""), "fts_fallback_error"
+    )
+
+
 def _embedding_status(
     config: dict[str, Any],
     *,
@@ -531,7 +549,11 @@ def _embedding_status(
         return "ready", details
 
     key_env = str(config.get("embedding_api_key_env") or "").strip()
-    requires_key = provider not in {"ollama", "lmstudio", "custom", "vllm"}
+    try:
+        from .embeddings import embedding_requires_key
+    except ImportError:
+        from embeddings import embedding_requires_key
+    requires_key = embedding_requires_key(config)
     key = resolve_secret_value(key_env, str(config.get("hermes_home") or ""))
     details["api_key_env"] = key_env
     details["requires_key"] = requires_key
@@ -570,7 +592,12 @@ def _embedding_checks(
         "ready": (OK, "Embedding provider is configured and ready"),
         "missing_dependencies": (FAIL, "Embedding dependencies or local model cache are missing"),
         "missing_api_key": (FAIL, "Embedding API key is not set"),
-        "dimension_mismatch": (FAIL, "Stored vectors do not match the configured dimensions"),
+        "dimension_mismatch": (
+            FAIL,
+            "Stored vectors do not match the configured dimensions; run "
+            "`hermes local-memory reindex --force` to re-embed (facts, "
+            "history, and links are preserved)",
+        ),
         "endpoint_error": (WARN, "Embedding endpoint is unreachable"),
     }
     severity, message = mapped.get(status, (WARN, f"Unknown embedding status: {status}"))
@@ -784,7 +811,11 @@ def _embedding_detail_checks(
         key_env = str(
             config.get("embedding_api_key_env") or "OPENAI_API_KEY"
         ).strip()
-        requires_key = provider not in {"ollama", "lmstudio", "vllm"}
+        try:
+            from .embeddings import embedding_requires_key
+        except ImportError:
+            from embeddings import embedding_requires_key
+        requires_key = embedding_requires_key(config)
         has_key = bool(key_env and os.environ.get(key_env))
         checks = [
             Check(
@@ -1694,6 +1725,7 @@ __all__ = [
     "DoctorReport",
     "EXPECTED_PLUGIN_VERSION",
     "EXPECTED_SCHEMA_VERSION",
+    "embedding_fallback_reason",
     "apply_repairs",
     "build_repair_plan",
     "collect_checks",
