@@ -1,27 +1,42 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="local-memory social preview">
   <defs>
-    <radialGradient id="warm-glow" cx="0.28" cy="0.42" r="0.62">
-      <stop offset="0" stop-color="#3c3836" stop-opacity="0.75"/>
-      <stop offset="0.55" stop-color="#282828" stop-opacity="0.35"/>
-      <stop offset="1" stop-color="#1d2021" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="card-sheen" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#282828"/>
-      <stop offset="1" stop-color="#1d2021"/>
-    </linearGradient>
-    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
-      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#282828" stroke-width="1"/>
+    <!-- Halus dot-matrix texture -->
+    <pattern id="dot-matrix" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="1.5" cy="1.5" r="1" fill="#3c3836" fill-opacity="0.65"/>
     </pattern>
+
+    <!-- Warm radial lighting on left -->
+    <radialGradient id="hero-light" cx="22%" cy="32%" r="55%">
+      <stop offset="0%" stop-color="#fabd2f" stop-opacity="0.10"/>
+      <stop offset="50%" stop-color="#d79921" stop-opacity="0.03"/>
+      <stop offset="100%" stop-color="#1d2021" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Subtle slate gradient for right panel -->
+    <linearGradient id="panel-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#282828"/>
+      <stop offset="100%" stop-color="#202223"/>
+    </linearGradient>
+
+    <!-- Crisp elevation shadow -->
+    <filter id="panel-shadow" x="-6%" y="-6%" width="112%" height="114%">
+      <feDropShadow dx="0" dy="16" stdDeviation="20" flood-color="#0b0c0c" flood-opacity="0.6"/>
+    </filter>
   </defs>
 
-  <!-- Canvas: full-bleed Gruvbox background, subtle grid + warm glow, no border frame. -->
+  <!-- Base Canvas -->
   <rect width="1280" height="640" fill="#1d2021"/>
-  <rect width="1280" height="640" fill="url(#grid)" opacity="0.55"/>
-  <rect width="1280" height="640" fill="url(#warm-glow)"/>
+  <rect width="1280" height="640" fill="url(#dot-matrix)"/>
+  <rect width="1280" height="640" fill="url(#hero-light)"/>
 
-  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">
-    <!-- LEFT COLUMN (~55%): exact 3-layer borderless logo, wordmark, subtitle, pills. -->
-    <g transform="translate(78 64) scale(2.35)" aria-label="local-memory logo">
+  <!-- ========================================================= -->
+  <!-- LEFT HERO BLOCK (x: 88..600, y: 92..548 — inside 80px safe) -->
+  <!-- ========================================================= -->
+
+  <!-- Top Eyebrow Label + Exact Original Logo -->
+  <g transform="translate(88, 92)">
+    <!-- Exact original icon geometry scaled 1.65x (from 28..100 -> 0..118.8 width) -->
+    <g transform="translate(-46.2, -39.6) scale(1.65)">
       <path d="M 28 75 L 28 87 A 36 11 0 0 0 100 87 L 100 75 A 36 11 0 0 1 28 75 Z" fill="#504945"/>
       <path d="M 28 58 L 28 70 A 36 11 0 0 0 100 70 L 100 58 A 36 11 0 0 1 28 58 Z" fill="#A89A85"/>
       <path d="M 28 41 L 28 53 A 36 11 0 0 0 100 53 L 100 41 A 36 11 0 0 1 28 41 Z" fill="#fabd2f"/>
@@ -29,49 +44,122 @@
       <circle cx="82" cy="41" r="3.5" fill="#fe8019"/>
     </g>
 
-    <text x="80" y="352" fill="#ebdbb2" font-size="78" font-weight="700" letter-spacing="-2">local-memory</text>
-    <text x="83" y="400" fill="#a89984" font-size="19">Local-first persistent memory for Hermes Agent</text>
+    <!-- Vertical Accent Divider & Plugin Category Tag -->
+    <line x1="146" y1="24" x2="146" y2="96" stroke="#3c3836" stroke-width="2"/>
+    <text x="168" y="54"
+          font-family="ui-monospace, 'SF Mono', Menlo, monospace"
+          font-size="14" font-weight="700" letter-spacing="1.8"
+          fill="#fabd2f">HERMES AGENT PLUGIN</text>
+    <text x="168" y="82"
+          font-family="ui-monospace, 'SF Mono', Menlo, monospace"
+          font-size="14" font-weight="500"
+          fill="#928374">SQLite · WAL · Zero Cloud</text>
+  </g>
 
-    <!-- High-contrast Gruvbox pill badges -->
-    <g font-size="17" font-weight="700">
-      <rect x="80" y="438" width="214" height="46" rx="23" fill="#282828" stroke="#b8bb26" stroke-width="2"/>
-      <text x="103" y="468" fill="#b8bb26">MIT · 100% Free</text>
+  <!-- Main Wordmark -->
+  <text x="88" y="294"
+        font-family="ui-monospace, 'SF Mono', Menlo, Monaco, monospace"
+        font-size="66" font-weight="800" letter-spacing="-2"
+        fill="#ebdbb2">local-memory</text>
 
-      <rect x="312" y="438" width="318" height="46" rx="23" fill="#282828" stroke="#83a598" stroke-width="2"/>
-      <text x="335" y="468" fill="#83a598">Single SQLite · Zero Cloud</text>
+  <!-- Crisp Two-Line Editorial Tagline -->
+  <text x="88" y="344"
+        font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif"
+        font-size="24" font-weight="500"
+        fill="#d5c4a1">Persistent, inspectable memory</text>
+  <text x="88" y="376"
+        font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif"
+        font-size="24" font-weight="400"
+        fill="#928374">stored in a single file you own.</text>
 
-      <rect x="80" y="500" width="278" height="46" rx="23" fill="#282828" stroke="#fabd2f" stroke-width="2"/>
-      <text x="103" y="530" fill="#fabd2f">Zero-LLM Hot Path</text>
-    </g>
+  <!-- Clean Horizontal Feature Spec Bar -->
+  <line x1="88" y1="424" x2="588" y2="424" stroke="#3c3836" stroke-width="1"/>
 
-    <text x="82" y="596" fill="#665c54" font-size="17">MIT licensed · zero telemetry · one file you own</text>
+  <g transform="translate(88, 456)">
+    <!-- Spec 1 -->
+    <circle cx="5" cy="-5" r="4" fill="#b8bb26"/>
+    <text x="18" y="0"
+          font-family="ui-monospace, 'SF Mono', Menlo, monospace"
+          font-size="15" font-weight="700" fill="#ebdbb2">100% Free &amp; MIT</text>
 
-    <!-- RIGHT COLUMN (~45%): Gruvbox terminal window with a realistic trace. -->
-    <g>
-      <rect x="668" y="92" width="560" height="454" rx="18" fill="url(#card-sheen)" stroke="#3c3836" stroke-width="2"/>
-      <!-- title bar -->
-      <circle cx="702" cy="127" r="7" fill="#fb4934"/>
-      <circle cx="728" cy="127" r="7" fill="#fabd2f"/>
-      <circle cx="754" cy="127" r="7" fill="#b8bb26"/>
-      <text x="782" y="134" fill="#a89984" font-size="17">hermes local-memory trace</text>
-      <line x1="668" y1="158" x2="1228" y2="158" stroke="#3c3836" stroke-width="1.5"/>
+    <!-- Spec 2 -->
+    <circle cx="205" cy="-5" r="4" fill="#8ec07c"/>
+    <text x="218" y="0"
+          font-family="ui-monospace, 'SF Mono', Menlo, monospace"
+          font-size="15" font-weight="700" fill="#ebdbb2">Zero-LLM Hot Path</text>
 
-      <g font-size="15">
-        <text x="698" y="204" fill="#b8bb26">$</text>
-        <text x="716" y="204" fill="#ebdbb2">hermes local-memory trace "deploy staging"</text>
+    <!-- Spec 3 (Row 2) -->
+    <circle cx="5" cy="34" r="4" fill="#fabd2f"/>
+    <text x="18" y="39"
+          font-family="ui-monospace, 'SF Mono', Menlo, monospace"
+          font-size="15" font-weight="700" fill="#ebdbb2">Hybrid FTS5 + Vector + Graph</text>
 
-        <text x="698" y="252" fill="#83a598">mode: hybrid (fts5 + vector + graph + temporal)</text>
+    <!-- Spec 4 (Row 3) -->
+    <circle cx="5" cy="73" r="4" fill="#fe8019"/>
+    <text x="18" y="78"
+          font-family="ui-monospace, 'SF Mono', Menlo, monospace"
+          font-size="15" font-weight="500" fill="#a89984">No subscriptions · No telemetry · 0600 local DB</text>
+  </g>
 
-        <text x="698" y="300" fill="#fabd2f">1. [0.94]</text>
-        <text x="788" y="300" fill="#ebdbb2">Staging deploys via systemd on port 8080</text>
 
-        <text x="698" y="348" fill="#fabd2f">2. [0.87]</text>
-        <text x="788" y="348" fill="#ebdbb2">Never run destructive migrations without backup</text>
+  <!-- ========================================================= -->
+  <!-- RIGHT ARCHITECTURE + TRACE CARD (x: 644..1192, y: 92..548) -->
+  <!-- ========================================================= -->
+  <g filter="url(#panel-shadow)">
+    <rect x="644" y="92" width="548" height="456" rx="14"
+          fill="url(#panel-grad)" stroke="#3c3836" stroke-width="1.5"/>
 
-        <text x="698" y="420" fill="#a89984">hot-path: 4.2ms · llm calls: 0 · db: 0600 WAL</text>
-      </g>
+    <!-- Top Header Strip (No version badge) -->
+    <circle cx="670" cy="118" r="5.5" fill="#fb4934"/>
+    <circle cx="688" cy="118" r="5.5" fill="#fabd2f"/>
+    <circle cx="706" cy="118" r="5.5" fill="#b8bb26"/>
+    <text x="1166" y="123" text-anchor="end"
+          font-family="ui-monospace, 'SF Mono', Menlo, monospace"
+          font-size="13" font-weight="600" fill="#7c6f64">~/.hermes/local_memory.db</text>
+    <line x1="644" y1="142" x2="1192" y2="142" stroke="#3c3836" stroke-width="1"/>
 
-      <text x="698" y="486" fill="#504945" font-size="15">fts5 · vector · graph · temporal → RRF → gates → trace</text>
-    </g>
+    <!-- Section 1: 4-Stage Deterministic Pipeline -->
+    <text x="670" y="176"
+          font-family="ui-monospace, 'SF Mono', Menlo, monospace"
+          font-size="12" font-weight="700" letter-spacing="1.4"
+          fill="#928374">DETERMINISTIC RETRIEVAL PIPELINE</text>
+
+    <!-- 4 Compact Signal Blocks -->
+    <rect x="670" y="192" width="114" height="54" rx="8" fill="#1d2021" stroke="#fabd2f" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="727" y="216" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="13.5" font-weight="700" fill="#fabd2f">FTS5</text>
+    <text x="727" y="234" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="11" fill="#928374">BM25 lexical</text>
+
+    <rect x="796" y="192" width="114" height="54" rx="8" fill="#1d2021" stroke="#8ec07c" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="853" y="216" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="13.5" font-weight="700" fill="#8ec07c">Vector</text>
+    <text x="853" y="234" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="11" fill="#928374">BYOK / Ollama</text>
+
+    <rect x="922" y="192" width="114" height="54" rx="8" fill="#1d2021" stroke="#b8bb26" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="979" y="216" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="13.5" font-weight="700" fill="#b8bb26">Graph</text>
+    <text x="979" y="234" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="11" fill="#928374">Entity links</text>
+
+    <rect x="1048" y="192" width="118" height="54" rx="8" fill="#1d2021" stroke="#d3869b" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="1107" y="216" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="13.5" font-weight="700" fill="#d3869b">Temporal</text>
+    <text x="1107" y="234" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="11" fill="#928374">Bi-temporal</text>
+
+    <!-- Section 2: Live Trace Output -->
+    <text x="670" y="284"
+          font-family="ui-monospace, 'SF Mono', Menlo, monospace"
+          font-size="12" font-weight="700" letter-spacing="1.4"
+          fill="#928374">EXPLAINABLE RECALL TRACE</text>
+
+    <rect x="670" y="298" width="496" height="174" rx="9" fill="#1d2021" stroke="#3c3836" stroke-width="1"/>
+
+    <text x="688" y="328" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="13.5" fill="#b8bb26">$ <tspan fill="#ebdbb2" font-weight="600">hermes local-memory trace "deploy staging"</tspan></text>
+
+    <text x="688" y="362" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="13.5" fill="#fabd2f" font-weight="700">1. [0.94] <tspan fill="#ebdbb2" font-weight="400">Staging deploys via systemd on port 8080</tspan></text>
+    <text x="688" y="384" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="12" fill="#928374">   └─ fts: 0.91 · vec: 0.96 · graph: 1-hop · scope: project</text>
+
+    <text x="688" y="418" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="13.5" fill="#fabd2f" font-weight="700">2. [0.87] <tspan fill="#ebdbb2" font-weight="400">Never run destructive migrations without backup</tspan></text>
+    <text x="688" y="440" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="12" fill="#928374">   └─ fts: 0.85 · vec: 0.89 · temporal: fresh · verified</text>
+
+    <!-- Bottom Telemetry Strip -->
+    <text x="670" y="514" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="13" fill="#a89984">
+      latency: <tspan fill="#b8bb26" font-weight="700">4.2ms</tspan>   ·   llm calls: <tspan fill="#8ec07c" font-weight="700">0</tspan>   ·   mode: <tspan fill="#fabd2f" font-weight="700">0600 WAL</tspan>
+    </text>
   </g>
 </svg>
