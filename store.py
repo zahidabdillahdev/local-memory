@@ -3980,6 +3980,51 @@ class MemoryStore:
                 "WHERE valid_to IS NULL AND recall_count > 0 "
                 "ORDER BY recall_count DESC, id DESC LIMIT 5"
             ).fetchall()
+            orphaned_embeddings = int(
+                self._conn.execute(
+                    "SELECT COUNT(*) AS n FROM embeddings "
+                    "WHERE owner_type = 'fact' AND CAST(owner_id AS INTEGER) "
+                    "NOT IN (SELECT id FROM facts)"
+                ).fetchone()["n"]
+            )
+            dangling_links = int(
+                self._conn.execute(
+                    "SELECT COUNT(*) AS n FROM fact_links l "
+                    "WHERE l.valid_to IS NULL AND ("
+                    "NOT EXISTS (SELECT 1 FROM facts f WHERE f.id = "
+                    "l.source_fact_id AND f.valid_to IS NULL) OR "
+                    "NOT EXISTS (SELECT 1 FROM facts f WHERE f.id = "
+                    "l.target_fact_id AND f.valid_to IS NULL))"
+                ).fetchone()["n"]
+            )
+            duplicate_active_facts = int(
+                self._conn.execute(
+                    "SELECT COALESCE(SUM(cnt - 1), 0) AS n FROM ("
+                    "SELECT COUNT(*) AS cnt FROM facts "
+                    "WHERE valid_to IS NULL "
+                    "GROUP BY workspace_id, peer_id, scope_id, "
+                    "lower(trim(text)) HAVING COUNT(*) > 1)"
+                ).fetchone()["n"]
+            )
+            facts_rows = int(
+                self._conn.execute("SELECT COUNT(*) AS n FROM facts").fetchone()["n"]
+            )
+            # External-content FTS5 tables derive COUNT(*) from the source
+            # table, so compare the actual indexed-document shadow table when
+            # present; fall back to the virtual table for older SQLite builds.
+            if self._table_exists("facts_fts_docsize"):
+                fts_rows = int(
+                    self._conn.execute(
+                        "SELECT COUNT(*) AS n FROM facts_fts_docsize"
+                    ).fetchone()["n"]
+                )
+            else:
+                fts_rows = int(
+                    self._conn.execute(
+                        "SELECT COUNT(*) AS n FROM facts_fts"
+                    ).fetchone()["n"]
+                )
+            fts_row_mismatch = abs(facts_rows - fts_rows)
         recalled = [
             {
                 "id": int(row["id"]),
@@ -4017,6 +4062,23 @@ class MemoryStore:
                 "embedding_coverage": round(coverage, 4),
                 "feedback": {**feedback, "total": sum(feedback.values())},
                 "top_recalled": recalled,
+            },
+            "health": {
+                "orphaned_embeddings": orphaned_embeddings,
+                "dangling_links": dangling_links,
+                "duplicate_active_facts": duplicate_active_facts,
+                "fts_row_mismatch": fts_row_mismatch,
+                "facts_rows": facts_rows,
+                "fts_rows": fts_rows,
+                "healthy": all(
+                    count == 0
+                    for count in (
+                        orphaned_embeddings,
+                        dangling_links,
+                        duplicate_active_facts,
+                        fts_row_mismatch,
+                    )
+                ),
             },
         }
 

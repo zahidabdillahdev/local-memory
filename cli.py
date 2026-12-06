@@ -1962,6 +1962,16 @@ def _stats_overview(args: argparse.Namespace) -> int:
             print(f"    [{item['recall_count']}x] {text}")
     else:
         print("  top recalled  none recorded yet")
+    health = overview["health"]
+    print("Health")
+    print(
+        "  status        "
+        + ("healthy" if health["healthy"] else "needs attention")
+    )
+    print(f"  orphaned      {health['orphaned_embeddings']} embeddings")
+    print(f"  links         {health['dangling_links']} dangling active links")
+    print(f"  duplicates    {health['duplicate_active_facts']} duplicate active facts")
+    print(f"  fts mismatch  {health['fts_row_mismatch']} rows")
     return 0
 
 
