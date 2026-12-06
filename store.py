@@ -91,6 +91,23 @@ def _coerce_schema_version(value: Any) -> int:
         return 0
 
 
+_SQL_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _safe_sql_identifier(value: Any, *, kind: str = "identifier") -> str:
+    """Return a SQL table/column identifier or raise on anything else.
+
+    Dynamic identifiers are only ever internal constants today; this guard
+    keeps that an invariant so future refactors cannot interpolate user input
+    into SQL text.
+    """
+
+    text = str(value or "")
+    if not _SQL_IDENTIFIER_RE.match(text):
+        raise ValueError(f"unsafe SQL {kind}: {text!r}")
+    return text
+
+
 def _execute_script(conn: sqlite3.Connection, script: str) -> None:
     """Execute a script one complete statement at a time.
 
@@ -452,6 +469,10 @@ def _scope_predicate(
     behavior.
     """
 
+    column_text = str(column or "")
+    parts = column_text.split(".")
+    if len(parts) > 2 or any(not _SQL_IDENTIFIER_RE.match(part) for part in parts):
+        raise ValueError(f"unsafe SQL scope column: {column_text!r}")
     if all_scopes:
         return "", []
     if scope_ids is not None:
@@ -1485,13 +1506,17 @@ class MemoryStore:
         return row is not None
 
     def _ensure_column(self, table: str, column: str, definition: str) -> None:
+        table_name = _safe_sql_identifier(table, kind="table")
+        column_name = _safe_sql_identifier(column, kind="column")
         columns = {
             str(row["name"])
-            for row in self._conn.execute(f"PRAGMA table_info({table})").fetchall()
+            for row in self._conn.execute(
+                f"PRAGMA table_info({table_name})"
+            ).fetchall()
         }
-        if column not in columns:
+        if column_name not in columns:
             self._conn.execute(
-                f"ALTER TABLE {table} ADD COLUMN {column} {definition}"
+                f"ALTER TABLE {table_name} ADD COLUMN {column_name} {definition}"
             )
 
     # -- lifecycle ---------------------------------------------------------

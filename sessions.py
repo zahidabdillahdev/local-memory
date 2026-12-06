@@ -41,6 +41,7 @@ try:  # package import from the provider
         _execute_script,
         _message_text,
         _recency_score,
+        _safe_sql_identifier,
         _scope_predicate,
         configure_connection,
         content_hash,
@@ -76,6 +77,7 @@ except ImportError:  # direct import from the plugin directory
         _execute_script,
         _message_text,
         _recency_score,
+        _safe_sql_identifier,
         _scope_predicate,
         configure_connection,
         content_hash,
@@ -190,10 +192,11 @@ def _match_query(terms: Sequence[str]) -> str:
 
 
 def _active_summary_sql(alias: str) -> str:
+    alias_name = _safe_sql_identifier(alias, kind="table alias")
     return (
-        f"{alias}.deleted_at IS NULL AND NOT EXISTS ("
+        f"{alias_name}.deleted_at IS NULL AND NOT EXISTS ("
         f"SELECT 1 FROM deleted_sessions d "
-        f"WHERE d.session_id = {alias}.session_id)"
+        f"WHERE d.session_id = {alias_name}.session_id)"
     )
 
 
@@ -408,7 +411,11 @@ class SessionRecall:
             self._turn_store_obj = None
         return self._turn_store_obj
 
+    _FTS_TABLES = frozenset({"events_fts", "session_summaries_fts"})
+
     def _ensure_fts(self, fts: str, marker: str) -> None:
+        if fts not in self._FTS_TABLES:
+            raise ValueError(f"unsupported FTS table: {fts!r}")
         row = self._conn.execute(
             "SELECT value FROM meta WHERE key = ?", (marker,)
         ).fetchone()

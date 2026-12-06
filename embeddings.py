@@ -206,9 +206,7 @@ def embedding_requires_key(config: Mapping[str, Any]) -> bool:
     spec = EMBEDDING_PRESETS.get(preset, {})
     if spec.get("keyless"):
         return False
-    if provider in _KEYLESS_PROVIDERS:
-        return False
-    return True
+    return provider not in _KEYLESS_PROVIDERS
 
 
 def _read_dotenv_value(path: str | Path, key: str) -> str:
@@ -1878,11 +1876,16 @@ class EmbeddingIndex:
                     "PRAGMA table_info(session_summaries)"
                 ).fetchall()
             }
-            card_column = ", card" if "card" in columns else ""
-            rows = self._conn.execute(
-                "SELECT session_id, title, summary, topics"
-                f"{card_column} FROM session_summaries"
-            ).fetchall()
+            if "card" in columns:
+                rows = self._conn.execute(
+                    "SELECT session_id, title, summary, topics, card "
+                    "FROM session_summaries"
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT session_id, title, summary, topics "
+                    "FROM session_summaries"
+                ).fetchall()
         pending = [
             (
                 str(row["session_id"]),
