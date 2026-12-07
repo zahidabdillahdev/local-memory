@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -29,6 +30,30 @@ class PluginSurfaceTests(unittest.TestCase):
         self.assertTrue(config["auto_scope"])
         self.assertEqual(config["auto_supersede_threshold"], 0.72)
         self.assertEqual(config["conflict_review_mode"], "pending")
+
+    def test_system_prompt_references_only_registered_tools(self) -> None:
+        provider = object.__new__(plugin.LocalMemoryProvider)
+        names = {
+            schema["name"]
+            for schema in provider.get_tool_schemas()
+        }
+        prompt = provider.system_prompt_block()
+        referenced = set(re.findall(r"local_memory_[a-z_]+", prompt))
+        self.assertTrue(referenced)
+        self.assertLessEqual(referenced, names)
+        self.assertNotIn("local_memory_ask", prompt)
+        self.assertEqual(
+            names,
+            {
+                "local_memory_add",
+                "local_memory_record_outcome",
+                "local_memory_search",
+                "local_memory_search_sessions",
+                "local_memory_search_events",
+                "local_memory_update",
+                "local_memory_forget",
+            },
+        )
 
     def test_agent_tool_surface_is_small_and_stable(self) -> None:
         provider = object.__new__(plugin.LocalMemoryProvider)

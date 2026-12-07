@@ -2158,8 +2158,6 @@ class LocalMemoryProvider(MemoryProvider):
             "decisions, or past history, call local_memory_search first.\n"
             "- For older conversations, call local_memory_search_sessions for summaries "
             "or local_memory_search_events for exact past wording.\n"
-            "- For questions about what you know about the user, call local_memory_ask "
-            "and cite the evidence ids.\n"
             "- When the user says 'ingat/remember/catat X', call local_memory_add with one "
             "short self-contained fact.\n"
             "- When the user says 'ubah/update/ganti X menjadi Y', first call "
@@ -3585,7 +3583,10 @@ class LocalMemoryProvider(MemoryProvider):
                 "description": (
                     "Retire or hard-delete one local fact by id. Use this when the "
                     "user asks to forget/delete a fact; retire by default, and use "
-                    "hard=true only when permanent deletion is explicit."
+                    "hard=true only when permanent deletion is explicit. With "
+                    "purge_source=true and hard=true, also purge or redact the "
+                    "linked source event, observations, and queued extraction "
+                    "payloads."
                 ),
                 "parameters": {
                     "type": "object",
@@ -3595,6 +3596,14 @@ class LocalMemoryProvider(MemoryProvider):
                             "type": "boolean",
                             "default": False,
                             "description": "Permanently delete the row instead of retiring it.",
+                        },
+                        "purge_source": {
+                            "type": "boolean",
+                            "default": False,
+                            "description": (
+                                "With hard=true, purge or redact the linked source "
+                                "event, observations, and queued extraction payloads."
+                            ),
                         },
                     },
                     "required": ["fact_id"],
@@ -4014,12 +4023,12 @@ class LocalMemoryProvider(MemoryProvider):
         if args.get("outcome_status"):
             category = "outcome"
         explicit_scope = args.get("scope_id") if "scope_id" in args else None
-        scope_id = self._write_scope(category, explicit_scope=explicit_scope)
         keywords = args.get("keywords")
         importance = args.get(
             "importance", self._config.get("default_importance", 0.6)
         )
         supersedes_id = args.get("supersedes_id")
+        old_target: dict[str, Any] | None = None
         if supersedes_id in ("", None):
             supersedes_id = None
         else:
@@ -4027,6 +4036,25 @@ class LocalMemoryProvider(MemoryProvider):
                 supersedes_id = int(supersedes_id)
             except (TypeError, ValueError):
                 return _error("supersedes_id must be an integer")
+            # Inherit the predecessor's scope only inside the same
+            # peer/workspace boundary. Never let a supersede cross that
+            # boundary implicitly.
+            try:
+                old_target = self._store.get_fact(  # type: ignore[union-attr]
+                    supersedes_id,
+                    workspace_id=self._workspace_id,
+                )
+            except Exception:
+                old_target = None
+            if (
+                old_target is not None
+                and explicit_scope is None
+                and str(old_target.get("peer_id") or "") == self._peer_id
+                and str(old_target.get("workspace_id") or "")
+                == self._workspace_id
+            ):
+                explicit_scope = str(old_target.get("scope_id") or "")
+        scope_id = self._write_scope(category, explicit_scope=explicit_scope)
 
         if supersedes_id is None and not self._config.get(
             "conflict_detection", True
@@ -4074,25 +4102,42 @@ class LocalMemoryProvider(MemoryProvider):
                 related_to = int(related_to)
             except (TypeError, ValueError):
                 return _error("related_to must be an integer")
-        result = self._store_fact_with_conflict(
-            text,
-            category=category,
-            keywords=keywords,
-            importance=importance,
-            source="agent",
-            peer_id=self._peer_id,
-            scope_id=scope_id,
-            session_id=str(getattr(self, "_session_id", "") or ""),
-            supersedes_id=supersedes_id,
-            reference_time=str(args.get("reference_time") or ""),
-            conflict_enabled=not bool(args.get("outcome_status")),
-            outcome_status=str(args.get("outcome_status") or ""),
-            evidence_exit_code=args.get("evidence_exit_code"),
-            evidence_summary=str(args.get("evidence_summary") or ""),
-            verified_by=str(args.get("verified_by") or ""),
-            related_to=related_to,
-            relation=str(args.get("relation") or ""),
-        )
+        try:
+            result = self._store_fact_with_conflict(
+                text,
+                category=category,
+                keywords=keywords,
+                importance=importance,
+                source="agent",
+                peer_id=self._peer_id,
+                scope_id=scope_id,
+                session_id=str(getattr(self, "_session_id", "") or ""),
+                supersedes_id=supersedes_id,
+                reference_time=str(args.get("reference_time") or ""),
+                conflict_enabled=not bool(args.get("outcome_status")),
+                outcome_status=str(args.get("outcome_status") or ""),
+                evidence_exit_code=args.get("evidence_exit_code"),
+                evidence_summary=str(args.get("evidence_summary") or ""),
+                verified_by=str(args.get("verified_by") or ""),
+                related_to=related_to,
+                relation=str(args.get("relation") or ""),
+            )
+        except ValueError as exc:
+            if supersedes_id is not None and old_target is not None:
+                return _json(
+                    {
+                        "ok": False,
+                        "status": "error",
+                        "error": str(exc),
+                        "supersedes_id": supersedes_id,
+                        "target_scope_id": str(old_target.get("scope_id") or ""),
+                        "target_peer_id": str(old_target.get("peer_id") or ""),
+                        "target_workspace_id": str(
+                            old_target.get("workspace_id") or ""
+                        ),
+                    }
+                )
+            return _error(str(exc))
         if result.get("status") not in {"pending_conflict", "quarantined"}:
             self._refresh_representation()
         return _json({"ok": True, **result})
@@ -5322,10 +5367,14 @@ class LocalMemoryProvider(MemoryProvider):
         except (TypeError, ValueError):
             return _error("fact_id must be an integer")
         hard = bool(args.get("hard", False))
+        purge_source = bool(args.get("purge_source", False))
+        if purge_source and not hard:
+            return _error("purge_source requires hard=true")
         try:
             result = self._store.forget_fact(  # type: ignore[union-attr]
                 fact_id,
                 hard=hard,
+                purge_source=purge_source,
                 peer_id=self._peer_id,
                 workspace_id=self._workspace_id,
                 **self._read_scope_kwargs(),

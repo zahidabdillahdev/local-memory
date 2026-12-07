@@ -9,6 +9,7 @@ from pathlib import Path
 from core.extraction import (
     ObservationResolver,
     cap_extraction_input,
+    is_meta_memory_request,
     parse_extraction_result,
     should_extract_turn,
 )
@@ -40,6 +41,46 @@ class ExtractionParserTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["type"], "preference")
         self.assertEqual(rows[0]["confidence"], 0.9)
+
+    def test_meta_memory_requests_are_dropped_but_durable_facts_survive(self) -> None:
+        for text in (
+            "Forget memory 42",
+            "delete the fact about coffee",
+            "lupakan memori proyek alpha",
+            "User wants memory about coffee deleted",
+            "User wants the staging fact removed",
+            "User asked to delete the fact about staging",
+            "User asked to forget my old address",
+            "tolong hapus catatan proyek lama",
+        ):
+            self.assertTrue(is_meta_memory_request(text), text)
+        for text in (
+            "Never run destructive migrations without a backup",
+            "I deleted the old migration script",
+            "User wants backups retained for 30 days",
+            "User prefers short answers",
+        ):
+            self.assertFalse(is_meta_memory_request(text), text)
+
+        rows = parse_extraction_result(
+            {
+                "observations": [
+                    {
+                        "text": "Forget memory 42",
+                        "type": "general",
+                        "confidence": 0.9,
+                        "evidence": "forget memory 42",
+                    },
+                    {
+                        "text": "User prefers short answers",
+                        "type": "preference",
+                        "confidence": 0.9,
+                        "evidence": "prefers short answers",
+                    },
+                ]
+            }
+        )
+        self.assertEqual([row["text"] for row in rows], ["User prefers short answers"])
 
     def test_empty_and_invalid_payloads(self) -> None:
         self.assertEqual(parse_extraction_result("not json"), [])

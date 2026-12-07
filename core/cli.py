@@ -1865,9 +1865,18 @@ def _forget(args: argparse.Namespace) -> int:
     store = MemoryStore(_db_path(home, config))
     try:
         workspace, scope = _scope_settings(args, config)
+        hard = bool(args.hard)
+        purge_source = bool(getattr(args, "purge_source", False))
+        if purge_source and not hard:
+            print(
+                "local-memory forget: --purge-source requires --hard",
+                file=sys.stderr,
+            )
+            return 2
         result = store.forget_fact(
             int(args.fact_id),
-            hard=bool(args.hard),
+            hard=hard,
+            purge_source=purge_source,
             workspace_id=workspace,
             allow_pinned_override=True,
             **scope,
@@ -2749,6 +2758,14 @@ def register_cli(subparser: Any) -> None:
     forget = subs.add_parser("forget", help="Forget a fact by id, no embedding load")
     forget.add_argument("fact_id", type=int)
     forget.add_argument("--hard", action="store_true")
+    forget.add_argument(
+        "--purge-source",
+        action="store_true",
+        help=(
+            "with --hard, purge/redact the linked source event, observations, "
+            "and queued extraction payloads"
+        ),
+    )
     forget.add_argument("--peer", default="local-user")
     _add_scope_args(forget)
     forget.set_defaults(func=_forget)

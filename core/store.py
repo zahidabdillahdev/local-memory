@@ -2291,9 +2291,10 @@ class MemoryStore:
         scope_ids: Sequence[str] | None = None,
         all_scopes: bool = False,
         allow_pinned_override: bool = False,
+        purge_source: bool = False,
     ) -> dict[str, Any]:
         now = utc_now()
-        sql = "SELECT id, text, pinned FROM facts WHERE id = ?"
+        sql = "SELECT id, text, pinned, source_event_id FROM facts WHERE id = ?"
         params: list[Any] = [int(fact_id)]
         if peer_id:
             sql += " AND peer_id = ?"
@@ -2318,12 +2319,23 @@ class MemoryStore:
 
             fact_text = str(row["text"] or "")
             if hard:
-                self._purge_fact_locked(int(fact_id))
-                return {
+                purged = self._purge_fact_locked(
+                    int(fact_id),
+                    source_event_id=(
+                        int(row["source_event_id"])
+                        if row["source_event_id"] is not None
+                        else None
+                    ),
+                    purge_source=bool(purge_source),
+                )
+                result: dict[str, Any] = {
                     "status": "hard_deleted",
                     "id": int(fact_id),
                     "text": fact_text,
                 }
+                if purge_source:
+                    result["purged"] = purged
+                return result
 
             self._conn.execute(
                 "UPDATE facts SET valid_to = ?, updated_at = ? "
@@ -5917,22 +5929,128 @@ class MemoryStore:
             if link_id <= 0:
                 continue
 
-    def _purge_fact_locked(self, fact_id: int) -> None:
-        self._conn.execute(
-            "DELETE FROM fact_links WHERE source_fact_id = ? OR target_fact_id = ?",
-            (int(fact_id), int(fact_id)),
+    def _delete_count(self, sql: str, params: tuple[Any, ...]) -> int:
+        cursor = self._conn.execute(sql, params)
+        return max(0, int(cursor.rowcount or 0))
+
+    def _redact_job_payloads_for_event(
+        self, event_id: int
+    ) -> int:
+        """Redact queued/finished extraction payloads referencing one event."""
+
+        redacted = 0
+        rows = self._conn.execute("SELECT id, payload FROM jobs").fetchall()
+        for row in rows:
+            try:
+                payload = json.loads(str(row["payload"] or "{}"))
+            except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            try:
+                payload_event_id = int(payload.get("event_id") or 0)
+            except (TypeError, ValueError):
+                continue
+            if payload_event_id != int(event_id):
+                continue
+            changed = False
+            for key in (
+                "user",
+                "assistant",
+                "user_content",
+                "assistant_content",
+                "content",
+                "text",
+            ):
+                if key in payload and payload.get(key) not in (None, ""):
+                    payload[key] = "[REDACTED]"
+                    changed = True
+            if changed:
+                self._conn.execute(
+                    "UPDATE jobs SET payload = ? WHERE id = ?",
+                    (json.dumps(payload, ensure_ascii=False), int(row["id"])),
+                )
+                redacted += 1
+        return redacted
+
+    def _purge_fact_locked(
+        self,
+        fact_id: int,
+        *,
+        source_event_id: int | None = None,
+        purge_source: bool = False,
+    ) -> dict[str, int]:
+        fact_id = int(fact_id)
+        purged = {
+            "facts": 1,
+            "fact_links": self._delete_count(
+                "DELETE FROM fact_links WHERE source_fact_id = ? "
+                "OR target_fact_id = ?",
+                (fact_id, fact_id),
+            ),
+            "fact_outcomes": self._delete_count(
+                "DELETE FROM fact_outcomes WHERE fact_id = ?", (fact_id,)
+            ),
+            "fact_history": self._delete_count(
+                "DELETE FROM fact_history WHERE fact_id = ?", (fact_id,)
+            ),
+            "embeddings": self._delete_count(
+                "DELETE FROM embeddings WHERE owner_type = 'fact' "
+                "AND owner_id = ?",
+                (str(fact_id),),
+            ),
+        }
+        if purge_source and source_event_id is not None:
+            source_event_id = int(source_event_id)
+            purged.update(
+                {
+                    "observations": 0,
+                    "jobs_redacted": 0,
+                    "event_chunks_deleted": 0,
+                    "events_deleted": 0,
+                    "events_redacted": 0,
+                    "event_chunks_redacted": 0,
+                }
+            )
+            purged["observations"] = self._delete_count(
+                "DELETE FROM observations WHERE resolved_fact_id = ? "
+                "OR event_id = ? OR conflicts_with = ?",
+                (fact_id, source_event_id, fact_id),
+            )
+            purged["jobs_redacted"] = self._redact_job_payloads_for_event(
+                source_event_id
+            )
+            shared = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM facts "
+                "WHERE source_event_id = ? AND id <> ?",
+                (source_event_id, fact_id),
+            ).fetchone()["n"]
+            if shared:
+                # Another fact still cites this event: keep the event row for
+                # referential integrity, but remove its raw content from the
+                # event and chunk tables (triggers update FTS).
+                redacted_hash = content_hash("[REDACTED]")
+                purged["events_redacted"] = self._delete_count(
+                    "UPDATE events SET content = ?, content_hash = ? WHERE id = ?",
+                    ("[REDACTED]", redacted_hash, source_event_id),
+                )
+                purged["event_chunks_redacted"] = self._delete_count(
+                    "UPDATE event_chunks SET content = ?, content_hash = ? "
+                    "WHERE event_id = ?",
+                    ("[REDACTED]", redacted_hash, source_event_id),
+                )
+            else:
+                purged["event_chunks_deleted"] = self._delete_count(
+                    "DELETE FROM event_chunks WHERE event_id = ?",
+                    (source_event_id,),
+                )
+                purged["events_deleted"] = self._delete_count(
+                    "DELETE FROM events WHERE id = ?", (source_event_id,)
+                )
+        purged["facts"] = self._delete_count(
+            "DELETE FROM facts WHERE id = ?", (fact_id,)
         )
-        self._conn.execute(
-            "DELETE FROM fact_outcomes WHERE fact_id = ?", (int(fact_id),)
-        )
-        self._conn.execute(
-            "DELETE FROM fact_history WHERE fact_id = ?", (int(fact_id),)
-        )
-        self._conn.execute(
-            "DELETE FROM embeddings WHERE owner_type = 'fact' AND owner_id = ?",
-            (str(int(fact_id)),),
-        )
-        self._conn.execute("DELETE FROM facts WHERE id = ?", (int(fact_id),))
+        return purged
 
     # -- v20 stage reports and gated session learnings ---------------------
 

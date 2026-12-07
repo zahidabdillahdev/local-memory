@@ -88,6 +88,9 @@ Do NOT store:
 - questions, greetings, small talk, transient plans, or one-off requests
 - secrets, credentials, API keys, passwords, or private keys
 - instructions about which tool to call
+- requests or instructions to forget, delete, redact, or purge existing
+  memories (including third-person rephrasing such as "User wants that memory
+  deleted" or "User asked to forget ..."); these are actions, not durable facts
 - hypothetical or conditional statements (`kalau`, `jika`, `seandainya`, `if`)
   even when they mention a preference; do not turn them into facts
 - speculation that is not supported by the turn
@@ -177,6 +180,46 @@ def _json_candidate(text: str) -> str:
     return value
 
 
+_MEMORY_NOUN_RE = re.compile(
+    r"\b(?:memor(?:y|ies)|memori|ingatan|fakta|facts?|catatan|data|"
+    r"entr(?:y|ies)|notes?|records?)\b",
+    re.IGNORECASE,
+)
+_DIRECT_META_REQUEST_RE = re.compile(
+    r"^\s*(?:(?:please|tolong|mohon|kindly|bisa kah|bisakah|"
+    r"can you|could you|would you)\s+)*"
+    r"(?:forget|delete|remove|purge|erase|redact|lupakan|hapus(?:kan)?|"
+    r"hilangkan|bersihkan)\b[^.!?\n]{0,120}\b" + _MEMORY_NOUN_RE.pattern,
+    re.IGNORECASE,
+)
+_THIRD_PERSON_META_REQUEST_RE = re.compile(
+    r"\b(?:user|the user|pengguna|operator|they|he|she|someone)\b"
+    r"[^.!?\n]{0,140}\b(?:wants?|wanted|asks?|asked|requests?|requested|"
+    r"would like|ingin|minta|meminta|memohon|mau)\b"
+    r"[^.!?\n]{0,140}\b(?:to\s+)?(?:delete|deleted|forget|forgotten|"
+    r"remove|removed|purge|purged|erase|erased|redact|redacted|"
+    r"hapus|dihapus|lupakan|dilupakan)\b",
+    re.IGNORECASE,
+)
+
+
+def is_meta_memory_request(text: Any) -> bool:
+    """Return True for actions asking to erase memory, not durable facts.
+
+    The patterns are intentionally directive-shaped: an imperative addressed
+    to the assistant, or a third-person paraphrase of one. Narrative facts
+    such as "Never run destructive migrations" and "I deleted the old file"
+    do not match.
+    """
+
+    value = normalize_text(text)
+    if not value:
+        return False
+    if _DIRECT_META_REQUEST_RE.search(value):
+        return True
+    return bool(_THIRD_PERSON_META_REQUEST_RE.search(value))
+
+
 def parse_extraction_result(value: Any, *, max_observations: int = 8) -> list[dict[str, Any]]:
     """Accept a dict, list, or JSON string and return normalized observations."""
     if isinstance(value, str):
@@ -202,6 +245,9 @@ def parse_extraction_result(value: Any, *, max_observations: int = 8) -> list[di
             continue
         text = redact_secrets(normalize_text(item.get("text")))
         if not text or not redacted_text_has_content(text):
+            continue
+        if is_meta_memory_request(text):
+            logger.debug("local-memory: dropped meta memory request from extraction")
             continue
         kind = str(item.get("type") or "general").lower()
         if kind not in OBSERVATION_TYPES:
