@@ -131,26 +131,60 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
                 tabs = app.query_one("#tabs", TabbedContent)
                 await self._wait_until(pilot, lambda: tabs.active == "context")
                 query = app.query_one("#preview-query", Input)
+                budget = app.query_one("#preview-budget", Input)
+                output_widget = app.query_one("#preview-output", Static)
+                await self._wait_until(
+                    pilot,
+                    lambda: (
+                        query.region.width > 0
+                        and query.region.height > 0
+                        and budget.region.width > 0
+                        and budget.region.height > 0
+                        and output_widget.region.width > 0
+                        and output_widget.region.height > 0
+                        and "Local Memory preview"
+                        in str(getattr(output_widget, "visual", ""))
+                    ),
+                    timeout=10.0,
+                )
+                self.assertGreater(query.region.width, 0)
+                self.assertGreater(query.region.height, 0)
+                self.assertGreater(budget.region.width, 0)
+                self.assertGreater(budget.region.height, 0)
+                self.assertGreater(output_widget.region.width, 0)
+                self.assertGreater(output_widget.region.height, 0)
+                self.assertIn(
+                    "Local Memory preview",
+                    str(getattr(output_widget, "visual", "")),
+                )
+
                 query.value = "coffee"
                 app.action_preview_context()
                 await self._wait_until(
                     pilot,
-                    lambda: "Next-turn prefetch preview"
-                    in str(
+                    lambda: "FACTS"
+                    in str(getattr(output_widget, "visual", "")),
+                    timeout=10.0,
+                )
+                output = str(getattr(output_widget, "visual", ""))
+                self.assertIn("FACTS", output)
+                self.assertIn("Budget & diagnostics", output)
+                self.assertIn("historical", output.lower())
+                self.assertIn("fact pool", output)
+
+                app._set_status("Feedback: switch to 1 Facts and select a fact first")
+                app.action_show_tab("facts")
+                await self._wait_until(
+                    pilot,
+                    lambda: "Feedback:"
+                    not in str(
                         getattr(
-                            app.query_one("#preview-output", Static),
+                            app.query_one("#status-line", Static),
                             "visual",
                             "",
                         )
                     ),
-                    timeout=10.0,
                 )
-                output = str(
-                    getattr(app.query_one("#preview-output", Static), "visual", "")
-                )
-                self.assertIn("Facts:", output)
-                self.assertIn("Budget:", output)
-                self.assertIn("Historical gate:", output)
                 await pilot.press("ctrl+c")
                 await self._wait_until(pilot, lambda: not app.is_running)
 

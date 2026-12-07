@@ -274,7 +274,7 @@ so they reflect the real widget and rendering paths — not marketing mockups.
 | `stats [--json]` | Storage/schema sizes, memory breakdown, scopes, embedding coverage, feedback, top-recalled facts, and read-only health invariants. |
 | `compact [--dry-run] [--vacuum] [--json]` | Remove orphan embeddings, optimize FTS5, checkpoint WAL, `PRAGMA optimize`, optional `VACUUM`. |
 | `trace <query> [--json]` | Per-channel score breakdown, gate decisions, fallback/embedding status. |
-| `preview [query] [--scope SCOPE] [--budget CHARS] [--session ID] [--historical] [--json]` | Read-only preview of the exact next-turn prefetch block plus per-section budget, historical-gate, active/retired, exclusion and omission diagnostics. Empty query previews the baseline profile + pinned rules. |
+| `preview [query] [--scope SCOPE] [--budget CHARS] [--session ID] [--historical] [--json] [--raw]` | Read-only, terminal-width-aware preview of the exact next-turn prefetch block plus per-section budget bars, historical-gate, active/retired, exclusion and omission diagnostics. Empty query previews the baseline profile + pinned rules. `--raw` prints the verbatim block exactly as sent to the LLM. |
 | `quality [--json]` | Recall quality metrics, feedback counts, fallback rate, conflicts. |
 | `search <query> [--json]` | Hybrid search with scopes, temporal filters, and evidence metadata. |
 | `export [--format jsonl\|markdown] [--output PATH]` | Deterministic 0600 export for Git/dotfiles sync. |
