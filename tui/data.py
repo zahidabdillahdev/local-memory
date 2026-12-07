@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +49,10 @@ except ImportError:  # direct import from the plugin directory
 logger = logging.getLogger(__name__)
 
 
+class TUIStartupError(RuntimeError):
+    """Raised when the TUI data model cannot open the database safely."""
+
+
 class MemoryTUI:
     """Compatibility data model used by the old curses TUI.
 
@@ -84,8 +89,16 @@ class MemoryTUI:
         else:
             self._scope_context = ScopeContext(None, None, "global")
         self.active_scope = str(self._scope_context.scope_id or "")
-        self.store = MemoryStore(self.db_path)
-        self.sessions = SessionRecall(self.db_path, store=self.store)
+        self.store: MemoryStore | None = None
+        self.sessions: SessionRecall | None = None
+        try:
+            self.store = MemoryStore(self.db_path)
+            self.sessions = SessionRecall(self.db_path, store=self.store)
+        except (sqlite3.Error, OSError) as exc:
+            self._close_partial()
+            raise TUIStartupError(
+                f"cannot open local-memory database {self.db_path}: {exc}"
+            ) from exc
         self.scope_index = 0
         self._scope_initialized = False
         self.session_index = 0
@@ -96,6 +109,7 @@ class MemoryTUI:
         self.outcome_only = False
         self.trash = False  # compatibility with the old hidden toggle
         self.message = ""
+        self.refresh_error = ""
         self.focus = "scopes"  # compatibility with the old curses model
         self.search_mode = False
         self.show_help = False
@@ -109,6 +123,22 @@ class MemoryTUI:
         self.trash_fact_count = 0
         self.trash_session_count = 0
         self.refresh()
+
+    def _close_partial(self) -> None:
+        """Best-effort cleanup when startup fails halfway through."""
+
+        if self.sessions is not None:
+            try:
+                self.sessions.close()
+            except Exception:
+                pass
+            self.sessions = None
+        if self.store is not None:
+            try:
+                self.store.close()
+            except Exception:
+                pass
+            self.store = None
 
     def _read_config(self) -> dict[str, Any]:
         return _load_config(self.home)
@@ -327,6 +357,33 @@ class MemoryTUI:
         )
 
     def refresh(self) -> None:
+        """Refresh UI data, preserving the last good view on DB errors."""
+
+        snapshot = {
+            "scopes": self.scopes,
+            "session_rows": self.session_rows,
+            "fact_rows": self.fact_rows,
+            "pending_rows": self.pending_rows,
+            "trash_rows": self.trash_rows,
+            "trash_count": self.trash_count,
+            "trash_fact_count": self.trash_fact_count,
+            "trash_session_count": self.trash_session_count,
+            "session_index": self.session_index,
+            "fact_index": self.fact_index,
+            "pending_index": self.pending_index,
+            "trash_index": self.trash_index,
+            "message": self.message,
+        }
+        try:
+            self._refresh_locked()
+            self.refresh_error = ""
+        except (sqlite3.Error, OSError) as exc:
+            for name, value in snapshot.items():
+                setattr(self, name, value)
+            self.refresh_error = str(exc)
+            self.message = f"Refresh failed: {exc}"
+
+    def _refresh_locked(self) -> None:
         self._load_scopes()
         workspace, scope = self._scope_filter()
         read_scope = self._read_scope_kwargs()

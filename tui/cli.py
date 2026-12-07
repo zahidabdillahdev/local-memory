@@ -30,7 +30,7 @@ except ImportError:  # direct import from the plugin directory
     )
     from core.maintenance import resolve_backup_dir
 
-from .data import smoke_test
+from .data import TUIStartupError, smoke_test
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -95,36 +95,40 @@ def resolve_runtime(args: argparse.Namespace) -> dict[str, Any]:
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     runtime = resolve_runtime(args)
-    if args.smoke_test:
-        if args.db:
-            result = smoke_test(runtime["db_path"])
-        else:
-            with tempfile.TemporaryDirectory(prefix="local-memory-tui-") as tmp:
-                result = smoke_test(Path(tmp) / "smoke.db")
-        print(json.dumps(result, indent=2, ensure_ascii=False))
-        return 0 if result.get("status") == "ok" else 1
-
     try:
-        from .app import run_tui
-    except ImportError as exc:
-        print(
-            "local-memory tui: Textual is required for the interactive UI. "
-            "Install it with: python3 -m pip install 'textual>=0.86'\n"
-            f"Import error: {exc}",
-            file=sys.stderr,
+        if args.smoke_test:
+            if args.db:
+                result = smoke_test(runtime["db_path"])
+            else:
+                with tempfile.TemporaryDirectory(prefix="local-memory-tui-") as tmp:
+                    result = smoke_test(Path(tmp) / "smoke.db")
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            return 0 if result.get("status") == "ok" else 1
+
+        try:
+            from .app import run_tui
+        except ImportError as exc:
+            print(
+                "local-memory tui: Textual is required for the interactive UI. "
+                "Install it with: python3 -m pip install 'textual>=0.86'\n"
+                f"Import error: {exc}",
+                file=sys.stderr,
+            )
+            return 2
+        return run_tui(
+            runtime["db_path"],
+            peer_id=args.peer,
+            workspace_id=runtime["workspace"],
+            scope_id=runtime["scope_id"],
+            home=runtime["home"],
+            backup_dir=runtime["backup_dir"],
+            config_path=runtime["config_path"],
+            theme=str(runtime["config"].get("tui_theme") or "local-memory"),
+            show_splash=bool(runtime["config"].get("tui_splash", True)),
         )
-        return 2
-    return run_tui(
-        runtime["db_path"],
-        peer_id=args.peer,
-        workspace_id=runtime["workspace"],
-        scope_id=runtime["scope_id"],
-        home=runtime["home"],
-        backup_dir=runtime["backup_dir"],
-        config_path=runtime["config_path"],
-        theme=str(runtime["config"].get("tui_theme") or "local-memory"),
-        show_splash=bool(runtime["config"].get("tui_splash", True)),
-    )
+    except TUIStartupError as exc:
+        print(f"local-memory tui: {exc}", file=sys.stderr)
+        return 1
 
 
 __all__ = ["build_parser", "main", "resolve_runtime"]

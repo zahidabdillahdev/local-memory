@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+import sys
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -13,7 +15,7 @@ from textual.widgets import Footer, Header, Input, Static, TabbedContent, TabPan
 from textual.worker import Worker, WorkerState
 
 from .commands import MemoryCommandProvider
-from .data import MemoryTUI
+from .data import MemoryTUI, TUIStartupError
 from .screens import (
     ConfirmScreen,
     FactEditorScreen,
@@ -357,6 +359,9 @@ class MemoryTUIApp(App[None]):
             self._render_doctor_report()
             self._set_status(self.model.message)
             self.refresh_bindings()
+        except (sqlite3.Error, OSError) as exc:
+            self.model.message = f"Refresh failed: {exc}"
+            self._set_status(self.model.message)
         finally:
             self._refreshing = False
 
@@ -940,17 +945,21 @@ def run_tui(
     theme: str = "local-memory",
     show_splash: bool = False,
 ) -> int:
-    app = MemoryTUIApp(
-        db_path,
-        peer_id=peer_id,
-        workspace_id=workspace_id,
-        scope_id=scope_id,
-        home=home,
-        backup_dir=backup_dir,
-        config_path=config_path,
-        theme=theme,
-        show_splash=show_splash,
-    )
+    try:
+        app = MemoryTUIApp(
+            db_path,
+            peer_id=peer_id,
+            workspace_id=workspace_id,
+            scope_id=scope_id,
+            home=home,
+            backup_dir=backup_dir,
+            config_path=config_path,
+            theme=theme,
+            show_splash=show_splash,
+        )
+    except TUIStartupError as exc:
+        print(f"local-memory tui: {exc}", file=sys.stderr)
+        return 1
     app.run()
     return 0
 
