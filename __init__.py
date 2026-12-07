@@ -258,6 +258,7 @@ class LocalMemoryProvider(MemoryProvider):
         self._sessions: Optional[SessionRecall] = None
         self._home: Optional[Path] = None
         self._session_id = ""
+        self._active_session_ids: set[str] = set()
         self._session_started = ""
         self._primary = True
         self._config: dict[str, Any] = dict(DEFAULT_CONFIG)
@@ -408,6 +409,14 @@ class LocalMemoryProvider(MemoryProvider):
             )
             self._home = Path(raw_home).expanduser()
             self._session_id = str(session_id or "")
+            self._active_session_ids = {
+                value
+                for value in (
+                    self._session_id,
+                    str(kwargs.get("parent_session_id") or ""),
+                )
+                if value
+            }
             self._session_started = utc_now()
             self._primary = (
                 str(kwargs.get("agent_context") or "primary") == "primary"
@@ -921,9 +930,24 @@ class LocalMemoryProvider(MemoryProvider):
                     recency = 0.0
             return 0.65 * overlap + 0.25 * importance + 0.10 * recency
 
+        active = [row for row in facts if not row.get("valid_to")]
+        active_keys = {
+            normalize_text(str(row.get("text") or "")).casefold(): row
+            for row in active
+            if normalize_text(str(row.get("text") or "")).strip()
+        }
+        # A retired duplicate must never shadow an active fact with the same
+        # normalized text. Active facts always come first; historical rows only
+        # fill remaining slots.
+        retired = [
+            row
+            for row in retired
+            if normalize_text(str(row.get("text") or "")).casefold()
+            not in active_keys
+        ]
         seen: set[int] = set()
         merged: list[dict[str, Any]] = []
-        for row in [*retired, *facts]:
+        for row in [*active, *retired]:
             fact_id = int(row.get("id") or 0)
             if fact_id in seen:
                 continue
@@ -934,7 +958,15 @@ class LocalMemoryProvider(MemoryProvider):
             )
             marked["conflict_status"] = marked["_temporal_status"]
             merged.append(marked)
-        merged.sort(key=relevance, reverse=True)
+        # Keep the historical pool relevance-ranked, with a small active tie
+        # advantage so a current fact is never ordered behind an equivalent
+        # retired row. Identical retired duplicates were removed above.
+        merged.sort(
+            key=lambda row: (
+                relevance(row) + (0.02 if not row.get("valid_to") else 0.0)
+            ),
+            reverse=True,
+        )
         return merged[: max(1, int(limit))]
 
     def _expand_linked_facts(
@@ -2497,6 +2529,7 @@ class LocalMemoryProvider(MemoryProvider):
             session_summary_prefetch_days=int(
                 self._config.get("session_summary_prefetch_days", 30)
             ),
+            exclude_session_ids=self._prefetch_session_ids(),
             exclude_session_id=str(getattr(self, "_session_id", "") or ""),
             evidence_reserve_chars=int(self._config.get("evidence_reserve_chars", 900)),
             include_ids=True,
@@ -2588,6 +2621,13 @@ class LocalMemoryProvider(MemoryProvider):
         result["duration_ms"] = round((time.perf_counter() - started) * 1000.0, 3)
         return result
 
+    def _prefetch_session_ids(self) -> list[str]:
+        ids = set(getattr(self, "_active_session_ids", set()) or set())
+        current = str(getattr(self, "_session_id", "") or "").strip()
+        if current:
+            ids.add(current)
+        return sorted(value for value in ids if value)
+
     def prefetch(self, query: str, *, session_id: str = "") -> str:
         self._last_recall_count = 0
         if not self._store or is_trivial_prompt(query):
@@ -2615,10 +2655,6 @@ class LocalMemoryProvider(MemoryProvider):
         facts_started = time.perf_counter()
         search_limit = min(50, limit * 3) if skip_mirrors else limit
         read_scope = self._read_scope_kwargs()
-        historical = bool(
-            float(self._config.get("temporal_arm_weight", 0.0) or 0.0) > 0.0
-            and is_historical_query(query)
-        )
         try:
             limit = int(self._config.get("prefetch_limit", 5))
             search_limit = min(50, limit * 3) if skip_mirrors else limit
@@ -2627,7 +2663,7 @@ class LocalMemoryProvider(MemoryProvider):
                     "fact",
                     query_vector,
                     limit=max(50, limit * 6),
-                    include_superseded=historical,
+                    include_superseded=False,
                 )
                 facts = self._store.search_hybrid(
                     query,
@@ -2636,7 +2672,7 @@ class LocalMemoryProvider(MemoryProvider):
                     peer_id=self._peer_id,
                     workspace_id=self._workspace_id,
                     **read_scope,
-                    include_superseded=historical,
+                    include_superseded=False,
                     weights=weights,
                     min_trust=float(self._config.get("min_trust", 0.3)),
                     profile_intent=is_profile_query(query),
@@ -2688,7 +2724,7 @@ class LocalMemoryProvider(MemoryProvider):
                     peer_id=self._peer_id,
                     workspace_id=self._workspace_id,
                     **read_scope,
-                    include_superseded=historical,
+                    include_superseded=False,
                 )
         except Exception:
             logger.debug("local-memory: fact prefetch failed", exc_info=True)
@@ -2948,6 +2984,7 @@ class LocalMemoryProvider(MemoryProvider):
             session_summary_prefetch_days=int(
                 self._config.get("session_summary_prefetch_days", 30)
             ),
+            exclude_session_ids=self._prefetch_session_ids(),
             exclude_session_id=str(
                 session_id or getattr(self, "_session_id", "") or ""
             ),
@@ -3220,7 +3257,16 @@ class LocalMemoryProvider(MemoryProvider):
     ) -> None:
         self._session_id = str(new_session_id or "")
         if reset:
+            self._active_session_ids = {
+                self._session_id
+            } if self._session_id else set()
             self._session_started = utc_now()
+        else:
+            if self._session_id:
+                self._active_session_ids.add(self._session_id)
+            parent = str(parent_session_id or "").strip()
+            if parent:
+                self._active_session_ids.add(parent)
 
     def on_memory_write(
         self,

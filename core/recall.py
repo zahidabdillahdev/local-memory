@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import re
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Sequence
 
 try:  # package import from the provider
     from .retrieval import has_expansion_intent
@@ -204,6 +204,26 @@ def _excerpt_already_in_summary(snippet: str, row: dict[str, Any]) -> bool:
     return False
 
 
+def _same_session_id(left: str, right: str) -> bool:
+    """Match exact IDs and common host prefix/hash representations."""
+
+    left = str(left or "").strip()
+    right = str(right or "").strip()
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    # Desktop/gateway context sometimes prefixes the same opaque hash.
+    for prefix in ("local-", "session-", "sess-", "desktop-"):
+        if left.startswith(prefix) and left[len(prefix) :] == right:
+            return True
+        if right.startswith(prefix) and right[len(prefix) :] == left:
+            return True
+    if len(left) >= 16 and len(right) >= 16:
+        return left.endswith(right) or right.endswith(left)
+    return False
+
+
 def _session_age_days(row: dict[str, Any], *, now: datetime | None = None) -> float | None:
     raw = str(
         row.get("occurred_at")
@@ -232,6 +252,7 @@ def select_sessions_for_prefetch(
     adaptive: bool = True,
     max_age_days: int = 0,
     exclude_session_id: str = "",
+    exclude_session_ids: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Apply the base session limit and optional high-signal expansion.
 
@@ -241,12 +262,21 @@ def select_sessions_for_prefetch(
     retrieval gate.
     """
     rows = list(sessions or [])
-    excluded = str(exclude_session_id or "").strip()
+    excluded = [
+        str(value or "").strip()
+        for value in (
+            [exclude_session_id, *(exclude_session_ids or [])]
+        )
+        if str(value or "").strip()
+    ]
     if excluded:
         rows = [
             row
             for row in rows
-            if str(row.get("session_id") or "") != excluded
+            if not any(
+                _same_session_id(str(row.get("session_id") or ""), active)
+                for active in excluded
+            )
         ]
     if max_age_days > 0:
         cutoff = float(max_age_days)
@@ -354,6 +384,7 @@ def build_prefetch_block(
     session_card_chars: int = 450,
     session_summary_prefetch_days: int = 0,
     exclude_session_id: str = "",
+    exclude_session_ids: Sequence[str] | None = None,
     evidence_reserve_chars: int = 0,
     include_ids: bool = False,
     include_fact_ids: bool = False,
@@ -372,6 +403,7 @@ def build_prefetch_block(
         adaptive=adaptive_sessions,
         max_age_days=session_summary_prefetch_days,
         exclude_session_id=exclude_session_id,
+        exclude_session_ids=exclude_session_ids,
     )
     session_lines = [
         _session_line(
