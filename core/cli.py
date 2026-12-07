@@ -2093,6 +2093,15 @@ def _compact(args: argparse.Namespace) -> int:
         print(f"  before        {_human_bytes(int(report.get('before_bytes', 0)))}")
         print(f"  after         {_human_bytes(int(report.get('after_bytes', 0)))}")
         print(f"  saved         {_human_bytes(int(report.get('saved_bytes', 0)))}")
+        print(f"  wal           {_human_bytes(int(report.get('wal_bytes', 0)))}")
+        print(
+            "  wal truncated "
+            + (
+                "yes"
+                if report.get("wal_truncated")
+                else ("blocked" if report.get("wal_blocked") else "no")
+            )
+        )
         print(
             "  orphans       "
             f"{report.get('orphaned_embeddings_removed', 0)} removed "
@@ -2103,6 +2112,8 @@ def _compact(args: argparse.Namespace) -> int:
             "  vacuum        "
             + ("done" if report.get("vacuumed") else "not run")
         )
+        for warning in report.get("warnings") or []:
+            print(f"  advisory      {warning}")
         for error in report.get("errors") or []:
             print(f"  warning       {error}")
     return 0 if report.get("ok", True) else 1

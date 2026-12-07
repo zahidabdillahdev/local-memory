@@ -144,7 +144,7 @@ class BrandingTests(unittest.TestCase):
         self.assertIn('src="assets/banner-ascii.svg"', readme)
         self.assertIn(
             "Local-first persistent memory for Hermes Agent · One SQLite file, "
-            "zero cloud",
+            "local-first storage, optional LLM features",
             readme,
         )
         for badge in (
