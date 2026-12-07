@@ -21,7 +21,7 @@ from core.store import MemoryStore
 
 try:
     from textual.command import SearchIcon
-    from textual.widgets import Footer, TabbedContent
+    from textual.widgets import Footer, Input, Static, TabbedContent
     from textual.widgets._footer import FooterKey
 
     from tui.app import MemoryTUIApp, _short_path
@@ -118,6 +118,41 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
             _timestamp("2026-12-03T15:36:27+00:00"),
             "2026-12-03 15:36",
         )
+
+    async def test_context_preview_tab_renders_block_and_budget(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-tui-preview-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            store = MemoryStore(db_path)
+            store.add_fact("User prefers coffee", category="user_pref")
+            store.close()
+            app = MemoryTUIApp(db_path)
+            async with app.run_test(size=(120, 40)) as pilot:
+                await pilot.press("6")
+                tabs = app.query_one("#tabs", TabbedContent)
+                await self._wait_until(pilot, lambda: tabs.active == "context")
+                query = app.query_one("#preview-query", Input)
+                query.value = "coffee"
+                app.action_preview_context()
+                await self._wait_until(
+                    pilot,
+                    lambda: "Next-turn prefetch preview"
+                    in str(
+                        getattr(
+                            app.query_one("#preview-output", Static),
+                            "visual",
+                            "",
+                        )
+                    ),
+                    timeout=10.0,
+                )
+                output = str(
+                    getattr(app.query_one("#preview-output", Static), "visual", "")
+                )
+                self.assertIn("Facts:", output)
+                self.assertIn("Budget:", output)
+                self.assertIn("Historical gate:", output)
+                await pilot.press("ctrl+c")
+                await self._wait_until(pilot, lambda: not app.is_running)
 
     async def test_escape_clears_search_and_restores_table_focus(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lm-tui-") as tmp:

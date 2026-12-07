@@ -40,7 +40,7 @@ try:
 except ImportError:  # direct import from the plugin directory
     from core.config import save_user_config_keys
 
-TAB_IDS = ("facts", "sessions", "pending", "health", "trash")
+TAB_IDS = ("facts", "sessions", "pending", "health", "trash", "context")
 
 
 def _short_path(path: str | Path) -> str:
@@ -71,6 +71,8 @@ class MemoryTUIApp(App[None]):
         Binding("3", "show_tab('pending')", "Pending", show=False),
         Binding("4", "show_tab('health')", "Health", show=False),
         Binding("5", "show_tab('trash')", "Trash", show=False),
+        Binding("6", "show_tab('context')", "Context", show=False),
+        Binding("ctrl+r", "preview_context", "Preview context"),
         Binding("D", "doctor_check", "Doctor"),
         Binding("shift+d", "doctor_check", "Doctor", show=False),
         Binding("tab", "next_tab", "Next tab", show=False),
@@ -203,6 +205,30 @@ class MemoryTUIApp(App[None]):
                             yield DetailPane(
                                 id="trash-detail", classes="detail-pane"
                             )
+                    with TabPane("6 Context", id="context"):
+                        with Vertical(id="preview-pane"):
+                            yield Input(
+                                placeholder=(
+                                    "Preview query (blank = baseline profile); "
+                                    "press Enter or Ctrl+R"
+                                ),
+                                id="preview-query",
+                            )
+                            yield Input(
+                                value=str(
+                                    self.model.config.get(
+                                        "prefetch_char_limit", 6000
+                                    )
+                                ),
+                                placeholder="Budget chars",
+                                id="preview-budget",
+                            )
+                            with VerticalScroll(id="preview-scroll"):
+                                yield Static(
+                                    "Press Enter in the query box to inspect "
+                                    "the exact next-turn prefetch block.",
+                                    id="preview-output",
+                                )
                 yield Static("", id="status-line")
         yield Footer()
 
@@ -520,6 +546,8 @@ class MemoryTUIApp(App[None]):
             self.query_one(PendingTable).focus()
         elif active == "trash":
             self.query_one(TrashTable).focus()
+        elif active == "context":
+            self.query_one("#preview-query", Input).focus()
         else:
             self.query_one("#tabs", TabbedContent).focus()
 
@@ -567,6 +595,8 @@ class MemoryTUIApp(App[None]):
             self.query_one(PendingTable).focus()
         elif tab == "trash":
             self.query_one(TrashTable).focus()
+        elif tab == "context":
+            self.query_one("#preview-query", Input).focus()
         self.query_one("#context-bar", Static).update(self._context_text())
         if tab == "health":
             self.refresh_health()
@@ -589,6 +619,84 @@ class MemoryTUIApp(App[None]):
     def action_refresh(self) -> None:
         self.model.message = "Refreshed"
         self.refresh_all(include_health=True)
+
+    def _render_preview(self, payload: dict[str, Any]) -> None:
+        output = self.query_one("#preview-output", Static)
+        lines = ["Next-turn prefetch preview (read-only)", "=" * 40]
+        lines.append(payload.get("block") or "[empty prefetch block]")
+        lines.append("")
+        budget = payload.get("budget") or {}
+        lines.append(
+            f"Budget: {budget.get('used_chars', 0)} / "
+            f"{budget.get('cap_chars', 0)} chars "
+            f"(remaining {budget.get('remaining_chars', 0)})"
+        )
+        for name in ("profile", "facts", "sessions", "evidence"):
+            section = (payload.get("sections") or {}).get(name) or {}
+            if not section:
+                continue
+            lines.append(
+                f"  {name}: {section.get('used_chars', 0)}/"
+                f"{section.get('cap_chars', 0)} chars, "
+                f"items={section.get('selected_lines', 0)}, "
+                f"included={'yes' if section.get('included') else 'no'}"
+            )
+        diag = payload.get("diagnostics") or {}
+        gate = diag.get("historical_gate") or {}
+        lines.append(
+            f"Historical gate: {gate.get('status', 'OFF')} "
+            f"({gate.get('reason', '-')})"
+        )
+        candidates = diag.get("fact_candidates") or {}
+        lines.append(
+            f"Facts: active={candidates.get('active', 0)} "
+            f"retired={candidates.get('retired', 0)} "
+            f"total={candidates.get('total', 0)}"
+        )
+        excluded = diag.get("excluded_session_ids") or []
+        lines.append(
+            "Excluded sessions: "
+            + (", ".join(str(value) for value in excluded) if excluded else "none")
+        )
+        for item in payload.get("omitted") or diag.get("omitted") or []:
+            lines.append(
+                f"Omitted {item.get('section', '?')}: "
+                f"{item.get('count', 0)} ({item.get('reason', '')})"
+            )
+        if payload.get("empty"):
+            lines.append(
+                "Empty: " + (payload.get("empty_reason") or "no matching context")
+            )
+        output.update("\n".join(lines))
+
+    def action_preview_context(self) -> None:
+        query = self.query_one("#preview-query", Input).value
+        raw_budget = self.query_one("#preview-budget", Input).value.strip()
+        budget: int | None = None
+        if raw_budget:
+            try:
+                budget = int(raw_budget)
+            except ValueError:
+                self._set_status("Preview budget must be an integer")
+                return
+            if budget <= 0:
+                self._set_status("Preview budget must be positive")
+                return
+        self.query_one("#preview-output", Static).update("Building preview...")
+        self._set_status("Building context preview")
+        self.run_worker(
+            lambda: self.model.preview_snapshot(query, budget=budget),
+            name="preview",
+            group="preview",
+            thread=True,
+            exclusive=True,
+        )
+
+    async def on_input_submitted(self, event: Any) -> None:
+        input_id = str(getattr(getattr(event, "input", None), "id", "") or "")
+        if input_id in {"preview-query", "preview-budget"}:
+            event.stop()
+            self.action_preview_context()
 
     def _start_doctor_check(self, *, reveal: bool) -> None:
         if reveal:
@@ -613,6 +721,17 @@ class MemoryTUIApp(App[None]):
         self._start_doctor_check(reveal=True)
 
     def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
+        if event.worker.name == "preview":
+            if event.state == WorkerState.SUCCESS:
+                payload = event.worker.result
+                if isinstance(payload, dict):
+                    self._render_preview(payload)
+                    self._set_status("Context preview ready")
+                else:
+                    self._set_status("Preview returned no data")
+            elif event.state == WorkerState.ERROR:
+                self._set_status(f"Preview failed: {event.worker.error}")
+            return
         if event.worker.name != "doctor":
             return
         if event.state == WorkerState.SUCCESS:

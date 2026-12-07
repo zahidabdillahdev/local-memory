@@ -253,6 +253,62 @@ def _error_meta(
     return _json(payload)
 
 
+_NOISE_TURN_RE = re.compile(
+    r"^\s*(?:"
+    r"\[\s*(?:heartbeat|gateway(?:\s+notification)?|scheduled\s+heartbeat|"
+    r"notification|system\s+notification)\b"
+    r"|heartbeat\b|gateway\s+notification\b|scheduled\s+heartbeat\b"
+    r")",
+    re.IGNORECASE,
+)
+_TURN_MESSAGE_MAX_CHARS = 25_000
+
+
+def _is_noise_turn_text(text: Any) -> bool:
+    return bool(_NOISE_TURN_RE.search(str(text or "")))
+
+
+def _split_turn_text(text: Any, limit: int = _TURN_MESSAGE_MAX_CHARS) -> list[str]:
+    """Split oversized text on paragraph, sentence, then word boundaries."""
+
+    value = str(text or "")
+    if not value:
+        return []
+    limit = max(1000, int(limit))
+    if len(value) <= limit:
+        return [value]
+    prefix = "[continued] "
+    chunks: list[str] = []
+    remaining = value
+    first = True
+    while remaining:
+        room = limit if first else max(1, limit - len(prefix))
+        if len(remaining) <= room:
+            piece = remaining if first else prefix + remaining
+            chunks.append(piece)
+            break
+        segment = remaining[:room]
+        cut = 0
+        for separator in ("\n\n", ". ", " "):
+            found = segment.rfind(separator)
+            if found >= 0:
+                candidate = found + (2 if separator == ". " else 0)
+                if candidate >= max(1, int(room * 0.3)):
+                    cut = candidate
+                    break
+        if cut <= 0:
+            cut = room
+        piece = remaining[:cut].rstrip()
+        if not piece:
+            piece = remaining[:room]
+        if not first:
+            piece = prefix + piece
+        chunks.append(piece)
+        remaining = remaining[cut:].lstrip()
+        first = False
+    return chunks
+
+
 class LocalMemoryProvider(MemoryProvider):
     """Local SQLite memory provider for Hermes."""
 
@@ -388,6 +444,72 @@ class LocalMemoryProvider(MemoryProvider):
         if self._store is not None:
             self._store.close()
             self._store = None
+
+    @classmethod
+    def for_preview(
+        cls,
+        *,
+        home: str | Path,
+        db_path: str | Path,
+        config: dict[str, Any],
+        session_id: str = "",
+        scope_id: str | None = None,
+        peer_id: str | None = None,
+        workspace_id: str | None = None,
+    ) -> "LocalMemoryProvider":
+        """Build a no-worker provider for read-only CLI/TUI previews."""
+
+        provider = cls()
+        provider._home = Path(home).expanduser()
+        provider._config = dict(config)
+        provider._store = MemoryStore(Path(db_path))
+        provider._sessions = SessionRecall(
+            provider._store.db_path, store=provider._store
+        )
+        provider._session_id = str(session_id or "")
+        provider._active_session_ids = (
+            {provider._session_id} if provider._session_id else set()
+        )
+        provider._session_started = utc_now()
+        provider._primary = True
+        provider._peer_id = str(
+            peer_id
+            or config.get("peer_id")
+            or "local-user"
+        ).strip() or "local-user"
+        provider._workspace_id = str(
+            workspace_id
+            or config.get("workspace_id")
+            or "hermes"
+        ).strip() or "hermes"
+        configured_scope = str(config.get("scope_id") or "").strip()
+        provider._scope_id = normalize_scope_id(
+            scope_id if scope_id is not None else configured_scope
+        )
+        provider._active_scope = provider._scope_id
+        provider._scope_auto_resolved = False
+        provider._scope_context = ScopeContext(None, None, "preview")
+        provider._embedder = build_embedder(
+            provider._config, hermes_home=str(provider._home)
+        )
+        provider._embedding_index = (
+            EmbeddingIndex(provider._store.db_path, provider._embedder)
+            if provider._embedder is not None
+            else None
+        )
+        provider._embedding_lock = threading.Lock()
+        provider._embedding_slots = threading.BoundedSemaphore(
+            max(1, int(provider._config.get("embedding_concurrency", 4)))
+        )
+        provider._embedding_workers = set()
+        provider._embedding_failures = 0
+        provider._embedding_circuit_open_until = 0.0
+        provider._embedding_last_error = ""
+        provider._llm = None
+        provider._last_recall_count = 0
+        provider._turn_memory_written = False
+        provider._preview_mode = True
+        return provider
 
     # -- identity and lifecycle -------------------------------------------
 
@@ -891,12 +1013,17 @@ class LocalMemoryProvider(MemoryProvider):
         *,
         limit: int,
         read_scope: dict[str, Any],
+        include_historical: bool | None = None,
     ) -> list[dict[str, Any]]:
-        if not (
-            float(self._config.get("temporal_arm_weight", 0.0) or 0.0) > 0.0
-            and is_historical_query(query)
-            and self._store is not None
-        ):
+        enabled = (
+            bool(include_historical)
+            if include_historical is not None
+            else bool(
+                float(self._config.get("temporal_arm_weight", 0.0) or 0.0) > 0.0
+                and is_historical_query(query)
+            )
+        )
+        if not enabled or self._store is None:
             return facts
         try:
             retired = self._store.list_superseded_facts(
@@ -2283,6 +2410,8 @@ class LocalMemoryProvider(MemoryProvider):
             return
         fact_diag = fact_diag or {}
         session_diag = session_diag or {}
+        if getattr(self, "_preview_mode", False):
+            return
         try:
             self._store.record_recall_metric(
                 kind,
@@ -2541,11 +2670,11 @@ class LocalMemoryProvider(MemoryProvider):
             belief_as_of=belief_norm,
             min_trust=float(self._config.get("min_trust", 0.3)),
         )
-        packing_trace: dict[str, Any] = {}
         try:
             budget = int(self._config.get("prefetch_char_limit", 6000))
         except (TypeError, ValueError):
             budget = 6000
+        packing_trace: dict[str, Any] = {}
         block, recalled = build_prefetch_block(
             merged_facts,
             sessions,
@@ -2681,9 +2810,33 @@ class LocalMemoryProvider(MemoryProvider):
             ids.add(current)
         return sorted(value for value in ids if value)
 
-    def prefetch(self, query: str, *, session_id: str = "") -> str:
+    def prefetch(
+        self,
+        query: str,
+        *,
+        session_id: str = "",
+        trace_out: dict[str, Any] | None = None,
+        budget_override: int | None = None,
+        scope_override: str | None = None,
+        scope_ids_override: Any = None,
+        all_scopes_override: bool | None = None,
+        historical_override: bool | None = None,
+    ) -> str:
         self._last_recall_count = 0
-        if not self._store or is_trivial_prompt(query):
+        trace = trace_out if trace_out is not None else {}
+        trace.clear()
+        trace.update(
+            {
+                "query": str(query or ""),
+                "session_id": str(session_id or getattr(self, "_session_id", "") or ""),
+                "preview": bool(getattr(self, "_preview_mode", False)),
+            }
+        )
+        if not self._store:
+            trace["empty_reason"] = "local memory is not initialized"
+            return ""
+        if is_trivial_prompt(query):
+            trace["empty_reason"] = "trivial query; prefetch skipped by design"
             return ""
 
         started = time.perf_counter()
@@ -2707,7 +2860,52 @@ class LocalMemoryProvider(MemoryProvider):
         }
         facts_started = time.perf_counter()
         search_limit = min(50, limit * 3) if skip_mirrors else limit
-        read_scope = self._read_scope_kwargs()
+        if all_scopes_override:
+            read_scope = {"all_scopes": True}
+        elif scope_ids_override is not None:
+            read_scope = {"scope_ids": list(scope_ids_override)}
+        elif scope_override is not None:
+            read_scope = self._read_scope_kwargs(explicit_scope=scope_override)
+        else:
+            read_scope = self._read_scope_kwargs()
+        temporal_weight = float(
+            self._config.get("temporal_arm_weight", 0.0) or 0.0
+        )
+        query_is_historical = is_historical_query(query)
+        if historical_override is not None:
+            historical_enabled = bool(historical_override)
+            historical_reason = (
+                "forced ON by preview --historical"
+                if historical_enabled
+                else "forced OFF by preview"
+            )
+        else:
+            historical_enabled = bool(temporal_weight > 0.0 and query_is_historical)
+            if historical_enabled:
+                historical_reason = (
+                    "ON: temporal arm enabled and query matched a historical cue"
+                )
+            elif temporal_weight <= 0.0:
+                historical_reason = "OFF: temporal arm weight is 0"
+            else:
+                historical_reason = "OFF: no explicit historical cue in query"
+        trace.update(
+            {
+                "historical_gate": {
+                    "enabled": historical_enabled,
+                    "status": "ON" if historical_enabled else "OFF",
+                    "reason": historical_reason,
+                    "temporal_arm_weight": temporal_weight,
+                    "query_matched_historical_cue": query_is_historical,
+                },
+                "excluded_session_ids": sorted(
+                    set(self._prefetch_session_ids())
+                    | ({str(session_id)} if session_id else set())
+                ),
+                "scope_override": scope_override,
+                "budget_override": budget_override,
+            }
+        )
         try:
             limit = int(self._config.get("prefetch_limit", 5))
             search_limit = min(50, limit * 3) if skip_mirrors else limit
@@ -2778,6 +2976,7 @@ class LocalMemoryProvider(MemoryProvider):
                     workspace_id=self._workspace_id,
                     **read_scope,
                     include_superseded=False,
+                    record_recall=not getattr(self, "_preview_mode", False),
                 )
         except Exception:
             logger.debug("local-memory: fact prefetch failed", exc_info=True)
@@ -2786,7 +2985,13 @@ class LocalMemoryProvider(MemoryProvider):
             query,
             limit=search_limit,
             read_scope=read_scope,
+            include_historical=historical_enabled,
         )
+        trace["fact_candidates"] = {
+            "active": sum(1 for row in facts if not row.get("valid_to")),
+            "retired": sum(1 for row in facts if row.get("valid_to")),
+            "total": len(facts),
+        }
         facts_ms = (time.perf_counter() - facts_started) * 1000.0
 
         sessions_started = time.perf_counter()
@@ -2963,7 +3168,7 @@ class LocalMemoryProvider(MemoryProvider):
                         : int(self._config.get("representation_char_limit", 1400))
                     ]
                     profile = self._filter_cached_profile(
-                        profile, read_scope=self._read_scope_kwargs()
+                        profile, read_scope=read_scope
                     )
             except Exception:
                 logger.debug("local-memory: profile prefetch failed", exc_info=True)
@@ -2978,6 +3183,17 @@ class LocalMemoryProvider(MemoryProvider):
             skip_builtin_imports=skip_imports,
         )
         if not facts and not sessions and not profile:
+            trace["empty_reason"] = (
+                "no matching active facts, session summaries, or profile "
+                "under the selected scope"
+            )
+            trace.update(
+                {
+                    "block": "",
+                    "included": 0,
+                    "fact_candidates": trace.get("fact_candidates", {}),
+                }
+            )
             self._record_recall_metric(
                 "prefetch",
                 query,
@@ -3020,9 +3236,15 @@ class LocalMemoryProvider(MemoryProvider):
         )
 
         try:
-            budget = int(self._config.get("prefetch_char_limit", 6000))
+            budget = int(
+                budget_override
+                if budget_override is not None
+                else self._config.get("prefetch_char_limit", 6000)
+            )
         except (TypeError, ValueError):
             budget = 6000
+        budget = max(1000, min(20000, int(budget)))
+        packing_trace: dict[str, Any] = {}
         block, recalled = build_prefetch_block(
             facts,
             sessions,
@@ -3048,8 +3270,25 @@ class LocalMemoryProvider(MemoryProvider):
                 self._config.get("evidence_reserve_chars", 900)
             ),
             include_fact_ids=True,
+            trace_out=packing_trace,
         )
         if recalled <= 0:
+            trace.update(
+                {
+                    "block": "",
+                    "included": 0,
+                    "block_chars": 0,
+                    "budget_chars": int(budget),
+                    "budget": {
+                        "used_chars": 0,
+                        "cap_chars": int(budget),
+                        "remaining_chars": int(budget),
+                    },
+                    "sections": packing_trace.get("sections", {}),
+                    "omitted": packing_trace.get("omitted", []),
+                    "empty_reason": "prefetch block had no context after budget/filters",
+                }
+            )
             self._record_recall_metric(
                 "prefetch",
                 query,
@@ -3064,6 +3303,25 @@ class LocalMemoryProvider(MemoryProvider):
             )
             return ""
         self._last_recall_count = recalled
+        trace.update(
+            {
+                "block": block,
+                "included": int(recalled),
+                "block_chars": len(block),
+                "budget_chars": int(budget),
+                "budget": {
+                    "used_chars": len(block),
+                    "cap_chars": int(budget),
+                    "remaining_chars": max(0, int(budget) - len(block)),
+                },
+                "sections": packing_trace.get("sections", {}),
+                "omitted": packing_trace.get("omitted", []),
+                "fact_candidates": trace.get("fact_candidates", {}),
+                "profile_included": bool(profile),
+            }
+        )
+        trace.update(packing_trace)
+        trace["block"] = block
         self._record_recall_metric(
             "prefetch",
             query,
@@ -3082,6 +3340,43 @@ class LocalMemoryProvider(MemoryProvider):
             cold=cold,
         )
         return block
+
+    def preview_context(
+        self,
+        query: str = "",
+        *,
+        session_id: str = "",
+        scope_id: str | None = None,
+        scope_ids: Any = None,
+        all_scopes: bool | None = None,
+        budget: int | None = None,
+        historical: bool | None = None,
+    ) -> dict[str, Any]:
+        """Read-only, faithful preview of the next prefetch block."""
+
+        effective_query = str(query or "").strip() or "profile"
+        trace: dict[str, Any] = {}
+        block = self.prefetch(
+            effective_query,
+            session_id=session_id,
+            trace_out=trace,
+            budget_override=budget,
+            scope_override=scope_id,
+            scope_ids_override=scope_ids,
+            all_scopes_override=all_scopes,
+            historical_override=historical,
+        )
+        return {
+            "ok": True,
+            "query": str(query or ""),
+            "effective_query": effective_query,
+            "block": block,
+            "empty": not bool(block),
+            "empty_reason": str(trace.get("empty_reason") or ""),
+            "budget": trace.get("budget", {}),
+            "sections": trace.get("sections", {}),
+            "diagnostics": trace,
+        }
 
     def queue_prefetch(self, query: str, *, session_id: str = "") -> None:
         # SQLite FTS5 on a personal-sized store is fast enough to query directly.
@@ -3114,17 +3409,44 @@ class LocalMemoryProvider(MemoryProvider):
             peer = str(turn_author["id"])
         else:
             peer = self._peer_id or "local-user"
+        if (
+            str(getattr(self, "_session_kind", "") or "") == "task"
+            or str(getattr(self, "_platform", "") or "").lower()
+            in {"cron", "scheduled", "task"}
+            or _is_noise_turn_text(user_content)
+        ):
+            logger.debug("local-memory: sync_turn skipped automated noise turn")
+            return
         turn_id = uuid.uuid4().hex
         try:
-            self._store.archive_turn(
-                session_key,
-                user_content,
-                assistant_content,
-                turn_id=turn_id,
-                peer_id=peer,
-                workspace_id=self._workspace_id,
-                scope_id=self._event_scope(),
-            )
+            user_chunks = _split_turn_text(user_content)
+            assistant_chunks = _split_turn_text(assistant_content)
+            if len(user_chunks) <= 1 and len(assistant_chunks) <= 1:
+                self._store.archive_turn(
+                    session_key,
+                    user_content,
+                    assistant_content,
+                    turn_id=turn_id,
+                    peer_id=peer,
+                    workspace_id=self._workspace_id,
+                    scope_id=self._event_scope(),
+                )
+            else:
+                messages = [
+                    {"role": "user", "content": chunk}
+                    for chunk in user_chunks
+                ] + [
+                    {"role": "assistant", "content": chunk}
+                    for chunk in assistant_chunks
+                ]
+                self._store.archive_events(
+                    session_key,
+                    messages,
+                    turn_id=turn_id,
+                    peer_id=peer,
+                    workspace_id=self._workspace_id,
+                    scope_id=self._event_scope(),
+                )
             source_event_id = self._store.find_event_id(session_key, turn_id)
             if not self._primary:
                 # Isolated subagent/cron turns never enqueue the primary
@@ -3311,18 +3633,28 @@ class LocalMemoryProvider(MemoryProvider):
         rewound: bool = False,
         **kwargs: Any,
     ) -> None:
+        previous_id = str(self._session_id or "")
         self._session_id = str(new_session_id or "")
-        if reset:
+        reason = str(kwargs.get("reason") or "").strip().lower()
+        continuation = bool(
+            rewound
+            or reason in {"compression", "rewind", "compaction"}
+            or (not reset and not reason)
+        )
+        if continuation:
+            # Compression/rewind keeps the same conversation lineage; only a
+            # genuine /new, /resume, /branch boundary resets it.
+            for value in (previous_id, self._session_id):
+                if value:
+                    self._active_session_ids.add(value)
+            parent = str(parent_session_id or "").strip()
+            if parent:
+                self._active_session_ids.add(parent)
+        else:
             self._active_session_ids = {
                 self._session_id
             } if self._session_id else set()
             self._session_started = utc_now()
-        else:
-            if self._session_id:
-                self._active_session_ids.add(self._session_id)
-            parent = str(parent_session_id or "").strip()
-            if parent:
-                self._active_session_ids.add(parent)
 
     def on_memory_write(
         self,
@@ -3618,9 +3950,10 @@ class LocalMemoryProvider(MemoryProvider):
             {
                 "name": "local_memory_search",
                 "description": (
-                    "Search local durable facts with hybrid FTS5 + semantic recall "
-                    "when embeddings are configured. Use before answering about "
-                    "preferences, projects, or past decisions."
+                    "Search distilled ACTIVE facts with hybrid FTS5 + semantic recall. "
+                    "Use for preferences, projects, decisions, and constraints. For "
+                    "high-level session summaries call local_memory_search_sessions; "
+                    "for raw verbatim past wording call local_memory_search_events."
                 ),
                 "parameters": {
                     "type": "object",
@@ -3678,8 +4011,9 @@ class LocalMemoryProvider(MemoryProvider):
             {
                 "name": "local_memory_search_events",
                 "description": (
-                    "Search the raw archive of past user and assistant turns. "
-                    "Use for exact old wording or when a session summary is not enough."
+                    "Search the raw VERBATIM archive of past user and assistant turns. "
+                    "Use for exact old wording or when a session summary is not enough; "
+                    "for distilled active facts use local_memory_search instead."
                 ),
                 "parameters": {
                     "type": "object",
@@ -3707,9 +4041,10 @@ class LocalMemoryProvider(MemoryProvider):
             {
                 "name": "local_memory_search_sessions",
                 "description": (
-                    "Search compact summaries of past sessions with hybrid FTS5 + "
-                    "semantic recall. Use for questions about what was discussed, "
-                    "decided, or left unfinished."
+                    "Search HIGH-LEVEL summaries of past sessions. Use for what was "
+                    "discussed, decided, or left unfinished; for exact wording use "
+                    "local_memory_search_events, and for active facts use "
+                    "local_memory_search."
                 ),
                 "parameters": {
                     "type": "object",
@@ -4489,7 +4824,12 @@ class LocalMemoryProvider(MemoryProvider):
     def _tool_search(self, args: dict[str, Any]) -> str:
         query = normalize_text(args.get("query"))
         if not query:
-            return _error("query is required")
+            return _error_meta(
+                "query is required",
+                code="INVALID_ARGUMENT",
+                field="query",
+                hint="Pass a natural-language query; use local_memory_search_sessions for summaries or local_memory_search_events for verbatim wording.",
+            )
         try:
             limit = int(args.get("limit", self._config.get("prefetch_limit", 5)))
         except (TypeError, ValueError):
@@ -4508,7 +4848,12 @@ class LocalMemoryProvider(MemoryProvider):
                 args.get("belief_as_of", ""), date_end=True
             ) if args.get("belief_as_of") else ""
         except ValueError as exc:
-            return _error(str(exc))
+            return _error_meta(
+                str(exc),
+                code="INVALID_ARGUMENT",
+                field="as_of",
+                hint="Use an ISO-8601 date such as '2025-12-31' or a full timestamp.",
+            )
         historical = bool(args.get("historical", False)) or bool(as_of) or bool(
             float(self._config.get("temporal_arm_weight", 0.0) or 0.0) > 0.0
             and is_historical_query(query)
@@ -4609,7 +4954,12 @@ class LocalMemoryProvider(MemoryProvider):
             return _error("local session index is not initialized")
         query = normalize_text(args.get("query"))
         if not query:
-            return _error("query is required")
+            return _error_meta(
+                "query is required",
+                code="INVALID_ARGUMENT",
+                field="query",
+                hint="Pass exact words or a phrase to search the raw transcript archive.",
+            )
         try:
             limit = int(args.get("limit", 8))
         except (TypeError, ValueError):
@@ -4634,7 +4984,12 @@ class LocalMemoryProvider(MemoryProvider):
             return _error("local session index is not initialized")
         query = normalize_text(args.get("query"))
         if not query:
-            return _error("query is required")
+            return _error_meta(
+                "query is required",
+                code="INVALID_ARGUMENT",
+                field="query",
+                hint="Pass a topic or question about past sessions; use search_events for verbatim wording.",
+            )
         try:
             limit = int(args.get("limit", 5))
         except (TypeError, ValueError):

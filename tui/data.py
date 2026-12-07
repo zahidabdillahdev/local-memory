@@ -556,6 +556,26 @@ class MemoryTUI:
         stats["quality"] = self.store.quality_report(since="", max_rows=500)
         return stats
 
+    def preview_snapshot(
+        self, query: str = "", *, budget: int | None = None
+    ) -> dict[str, Any]:
+        """Return the exact next-turn prefetch preview using the live pipeline."""
+
+        try:
+            from ..core.preview import preview_local_memory
+        except ImportError:
+            from core.preview import preview_local_memory
+        scope_kwargs = self._read_scope_kwargs()
+        return preview_local_memory(
+            home=self.home,
+            db_path=self.store.db_path,
+            config=self.config,
+            query=str(query or ""),
+            scope_ids=scope_kwargs.get("scope_ids"),
+            all_scopes=bool(scope_kwargs.get("all_scopes", False)),
+            budget=budget,
+        )
+
     def trace_snapshot(self, query: str) -> dict[str, Any]:
         try:
             from ..core.recall import build_prefetch_block
