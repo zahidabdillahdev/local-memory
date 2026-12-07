@@ -100,6 +100,23 @@ def _representation_priority(
     )
 
 
+def _clean_cut(value: str, room: int) -> str:
+    """Cut at a sentence or word boundary when one is close enough."""
+
+    if room <= 0:
+        return ""
+    cut = value[:room]
+    sentence_ends = [
+        match.end()
+        for match in re.finditer(r"[.!?](?=\s|$)", cut)
+    ]
+    if sentence_ends and sentence_ends[-1] >= max(16, room // 4):
+        return cut[: sentence_ends[-1]].rstrip()
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.rstrip(" ,.;:-")
+
+
 def _shorten_profile_item(
     text: str,
     limit: int = 160,
@@ -115,13 +132,13 @@ def _shorten_profile_item(
         room = max(0, int(limit) - len(suffix) - 3)
         if room < 8:
             return suffix.strip()
-        cut = value[:room].rstrip(" ,.;:-")
-        return (cut or value[:room]) + "..." + suffix
-    cut = value[: max(1, limit - 3)]
-    if " " in cut:
-        cut = cut.rsplit(" ", 1)[0]
-    cut = cut.rstrip(" ,.;:-")
-    return (cut or value[: limit - 3].rstrip()) + "..."
+        cut = _clean_cut(value, room) or value[:room].rstrip()
+        marker = " ..." if cut.endswith((".", "!", "?")) else "..."
+        return cut + marker + suffix
+    room = max(1, int(limit) - 3)
+    cut = _clean_cut(value, room) or value[:room].rstrip()
+    marker = " ..." if cut.endswith((".", "!", "?")) else "..."
+    return cut + marker
 
 
 _PROFILE_HEADING_RE = re.compile(
@@ -403,11 +420,12 @@ class Consolidator:
         for fact in items:
             pinned = bool(fact.get("pinned"))
             fact_id = fact.get("id")
+            prefix = "[pinned] " if pinned else ""
             if pinned:
                 # Keep the full pinned rule when it fits. If the group budget
                 # forces a trim, make the loss explicit and expose the fact id
                 # so the agent can fetch the complete text.
-                line_limit = max(30, max(1, int(budget)) - used - 3)
+                line_limit = max(30, max(1, int(budget)) - used - 3 - len(prefix))
                 text = _shorten_profile_item(
                     fact.get("text"),
                     limit=line_limit,
@@ -418,7 +436,7 @@ class Consolidator:
                 text = _shorten_profile_item(fact.get("text"))
             if not text:
                 continue
-            line = f"- {text}"
+            line = f"- {prefix}{text}"
             cost = len(line) + 1
             if used + cost > max(1, int(budget)):
                 break
@@ -428,9 +446,22 @@ class Consolidator:
             return [], 0
         return group, used
 
+    def _filter_representation_facts(
+        self, facts: Iterable[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Keep built-in mirrors out of Profile when Facts already skip them."""
+
+        rows = list(facts)
+        if not bool(self._config.get("skip_builtin_mirrors", True)):
+            return rows
+        return [
+            row for row in rows if str(row.get("source") or "") != "builtin-memory"
+        ]
+
     def _build_representation(
         self, facts: Iterable[dict[str, Any]], *, peer_id: str, max_facts: int
     ) -> str:
+        facts = self._filter_representation_facts(facts)
         layout = (
             ("user_pref", "Preferences"),
             ("project", "Projects"),
@@ -542,6 +573,7 @@ class Consolidator:
     ) -> str:
         if self._llm is None:
             return ""
+        facts = self._filter_representation_facts(facts)
         selected = sorted(facts, key=_fact_score, reverse=True)[
             : max(1, min(30, int(max_facts)))
         ]

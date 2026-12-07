@@ -131,7 +131,7 @@ def _session_line(
     return line
 
 
-def _turn_evidence_line(row: dict[str, Any], query: str) -> str:
+def _turn_evidence_snippet(row: dict[str, Any], query: str) -> str:
     chunk = row.get("best_turn_chunk")
     if not isinstance(chunk, dict):
         return ""
@@ -164,13 +164,44 @@ def _turn_evidence_line(row: dict[str, Any], query: str) -> str:
             snippet = "..." + snippet
         if end < len(content):
             snippet = snippet + "..."
-    else:
-        snippet = content
+        return snippet
+    return content
+
+
+def _turn_evidence_line(row: dict[str, Any], query: str) -> str:
+    snippet = _turn_evidence_snippet(row, query)
+    if not snippet:
+        return ""
+    chunk = row.get("best_turn_chunk") or {}
     title = str(row.get("title") or row.get("session_id") or "session").strip()
     role = str(chunk.get("role") or "turn").strip()
     date = str(chunk.get("created_at") or "")[:10]
     label = f"{role} {date}".strip()
     return f"- [{title}] {label}: {snippet}"
+
+
+def _session_summary_text(row: dict[str, Any]) -> str:
+    return normalize_text(
+        " ".join(
+            str(row.get(key) or "")
+            for key in ("title", "summary", "card", "topics")
+        )
+    ).casefold()
+
+
+def _excerpt_already_in_summary(snippet: str, row: dict[str, Any]) -> bool:
+    excerpt = normalize_text(snippet).casefold().strip(" .")
+    if len(excerpt) < 24:
+        return False
+    summary = _session_summary_text(row)
+    if excerpt and excerpt in summary:
+        return True
+    excerpt_tokens = set(re.findall(r"[a-z0-9_]+", excerpt))
+    summary_tokens = set(re.findall(r"[a-z0-9_]+", summary))
+    if len(excerpt_tokens) >= 6 and summary_tokens:
+        overlap = len(excerpt_tokens & summary_tokens) / len(excerpt_tokens)
+        return overlap >= 0.85
+    return False
 
 
 def _session_age_days(row: dict[str, Any], *, now: datetime | None = None) -> float | None:
@@ -200,6 +231,7 @@ def select_sessions_for_prefetch(
     max_sessions: int = 5,
     adaptive: bool = True,
     max_age_days: int = 0,
+    exclude_session_id: str = "",
 ) -> list[dict[str, Any]]:
     """Apply the base session limit and optional high-signal expansion.
 
@@ -209,6 +241,13 @@ def select_sessions_for_prefetch(
     retrieval gate.
     """
     rows = list(sessions or [])
+    excluded = str(exclude_session_id or "").strip()
+    if excluded:
+        rows = [
+            row
+            for row in rows
+            if str(row.get("session_id") or "") != excluded
+        ]
     if max_age_days > 0:
         cutoff = float(max_age_days)
         rows = [
@@ -257,6 +296,7 @@ def _profile_item_keys(profile: str) -> list[str]:
         if not line.startswith("- "):
             continue
         value = _PROFILE_TRUNCATION_RE.sub("", line[2:]).strip()
+        value = re.sub(r"^\[pinned\]\s+", "", value, flags=re.IGNORECASE).strip()
         if value.endswith("..."):
             value = value[:-3].rstrip()
         key = normalize_text(value).casefold()
@@ -313,8 +353,10 @@ def build_prefetch_block(
     session_summary_chars: int = 500,
     session_card_chars: int = 450,
     session_summary_prefetch_days: int = 0,
+    exclude_session_id: str = "",
     evidence_reserve_chars: int = 0,
     include_ids: bool = False,
+    include_fact_ids: bool = False,
     trace_out: dict[str, Any] | None = None,
 ) -> tuple[str, int]:
     budget = max(1000, min(20000, int(budget)))
@@ -329,6 +371,7 @@ def build_prefetch_block(
         max_sessions=max_sessions,
         adaptive=adaptive_sessions,
         max_age_days=session_summary_prefetch_days,
+        exclude_session_id=exclude_session_id,
     )
     session_lines = [
         _session_line(
@@ -380,12 +423,14 @@ def build_prefetch_block(
     if pinned_facts:
         fact_lines.append(PINNED_HEADING)
         fact_lines.extend(
-            _fact_line(row, include_id=include_ids) for row in pinned_facts
+            _fact_line(row, include_id=include_ids or include_fact_ids)
+            for row in pinned_facts
         )
     if ordinary_facts:
         fact_lines.append(FACT_HEADING)
         fact_lines.extend(
-            _fact_line(row, include_id=include_ids) for row in ordinary_facts
+            _fact_line(row, include_id=include_ids or include_fact_ids)
+            for row in ordinary_facts
         )
 
     # Facts may use everything except the session reservation. Any unused
@@ -408,13 +453,14 @@ def build_prefetch_block(
     # Attach compact turn evidence only after core session slots are secured.
     evidence_block: list[str] = []
     if session_block:
-        evidence_lines = [
-            line
-            for line in (
-                _turn_evidence_line(row, query) for row in selected_sessions
-            )
-            if line
-        ]
+        evidence_lines: list[str] = []
+        for row in selected_sessions:
+            snippet = _turn_evidence_snippet(row, query)
+            if not snippet or _excerpt_already_in_summary(snippet, row):
+                continue
+            line = _turn_evidence_line(row, query)
+            if line:
+                evidence_lines.append(line)
         if evidence_lines:
             evidence_block, evidence_used = _take_lines(
                 evidence_lines, max(0, budget - used), ""

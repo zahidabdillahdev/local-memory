@@ -2497,8 +2497,10 @@ class LocalMemoryProvider(MemoryProvider):
             session_summary_prefetch_days=int(
                 self._config.get("session_summary_prefetch_days", 30)
             ),
+            exclude_session_id=str(getattr(self, "_session_id", "") or ""),
             evidence_reserve_chars=int(self._config.get("evidence_reserve_chars", 900)),
             include_ids=True,
+            include_fact_ids=True,
             trace_out=packing_trace,
         )
         fact_candidates = list(fact_trace.get("candidates") or [])
@@ -2946,9 +2948,13 @@ class LocalMemoryProvider(MemoryProvider):
             session_summary_prefetch_days=int(
                 self._config.get("session_summary_prefetch_days", 30)
             ),
+            exclude_session_id=str(
+                session_id or getattr(self, "_session_id", "") or ""
+            ),
             evidence_reserve_chars=int(
                 self._config.get("evidence_reserve_chars", 900)
             ),
+            include_fact_ids=True,
         )
         if recalled <= 0:
             self._record_recall_metric(
