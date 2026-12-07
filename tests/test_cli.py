@@ -14,11 +14,11 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import cli
-from embeddings import EmbeddingIndex, HashEmbeddingProvider
-from hardening import checksum_path_for
-from maintenance import backup_if_due
-from store import MemoryStore
+import core.cli as cli
+from core.embeddings import EmbeddingIndex, HashEmbeddingProvider
+from core.hardening import checksum_path_for
+from core.maintenance import backup_if_due
+from core.store import MemoryStore
 
 
 class CLITests(unittest.TestCase):

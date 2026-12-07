@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from store import SCHEMA_VERSION, MemoryStore, SchemaVersionError, utc_now
+from core.store import SCHEMA_VERSION, MemoryStore, SchemaVersionError, utc_now
 
 V20_TABLES = (
     "pipeline_runs",

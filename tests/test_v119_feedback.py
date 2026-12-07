@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from store import MemoryStore, _feedback_modifier
+from core.store import MemoryStore, _feedback_modifier
 
 
 def _load_provider_module():

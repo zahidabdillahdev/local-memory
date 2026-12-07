@@ -25,7 +25,7 @@ try:
         write_checksum,
     )
 except ImportError:  # direct import from the plugin directory
-    from hardening import (
+    from core.hardening import (
         checksum_path_for,
         chmod_private,
         harden_database,

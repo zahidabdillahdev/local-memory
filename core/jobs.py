@@ -15,7 +15,7 @@ from typing import Any, Callable
 try:  # package import from the provider
     from .runtime import spawn_context_thread
 except ImportError:  # direct import from the plugin directory
-    from runtime import spawn_context_thread
+    from core.runtime import spawn_context_thread
 
 logger = logging.getLogger(__name__)
 

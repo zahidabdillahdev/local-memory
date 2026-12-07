@@ -17,7 +17,7 @@ from typing import Any
 try:
     from .scoping import DEFAULT_GLOBAL_CATEGORIES, DEFAULT_PROJECT_CATEGORIES
 except ImportError:  # direct import from the plugin directory
-    from scoping import DEFAULT_GLOBAL_CATEGORIES, DEFAULT_PROJECT_CATEGORIES
+    from core.scoping import DEFAULT_GLOBAL_CATEGORIES, DEFAULT_PROJECT_CATEGORIES
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +48,7 @@ def embedding_setup_values(
             normalize_embedding_provider,
         )
     except ImportError:  # direct import from the plugin directory
-        from embeddings import (
+        from core.embeddings import (
             EMBEDDING_PRESETS,
             normalize_embedding_preset,
             normalize_embedding_provider,
@@ -115,7 +115,7 @@ def normalize_preset_config(config: dict[str, Any]) -> dict[str, Any]:
             normalize_embedding_provider,
         )
     except ImportError:  # direct import from the plugin directory
-        from embeddings import (
+        from core.embeddings import (
             EMBEDDING_PRESETS,
             normalize_embedding_preset,
             normalize_embedding_provider,

@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from embeddings import (
+from core.embeddings import (
     _HF_QUERY_CACHE,
     BytePlusEmbeddingProvider,
     EmbeddingConfig,
@@ -27,7 +27,7 @@ from embeddings import (
     pack_vector,
     unpack_vector,
 )
-from store import MemoryStore
+from core.store import MemoryStore
 
 
 class _FakeResponse:
@@ -81,7 +81,7 @@ class EmbeddingTests(unittest.TestCase):
             "usage": {"prompt_tokens": 3, "total_tokens": 3},
         }
         with patch.dict(os.environ, {"TEST_ARK_KEY": "test-key"}), patch(
-            "embeddings.urllib.request.urlopen", return_value=_FakeResponse(payload)
+            "core.embeddings.urllib.request.urlopen", return_value=_FakeResponse(payload)
         ) as mocked:
             vectors = provider.embed(["The sky is blue"])
             self.assertTrue(provider.is_available())
@@ -108,7 +108,7 @@ class EmbeddingTests(unittest.TestCase):
         provider = BytePlusEmbeddingProvider(config)
         payload = {"data": {"embedding": [0.1] * 1024}}
         with patch.dict(os.environ, {"TEST_ARK_KEY": "test-key"}), patch(
-            "embeddings.urllib.request.urlopen", return_value=_FakeResponse(payload)
+            "core.embeddings.urllib.request.urlopen", return_value=_FakeResponse(payload)
         ) as mocked:
             provider.embed_query("what tone do I like?", timeout=2.0)
             provider.embed(["User likes a friendly tone."], timeout=20.0)

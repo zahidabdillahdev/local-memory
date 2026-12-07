@@ -16,16 +16,16 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from extraction import ObservationResolver
-from scoping import (
+from core.extraction import ObservationResolver
+from core.scoping import (
     ScopeContext,
     read_scope_ids,
     resolve_scope,
     route_scope,
     scope_label,
 )
-from sessions import SessionRecall
-from store import MemoryStore
+from core.sessions import SessionRecall
+from core.store import MemoryStore
 
 
 class ScopeResolverTests(unittest.TestCase):
@@ -412,7 +412,7 @@ class ConflictPipelineTests(unittest.TestCase):
     def test_temporal_query_detection_and_prefetch_history(self) -> None:
         from test_prefetch import _load_provider_module
 
-        from temporal import is_historical_query
+        from core.temporal import is_historical_query
 
         self.assertTrue(is_historical_query("what did we use before?"))
         self.assertTrue(is_historical_query("apa yang dipakai sebelumnya?"))

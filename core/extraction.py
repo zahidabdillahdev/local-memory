@@ -15,7 +15,7 @@ from typing import Any, Callable
 try:
     from .guard import guard_should_quarantine
 except ImportError:  # direct import from the plugin directory
-    from guard import guard_should_quarantine
+    from core.guard import guard_should_quarantine
 
 try:
     from .store import (
@@ -25,7 +25,7 @@ try:
         redacted_text_has_content,
     )
 except ImportError:  # direct import from the plugin directory
-    from store import (
+    from core.store import (
         looks_like_secret,
         normalize_text,
         redact_secrets,

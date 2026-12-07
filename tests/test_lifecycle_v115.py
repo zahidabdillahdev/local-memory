@@ -16,8 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_prefetch import _load_provider_module
 
-from embeddings import EmbeddingIndex, HashEmbeddingProvider
-from store import MemoryStore
+from core.embeddings import EmbeddingIndex, HashEmbeddingProvider
+from core.store import MemoryStore
 from tui.data import MemoryTUI
 
 

@@ -11,11 +11,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from builtin_import import import_builtin_memories
-from embeddings import CachedEmbedder
-from extraction import ObservationResolver
-from resolution import apply_mem0_decisions
-from store import MemoryStore, redact_for_storage, redact_secrets
+from core.builtin_import import import_builtin_memories
+from core.embeddings import CachedEmbedder
+from core.extraction import ObservationResolver
+from core.resolution import apply_mem0_decisions
+from core.store import MemoryStore, redact_for_storage, redact_secrets
 
 
 class _SpyProvider:

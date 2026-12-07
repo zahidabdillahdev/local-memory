@@ -14,21 +14,21 @@ from pathlib import Path
 from typing import Any, Sequence
 
 try:
-    from ..config import (
+    from ..core.config import (
         CONFIG_FILENAME,
         _load_config,
         _resolve_db_path,
         resolve_hermes_home,
     )
-    from ..maintenance import resolve_backup_dir
+    from ..core.maintenance import resolve_backup_dir
 except ImportError:  # direct import from the plugin directory
-    from config import (
+    from core.config import (
         CONFIG_FILENAME,
         _load_config,
         _resolve_db_path,
         resolve_hermes_home,
     )
-    from maintenance import resolve_backup_dir
+    from core.maintenance import resolve_backup_dir
 
 from .data import smoke_test
 

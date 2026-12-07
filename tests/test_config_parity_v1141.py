@@ -12,10 +12,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import cli
-import config
-import doctor
-from store import MemoryStore
+import core.cli as cli
+import core.config as config
+import core.doctor as doctor
+from core.store import MemoryStore
 from tui.cli import build_parser, resolve_runtime
 from tui.data import MemoryTUI
 

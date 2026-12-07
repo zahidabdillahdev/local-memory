@@ -50,13 +50,16 @@ dependencies.
 | Path | Purpose |
 |---|---|
 | `__init__.py` | Hermes memory-provider plugin, hooks, tools, capture, recall |
-| `store.py` | SQLite schema/migrations, FTS5, hybrid recall, feedback |
-| `scoping.py` | Typed scopes and read/write inheritance |
-| `cli.py` | `hermes local-memory ...` subcommands |
-| `doctor.py` | Read-only diagnostics and safe repairs |
-| `portability.py` | JSONL/Markdown export and idempotent import |
-| `embeddings.py` | Pluggable embedding backends |
+| `cli.py` | Thin host-facing CLI entrypoint (delegates to `core/cli.py`) |
+| `core/` | Internal modules: store, scopes, CLI implementation, doctor, import/export, embeddings, retrieval, jobs |
+| `core/store.py` | SQLite schema/migrations, FTS5, hybrid recall, feedback |
+| `core/scoping.py` | Typed scopes and read/write inheritance |
+| `core/cli.py` | `hermes local-memory ...` subcommand implementation |
+| `core/doctor.py` | Read-only diagnostics and safe repairs |
+| `core/portability.py` | JSONL/Markdown export and idempotent import |
+| `core/embeddings.py` | Pluggable embedding backends |
 | `tui/` | Textual 5-tab TUI |
+| `tui.py` | Root TUI entrypoint wrapper for `python tui.py` |
 | `tests/` | Unit/integration/TUI tests (temp dirs only) |
 | `docs/` | Compatibility, configuration, threat model, recipes |
 | `assets/` | Gruvbox SVG branding, architecture, previews |
@@ -123,7 +126,7 @@ PY
   `docs/COMPATIBILITY.md`, `docs/RECIPES.md`, `llms.txt` when agent-facing UX
   changes).
 - When bumping the version, update `pyproject.toml`, `plugin.yaml`,
-  `doctor.py` (`EXPECTED_PLUGIN_VERSION`), the README badge, and the version
+  `core/doctor.py` (`EXPECTED_PLUGIN_VERSION`), the README badge, and the version
   assertions in tests. Keep the SQLite schema version independent and unchanged
   unless the schema actually changes.
 - Do not push, merge, or tag releases unless the user explicitly authorizes it.

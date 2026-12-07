@@ -1,0 +1,2783 @@
+"""CLI for local-memory approval, consolidation, and profile inspection.
+
+Only the CLI is exposed here; there is intentionally no Desktop surface.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+try:
+    from .builtin_import import import_builtin_memories
+    from .config import (
+        _config_path,
+        _load_config,
+        _resolve_db_path,
+        embedding_setup_values,
+        load_raw_config,
+        resolve_hermes_home,
+        save_user_config_keys,
+    )
+    from .consolidation import Consolidator
+    from .distill import Distiller, DistillOptions, _since_cutoff
+    from .doctor import (
+        apply_repairs,
+        build_repair_plan,
+        collect_checks,
+        embedding_fallback_reason,
+    )
+    from .dream import Dreamer
+    from .embeddings import (
+        EMBEDDING_PRESETS,
+        EmbeddingIndex,
+        build_embedder,
+        resolve_secret_value,
+    )
+    from .extraction import ObservationResolver
+    from .maintenance import backup_if_due, backup_status, resolve_backup_dir
+    from .portability import (
+        CONFLICT_POLICIES,
+        OUTPUT_MODES,
+        import_export,
+        write_export,
+    )
+    from .promotion import promote_fact_to_builtin
+    from .recall import build_prefetch_block, is_profile_query
+    from .render import (
+        health_state,
+        print_doctor,
+        print_facts,
+        print_health,
+        print_json,
+        print_pending,
+        print_search,
+        print_status,
+    )
+    from .scoping import (
+        DEFAULT_GLOBAL_CATEGORIES,
+        DEFAULT_PROJECT_CATEGORIES,
+        is_isolated_scope,
+        normalize_scope_id,
+        read_scope_ids,
+        resolve_scope,
+        route_scope,
+        scope_kind,
+        scope_label,
+    )
+    from .sessions import SessionRecall
+    from .stages import (
+        record_stage,
+        stage_from_consolidation,
+        stage_from_dream,
+    )
+    from .store import (
+        CATEGORIES,
+        LINK_RELATIONS,
+        OUTCOME_STATUSES,
+        MemoryStore,
+        derive_keywords,
+        normalize_link_relation,
+        normalize_temporal_time,
+        query_terms,
+    )
+except ImportError:  # direct import from the plugin directory
+    from core.builtin_import import import_builtin_memories
+    from core.config import (
+        _config_path,
+        _load_config,
+        _resolve_db_path,
+        embedding_setup_values,
+        load_raw_config,
+        resolve_hermes_home,
+        save_user_config_keys,
+    )
+    from core.consolidation import Consolidator
+    from core.distill import Distiller, DistillOptions, _since_cutoff
+    from core.doctor import (
+        apply_repairs,
+        build_repair_plan,
+        collect_checks,
+        embedding_fallback_reason,
+    )
+    from core.dream import Dreamer
+    from core.embeddings import (
+        EMBEDDING_PRESETS,
+        EmbeddingIndex,
+        build_embedder,
+        resolve_secret_value,
+    )
+    from core.extraction import ObservationResolver
+    from core.maintenance import backup_if_due, backup_status, resolve_backup_dir
+    from core.portability import (
+        CONFLICT_POLICIES,
+        OUTPUT_MODES,
+        import_export,
+        write_export,
+    )
+    from core.promotion import promote_fact_to_builtin
+    from core.recall import build_prefetch_block, is_profile_query
+    from core.render import (
+        health_state,
+        print_doctor,
+        print_facts,
+        print_health,
+        print_json,
+        print_pending,
+        print_search,
+        print_status,
+    )
+    from core.scoping import (
+        DEFAULT_GLOBAL_CATEGORIES,
+        DEFAULT_PROJECT_CATEGORIES,
+        is_isolated_scope,
+        normalize_scope_id,
+        read_scope_ids,
+        resolve_scope,
+        route_scope,
+        scope_kind,
+        scope_label,
+    )
+    from core.sessions import SessionRecall
+    from core.stages import (
+        record_stage,
+        stage_from_consolidation,
+        stage_from_dream,
+    )
+    from core.store import (
+        CATEGORIES,
+        LINK_RELATIONS,
+        OUTCOME_STATUSES,
+        MemoryStore,
+        derive_keywords,
+        normalize_link_relation,
+        normalize_temporal_time,
+        query_terms,
+    )
+
+
+def _home() -> Path:
+    return resolve_hermes_home()
+
+
+def _config(home: Path) -> dict[str, Any]:
+    config = _load_config(home)
+    # Doctor understands these cache hints even though they are not part of
+    # the provider's DEFAULT_CONFIG surface.
+    raw = load_raw_config(home)
+    for key in ("embedding_cache_dir", "huggingface_cache_dir"):
+        if key in raw:
+            config[key] = raw[key]
+    return config
+
+
+def _db_path(home: Path, config: dict[str, Any]) -> Path:
+    return _resolve_db_path(home, config)
+
+
+def _scope_settings(
+    args: argparse.Namespace,
+    config: dict[str, Any],
+) -> tuple[str, dict[str, Any]]:
+    workspace = str(
+        getattr(args, "workspace", None)
+        or config.get("workspace_id")
+        or "hermes"
+    ).strip() or "hermes"
+    if bool(getattr(args, "all_scopes", False)):
+        return workspace, {"all_scopes": True}
+    raw_scope = getattr(args, "scope", None)
+    if raw_scope is not None:
+        return workspace, {"scope_ids": [normalize_scope_id(raw_scope)]}
+    if config.get("auto_scope", True):
+        context = resolve_scope(Path.cwd())
+        return workspace, {"scope_ids": read_scope_ids(context.scope_id)}
+    return workspace, {
+        "scope_ids": [normalize_scope_id(config.get("scope_id") or "")]
+    }
+
+
+def _active_scope_from(scope: dict[str, Any]) -> str:
+    if scope.get("all_scopes"):
+        return ""
+    if "scope_id" in scope:
+        return str(scope.get("scope_id") or "")
+    values = [str(item or "") for item in scope.get("scope_ids") or []]
+    return next((value for value in reversed(values) if value), "")
+
+
+def _write_scope_for(
+    args: argparse.Namespace,
+    config: dict[str, Any],
+    category: str,
+) -> str:
+    raw_scope = getattr(args, "scope", None)
+    if raw_scope is not None:
+        return normalize_scope_id(raw_scope)
+    if config.get("auto_scope", True):
+        context = resolve_scope(Path.cwd())
+        return route_scope(
+            context,
+            category,
+            global_categories=config.get(
+                "global_categories", list(DEFAULT_GLOBAL_CATEGORIES)
+            ),
+            project_categories=config.get(
+                "project_categories", list(DEFAULT_PROJECT_CATEGORIES)
+            ),
+        )
+    return normalize_scope_id(config.get("scope_id") or "")
+
+
+def _embedder(config: dict[str, Any]):
+    try:
+        return build_embedder(config)
+    except Exception:
+        return None
+
+
+def _resolve_one(
+    store: MemoryStore,
+    resolver: ObservationResolver,
+    observation_id: int,
+    *,
+    resolved_by: str = "local-user",
+    resolution_reason: str = "",
+) -> dict[str, Any]:
+    observation = store.get_observation(observation_id)
+    if observation is None:
+        return {"status": "not_found", "id": observation_id}
+    if str(observation.get("status")) != "candidate":
+        return {
+            "status": "skipped",
+            "id": observation_id,
+            "reason": f"status is {observation.get('status')}",
+        }
+    result = resolver.resolve(
+        observation,
+        peer_id=str(observation.get("peer_id") or "local-user"),
+        workspace_id=str(observation.get("workspace_id") or "hermes"),
+        scope_id=str(observation.get("scope_id") or ""),
+        source_event_id=observation.get("event_id"),
+        approve_conflict=True,
+        human_approved=True,
+    )
+    if str(result.get("status") or "") in {"created", "superseded", "duplicate"}:
+        store.resolve_observation(
+            observation_id,
+            "accepted",
+            resolved_fact_id=result.get("fact_id") or result.get("id"),
+            resolved_by=resolved_by,
+            resolution_reason=resolution_reason,
+        )
+    return result
+
+
+def _pending(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    try:
+        workspace, scope = _scope_settings(args, config)
+        rows = store.list_observations(
+            status="candidate",
+            limit=max(1, min(200, int(args.limit))),
+            workspace_id=workspace,
+            **scope,
+        )
+        if getattr(args, "json", False):
+            print_json({"count": len(rows), "observations": rows})
+        else:
+            print_pending(rows, verbose=bool(getattr(args, "verbose", False)))
+        return 0
+    finally:
+        store.close()
+
+
+def _candidate_batches(
+    store: MemoryStore,
+    *,
+    workspace: str,
+    scope: dict[str, Any],
+) -> Any:
+    before_id: int | None = None
+    while True:
+        rows = store.list_observations(
+            status="candidate",
+            limit=200,
+            workspace_id=workspace,
+            before_id=before_id,
+            **scope,
+        )
+        if not rows:
+            break
+        yield rows
+        before_id = min(int(row["id"]) for row in rows)
+        if len(rows) < 200:
+            break
+
+
+def _approve(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    try:
+        resolver = ObservationResolver(store)
+        if args.all:
+            workspace, scope = _scope_settings(args, config)
+            results = []
+            for rows in _candidate_batches(
+                store, workspace=workspace, scope=scope
+            ):
+                results.extend(
+                    _resolve_one(
+                        store,
+                        resolver,
+                        int(row["id"]),
+                        resolved_by=str(getattr(args, "by", "local-user")),
+                        resolution_reason=str(getattr(args, "reason", "")),
+                    )
+                    for row in rows
+                )
+            print(json.dumps(results, indent=2, ensure_ascii=False))
+            return 0
+        if args.id is None:
+            print("local-memory approve: pass an id or --all", file=sys.stderr)
+            return 2
+        print(
+            json.dumps(
+                _resolve_one(
+                    store,
+                    resolver,
+                    int(args.id),
+                    resolved_by=str(getattr(args, "by", "local-user")),
+                    resolution_reason=str(getattr(args, "reason", "")),
+                ),
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return 0
+    finally:
+        store.close()
+
+
+def _resolve(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    try:
+        kind = str(getattr(args, "kind", "lesson") or "lesson")
+        decision = str(getattr(args, "decision", "approve") or "approve")
+        by = str(getattr(args, "by", "local-user") or "local-user")
+        reason = str(getattr(args, "reason", "") or "")
+        if kind == "lesson":
+            if decision == "reject":
+                result = store.reject_session_learning(
+                    int(args.id), resolved_by=by, resolution_reason=reason
+                )
+            else:
+                result = store.promote_session_learning(
+                    int(args.id), resolved_by=by, resolution_reason=reason
+                )
+        else:
+            result = store.resolve_observation(
+                int(args.id),
+                "accepted" if decision != "reject" else "rejected",
+                resolved_by=by,
+                resolution_reason=reason,
+            )
+        if getattr(args, "json", False):
+            print_json(result)
+        else:
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0
+    finally:
+        store.close()
+
+
+def _reject(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    try:
+        if args.all:
+            workspace, scope = _scope_settings(args, config)
+            rejected = 0
+            for rows in _candidate_batches(
+                store, workspace=workspace, scope=scope
+            ):
+                for row in rows:
+                    store.resolve_observation(
+                        int(row["id"]),
+                        "rejected",
+                        resolved_by=str(getattr(args, "by", "local-user")),
+                        resolution_reason=str(getattr(args, "reason", "")),
+                    )
+                    rejected += 1
+            print(f"Rejected {rejected} pending observation(s).")
+            return 0
+        if args.id is None:
+            print("local-memory reject: pass an id or --all", file=sys.stderr)
+            return 2
+        observation = store.get_observation(int(args.id))
+        if observation is None:
+            print(f"Observation {args.id} not found.", file=sys.stderr)
+            return 2
+        store.resolve_observation(
+            int(args.id),
+            "rejected",
+            resolved_by=str(getattr(args, "by", "local-user")),
+            resolution_reason=str(getattr(args, "reason", "")),
+        )
+        print(f"Rejected observation {args.id}.")
+        return 0
+    finally:
+        store.close()
+
+
+def _promote(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    try:
+        workspace, scope = _scope_settings(args, config)
+        fact = store.get_fact(
+            int(args.fact_id),
+            workspace_id=workspace,
+            **scope,
+        )
+        if fact is None:
+            print(f"Active fact {args.fact_id} not found.", file=sys.stderr)
+            return 2
+        result = promote_fact_to_builtin(fact, target=args.target)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0 if result.get("success") else 1
+    finally:
+        store.close()
+
+
+def _profile(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    try:
+        workspace, scope = _scope_settings(args, config)
+        scope_id = _active_scope_from(scope)
+        representation = store.latest_representation(
+            peer_id=args.peer, workspace_id=workspace, **scope
+        )
+        if representation is None:
+            embedder = _embedder(config)
+            index = EmbeddingIndex(store.db_path, embedder) if embedder else None
+            try:
+                Consolidator(store, embeddings=index, config=config).run(
+                    peer_id=args.peer,
+                    workspace_id=workspace,
+                    scope_id=scope_id,
+                )
+            finally:
+                if index is not None:
+                    index.close()
+            representation = store.latest_representation(
+                peer_id=args.peer, workspace_id=workspace, **scope
+            )
+        if representation is None:
+            print("No representation yet.")
+            return 0
+        print(representation.get("text") or "")
+        return 0
+    finally:
+        store.close()
+
+
+def _improve(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    sessions = SessionRecall(store.db_path, store=store)
+    try:
+        workspace, scope = _scope_settings(args, config)
+        llm = None
+        try:
+            from agent.plugin_llm import PluginLlm
+
+            llm = PluginLlm(plugin_id="local-memory")
+        except Exception:
+            llm = None
+        options = DistillOptions(
+            session_id=str(getattr(args, "session", "") or ""),
+            since=str(getattr(args, "since", "") or ""),
+            budget=int(getattr(args, "budget", 5) or 5),
+            auto_accept=bool(getattr(args, "auto_accept", False)),
+            dry_run=bool(getattr(args, "dry_run", False)),
+            peer_id=str(args.peer),
+            workspace_id=workspace,
+            scope_id=_active_scope_from(scope),
+            scope_ids=scope.get("scope_ids"),
+            all_scopes=bool(scope.get("all_scopes", False)),
+        )
+        result = Distiller(
+            store, sessions, llm=llm, config=config
+        ).run(options)
+        if getattr(args, "json", False):
+            print_json(result)
+        else:
+            overall = result.get("overall") or {}
+            print(
+                f"improve: {overall.get('status')} "
+                f"items={overall.get('items_out')} "
+                f"llm_calls={overall.get('llm_calls')}"
+            )
+            for run in result.get("runs") or []:
+                print(
+                    f"  {run.get('session_id') or '-'}: "
+                    f"{run.get('status')} ({run.get('reason') or 'ok'})"
+                )
+        return 0 if result.get("ok") else 1
+    finally:
+        sessions.close()
+        store.close()
+
+
+def _quality(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    try:
+        cutoff = _since_cutoff(str(getattr(args, "since", "") or "7d"))
+        raw_scope = getattr(args, "scope", None)
+        scope_ids = (
+            [normalize_scope_id(raw_scope)] if raw_scope is not None else None
+        )
+        result = store.quality_report(
+            since=cutoff,
+            max_rows=int(config.get("recall_metrics_max_rows", 500)),
+            scope_ids=scope_ids,
+            all_scopes=scope_ids is None,
+        )
+        result["pipeline_runs"] = store.pipeline_summary(limit=20)["by_kind"]
+        try:
+            from .doctor import _embedding_status
+        except ImportError:
+            from core.doctor import _embedding_status
+        embedding_status, embedding_details = _embedding_status(
+            config, db_path=store.db_path
+        )
+        result["embedding_status"] = embedding_status
+        result["fallback_reason"] = (
+            "" if embedding_status == "ready"
+            else embedding_fallback_reason(embedding_status)
+        )
+        result["embedding"] = {
+            "status": embedding_status,
+            "fallback_reason": result["fallback_reason"],
+            "details": embedding_details,
+        }
+        if getattr(args, "json", False):
+            print_json(result)
+        else:
+            print(
+                f"recalls={result['total_recalls']} "
+                f"empty={result['empty_rate']:.0%} "
+                f"gate_drop={result['gate_drop_rate']:.0%} "
+                f"fallback={result['embedding_fallback_rate']:.0%} "
+                f"p50={result['latency_ms_p50']}ms p95={result['latency_ms_p95']}ms "
+                f"stale={result['stale_active_facts']} "
+                f"conflicts={result['open_conflicts']} "
+                f"lesson_candidates={result['pending_session_learnings']} "
+                f"feedback_helpful={result['helpful_count']} "
+                f"feedback_harmful={result['harmful_count']} "
+                f"feedback_stale={result['flagged_stale_count']} "
+                f"embedding={result['embedding_status']} "
+                f"fallback={result['fallback_reason'] or '-'}"
+            )
+        return 0
+    finally:
+        store.close()
+
+
+def _trace(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    sessions = SessionRecall(store.db_path, store=store)
+    embedder = _embedder(config)
+    index = EmbeddingIndex(store.db_path, embedder) if embedder else None
+    try:
+        workspace, scope = _scope_settings(args, config)
+        query = " ".join(str(args.query or "").split())
+        as_of = normalize_temporal_time(args.as_of, date_end=True) if args.as_of else ""
+        belief_as_of = (
+            normalize_temporal_time(args.belief_as_of, date_end=True)
+            if args.belief_as_of
+            else ""
+        )
+        query_vector = None
+        embed_error = ""
+        if index is not None and embedder is not None:
+            try:
+                query_vector = embedder.embed_query(
+                    query,
+                    timeout=float(config.get("embedding_prefetch_timeout", 5.0)),
+                )
+            except Exception as exc:
+                embed_error = str(exc)[:200]
+        try:
+            from .doctor import _embedding_status
+        except ImportError:
+            from core.doctor import _embedding_status
+        embedding_status, embedding_details = _embedding_status(
+            config, db_path=store.db_path
+        )
+        weights = {
+            "vector": float(config.get("hybrid_vector_weight", 0.45)),
+            "bm25": float(config.get("hybrid_bm25_weight", 0.30)),
+            "importance": float(config.get("hybrid_importance_weight", 0.10)),
+            "recency": float(config.get("hybrid_recency_weight", 0.10)),
+            "trust": float(config.get("hybrid_trust_weight", 0.05)),
+        }
+        fact_trace: dict[str, Any] = {}
+        vector_scores = (
+            index.scores(query_vector, "fact", limit=max(50, args.top_k * 6))
+            if query_vector and index is not None
+            else None
+        )
+        # FTS-only mode has no vector channel: reflect the lexical recall path
+        # that prefetch actually uses instead of dropping every fact at the
+        # semantic floor (which would make ``trace`` misleading for
+        # zero-download users).
+        lexical_only_trace = not vector_scores
+        facts = store.search_hybrid(
+            query,
+            vector_scores=vector_scores,
+            limit=max(args.top_k * 3, 1),
+            peer_id=args.peer,
+            workspace_id=workspace,
+            **scope,
+            include_superseded=bool(as_of or belief_as_of),
+            weights=weights,
+            min_trust=float(config.get("min_trust", 0.3)),
+            profile_intent=is_profile_query(query),
+            min_match_score=(
+                0.0
+                if lexical_only_trace
+                else float(config.get("relevance_min_match_score", 0.45))
+            ),
+            min_vector=(
+                0.0
+                if lexical_only_trace
+                else float(config.get("relevance_min_vector", 0.30))
+            ),
+            as_of=as_of,
+            belief_as_of=belief_as_of,
+            trace_out=fact_trace,
+        )
+        summary_trace: dict[str, Any] = {}
+        summary_scores = (
+            index.scores(query_vector, "summary", limit=max(30, args.top_k * 6))
+            if query_vector and index is not None
+            else None
+        )
+        summaries = sessions.search_summaries_hybrid(
+            query,
+            vector_scores=summary_scores,
+            limit=max(1, args.top_k),
+            peer_id=args.peer,
+            workspace_id=workspace,
+            **scope,
+            trace_out=summary_trace,
+        )
+        packing: dict[str, Any] = {}
+        budget = int(config.get("prefetch_char_limit", 6000))
+        block, recalled = build_prefetch_block(
+            facts,
+            summaries,
+            budget=budget,
+            query=query,
+            session_limit=int(config.get("session_prefetch_limit", 5)),
+            include_ids=True,
+            trace_out=packing,
+        )
+        fact_id_data = None
+        if args.fact_id is not None:
+            fact_id_data = store.fact_lineage(int(args.fact_id))
+        fallback_reason = ""
+        if query_vector is None:
+            if embed_error:
+                lowered = embed_error.lower()
+                fallback_reason = (
+                    "fts_fallback_timeout"
+                    if "deadline" in lowered or "timed out" in lowered
+                    else "fts_fallback_error"
+                )
+            elif embedding_status == "fts_only":
+                fallback_reason = "fts_only"
+            elif embedding_status == "ready":
+                fallback_reason = "fts_fallback_error"
+            else:
+                fallback_reason = embedding_fallback_reason(embedding_status)
+        feedback_selected: list[dict[str, Any]] = []
+        for candidate in fact_trace.get("candidates", []):
+            modifier = candidate.get("feedback_modifier")
+            signals = candidate.get("feedback") or {}
+            if modifier is None and not signals:
+                continue
+            feedback_selected.append(
+                {
+                    "fact_id": int(candidate.get("fact_id") or 0),
+                    "status": str(candidate.get("status") or ""),
+                    "feedback_modifier": round(float(modifier or 0.0), 6),
+                    "helpful": int(signals.get("helpful", 0) or 0),
+                    "unhelpful": int(signals.get("unhelpful", 0) or 0),
+                    "harmful": int(signals.get("harmful", 0) or 0),
+                    "stale": int(signals.get("stale", 0) or 0),
+                }
+            )
+        feedback_payload = {
+            "modifier_bounds": [-0.09, 0.09],
+            "harmful_suppressed": True,
+            "selected": feedback_selected,
+            "totals": store.feedback_stats(),
+        }
+        result = {
+            "ok": True,
+            "query": {"raw": args.query, "normalized": query, "terms": query_terms(query)},
+            "context": {
+                "scope": scope,
+                "workspace_id": workspace,
+                "as_of": as_of,
+                "belief_as_of": belief_as_of,
+                "peer_id": args.peer,
+            },
+            "embedding": {
+                "status": embedding_status,
+                "used": bool(query_vector),
+                "fallback": fallback_reason,
+                "fallback_reason": fallback_reason,
+                "error": embed_error,
+                **embedding_details,
+            },
+            "channels": {
+                "fts5": (fact_trace.get("channels") or {}).get("fts5", []),
+                "vector": (fact_trace.get("channels") or {}).get("vector", []),
+                "sessions": {
+                    "fts5": (summary_trace.get("channels") or {}).get("fts5", []),
+                    "vector": (summary_trace.get("channels") or {}).get("vector", []),
+                    "temporal": (summary_trace.get("channels") or {}).get("temporal", []),
+                    "graph_links": (summary_trace.get("channels") or {}).get("graph_links", []),
+                },
+                "profile": bool(is_profile_query(query)),
+            },
+            "fusion": {
+                "weights": weights,
+                "facts": fact_trace.get("candidates", []),
+                "sessions": summary_trace.get("candidates", []),
+                "selected_fact_ids": fact_trace.get("selected_ids", []),
+                "selected_session_ids": summary_trace.get("selected_ids", []),
+            },
+            "gates": {
+                "fact_candidate_count": fact_trace.get("candidate_count", 0),
+                "fact_passed": fact_trace.get("passed", 0),
+                "fact_gate_dropped": fact_trace.get("gate_dropped", 0),
+                "session_candidate_count": summary_trace.get("candidate_count", 0),
+                "session_passed": summary_trace.get("passed", 0),
+            },
+            "feedback": feedback_payload,
+            "packing": {**packing, "recalled": recalled, "block_chars": len(block)},
+            "warming": "" if recalled else "empty",
+            "fact_id": args.fact_id,
+            "fact_lineage": fact_id_data,
+        }
+        if args.json:
+            print_json(result)
+        else:
+            print(
+                f"trace: facts={result['gates']['fact_passed']}/"
+                f"{result['gates']['fact_candidate_count']} "
+                f"sessions={result['gates']['session_passed']}/"
+                f"{result['gates']['session_candidate_count']} "
+                f"packed={recalled} chars={len(block)} "
+                f"embedding={embedding_status}"
+            )
+            for candidate in result["fusion"]["facts"]:
+                if candidate.get("status") != "passed":
+                    print(
+                        f"  F#{candidate.get('fact_id')}: "
+                        f"{candidate.get('status')} {candidate.get('reason')}"
+                    )
+            if feedback_payload["selected"]:
+                print(
+                    "  feedback: "
+                    + ", ".join(
+                        f"F#{item['fact_id']}{item['feedback_modifier']:+.3f}"
+                        for item in feedback_payload["selected"][:8]
+                    )
+                )
+        return 0
+    finally:
+        if index is not None:
+            index.close()
+        sessions.close()
+        store.close()
+
+
+def _consolidate(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    embedder = _embedder(config)
+    index = EmbeddingIndex(store.db_path, embedder) if embedder else None
+    try:
+        workspace, scope = _scope_settings(args, config)
+        started = time.perf_counter()
+        result = Consolidator(store, embeddings=index, config=config).run(
+            peer_id=args.peer,
+            workspace_id=workspace,
+            scope_id=_active_scope_from(scope),
+            dry_run=bool(args.dry_run),
+        )
+        record_stage(
+            store,
+            stage_from_consolidation(
+                result, (time.perf_counter() - started) * 1000.0
+            ),
+        )
+        print(
+            json.dumps(
+                {
+                    key: value
+                    for key, value in result.items()
+                    if key not in {"cluster_details", "contradictions", "representation"}
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return 0
+    finally:
+        if index is not None:
+            index.close()
+        store.close()
+
+
+def _dream(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    embedder = _embedder(config)
+    index = EmbeddingIndex(store.db_path, embedder) if embedder else None
+    try:
+        workspace, scope = _scope_settings(args, config)
+        mode = "apply" if bool(getattr(args, "apply", False)) else "dry_run"
+        started = time.perf_counter()
+        result = Dreamer(
+            store, embeddings=index, config=config
+        ).run(
+            peer_id=args.peer,
+            workspace_id=workspace,
+            scope_id=_active_scope_from(scope),
+            mode=mode,
+            full=bool(getattr(args, "full", False)),
+        )
+        record_stage(
+            store,
+            stage_from_dream(
+                result, (time.perf_counter() - started) * 1000.0
+            ),
+        )
+        print_json(result)
+        return 0
+    finally:
+        if index is not None:
+            index.close()
+        store.close()
+
+
+def _link(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    try:
+        result = store.add_link(
+            int(args.source_id),
+            int(args.target_id),
+            relation=str(args.relation),
+            weight=float(args.weight),
+            confidence=float(args.confidence),
+            origin="manual",
+            reason="manual cli link",
+        )
+        print_json(result)
+        return 0
+    except ValueError as exc:
+        print(f"local-memory link: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        store.close()
+
+
+def _unlink(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    try:
+        relation = normalize_link_relation(str(args.relation))
+        link = store.find_link(
+            int(args.source_id), int(args.target_id), relation=relation
+        )
+        if link is None:
+            print_json(
+                {
+                    "status": "not_found",
+                    "source_fact_id": int(args.source_id),
+                    "target_fact_id": int(args.target_id),
+                    "relation": relation,
+                }
+            )
+            return 1
+        result = store.retire_link(int(link["id"]), reason="manual cli unlink")
+        print_json(result)
+        return 0
+    except ValueError as exc:
+        print(f"local-memory unlink: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        store.close()
+
+
+def _links(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    try:
+        rows = store.get_fact_links(
+            int(args.fact_id),
+            include_inactive=bool(getattr(args, "all_links", False)),
+            limit=max(1, min(500, int(args.limit))),
+        )
+        if getattr(args, "json", False):
+            print_json({"count": len(rows), "links": rows})
+        else:
+            print(f"Links for fact {int(args.fact_id)} ({len(rows)})")
+            for row in rows:
+                neighbor = row.get("neighbor") or {}
+                print(
+                    f"  {row.get('relation')} #{neighbor.get('id')} "
+                    f"weight={float(row.get('weight') or 0):.2f} "
+                    f"confidence={float(row.get('confidence') or 0):.2f} "
+                    f"origin={row.get('origin')} "
+                    f"{neighbor.get('text', '')}"
+                )
+        return 0
+    finally:
+        store.close()
+
+
+def _record_outcome(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    try:
+        workspace = str(getattr(args, "workspace", None) or config.get("workspace_id") or "hermes")
+        scope_id = _write_scope_for(args, config, "outcome")
+        related_to = getattr(args, "related_to", None)
+        if related_to is not None:
+            related = store.get_fact(
+                int(related_to), workspace_id=workspace, scope_ids=[scope_id]
+            )
+            if related is None:
+                print(
+                    f"local-memory record-outcome: related fact #{related_to} "
+                    "is not active in the same scope",
+                    file=sys.stderr,
+                )
+                return 2
+        result = store.record_outcome(
+            str(args.lesson),
+            outcome_status=str(args.status),
+            related_to=int(related_to) if related_to is not None else None,
+            relation=str(getattr(args, "relation", "") or ""),
+            peer_id=str(args.peer),
+            workspace_id=workspace,
+            scope_id=scope_id,
+            trust_tier="human_direct",
+            source="cli",
+            evidence_exit_code=getattr(args, "exit_code", None),
+            evidence_summary=str(getattr(args, "evidence", "") or ""),
+            verified_by=str(getattr(args, "verified_by", "user") or "user"),
+        )
+        print_json({"ok": result.get("status") in {"created", "duplicate", "superseded"}, **result})
+        return 0 if result.get("status") in {"created", "duplicate", "superseded"} else 1
+    except ValueError as exc:
+        print(f"local-memory record-outcome: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        store.close()
+
+
+def _add(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    try:
+        category = str(args.category)
+        if category == "outcome" and not getattr(args, "outcome_status", ""):
+            print(
+                "local-memory add: --outcome-status is required for "
+                "category=outcome",
+                file=sys.stderr,
+            )
+            return 2
+        if getattr(args, "outcome_status", ""):
+            category = "outcome"
+        workspace = str(getattr(args, "workspace", None) or config.get("workspace_id") or "hermes")
+        scope_id = _write_scope_for(args, config, category)
+        related_to = getattr(args, "related_to", None)
+        if related_to is not None:
+            related = store.get_fact(
+                int(related_to), workspace_id=workspace, scope_ids=[scope_id]
+            )
+            if related is None:
+                print(
+                    f"local-memory add: related fact #{related_to} is not "
+                    "active in the same scope",
+                    file=sys.stderr,
+                )
+                return 2
+        result = store.add_fact(
+            str(args.text),
+            category=category,
+            keywords=getattr(args, "keywords", None),
+            importance=float(getattr(args, "importance", 0.6)),
+            confidence=0.85,
+            trust=0.85,
+            source="cli",
+            supersedes_id=(
+                int(args.supersedes_id)
+                if getattr(args, "supersedes_id", None) is not None
+                else None
+            ),
+            peer_id=str(args.peer),
+            workspace_id=workspace,
+            scope_id=scope_id,
+            reference_time=str(getattr(args, "reference_time", "") or ""),
+            trust_tier=str(getattr(args, "trust_tier", "human_direct") or "human_direct"),
+            allow_pinned_override=bool(getattr(args, "supersedes_id", None) is not None),
+            outcome_status=str(getattr(args, "outcome_status", "") or ""),
+            evidence_exit_code=getattr(args, "exit_code", None),
+            evidence_summary=str(getattr(args, "evidence", "") or ""),
+            verified_by=str(getattr(args, "verified_by", "user") or "user"),
+        )
+        if related_to is not None and result.get("id") is not None:
+            relation = str(getattr(args, "relation", "") or "") or (
+                "mitigates" if getattr(args, "outcome_status", "") == "workaround"
+                else "outcome_of"
+            )
+            try:
+                result["link"] = store.add_link(
+                    int(result["id"]),
+                    int(related_to),
+                    relation=relation,
+                    weight=0.85,
+                    confidence=0.85,
+                    origin="outcome",
+                    reason="outcome evidence",
+                    peer_id=str(args.peer),
+                    workspace_id=workspace,
+                    scope_id=scope_id,
+                )
+            except ValueError as exc:
+                result["link_error"] = str(exc)
+        print_json({"ok": result.get("status") in {"created", "duplicate", "superseded"}, **result})
+        return 0 if result.get("status") in {"created", "duplicate", "superseded"} else 1
+    except ValueError as exc:
+        print(f"local-memory add: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        store.close()
+
+
+def _import_builtin(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    embedder = _embedder(config)
+    index = EmbeddingIndex(store.db_path, embedder) if embedder else None
+    workspace, _scope = _scope_settings(args, config)
+    write_scope = _write_scope_for(args, config, "general")
+
+    def _duplicate_check(text: str, peer_id: str) -> int | None:
+        if index is None or embedder is None:
+            return None
+        try:
+            vector = embedder.embed_one(text)
+            scores = index.scores(vector, "fact", limit=5)
+        except Exception:
+            return None
+        for fact_id, score in scores.items():
+            if float(score) < 0.8:
+                continue
+            fact = store.get_fact(
+                int(fact_id),
+                workspace_id=workspace,
+                scope_ids=[write_scope],
+            )
+            if fact is None:
+                continue
+            if str(fact.get("peer_id") or "") != peer_id:
+                continue
+            return int(fact_id)
+        return None
+
+    def _embed_fact(fact_id: int, text: str) -> None:
+        if index is None or embedder is None:
+            return
+        try:
+            index.upsert("fact", fact_id, embedder.embed_one(text))
+        except Exception:
+            pass
+
+    try:
+        result = import_builtin_memories(
+            store,
+            peer_id=args.peer,
+            workspace_id=workspace,
+            scope_id=write_scope,
+            dry_run=bool(args.dry_run),
+            embed_fact=_embed_fact,
+            duplicate_check=_duplicate_check,
+        )
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0
+    finally:
+        if index is not None:
+            index.close()
+        store.close()
+
+
+
+
+def _search(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    embedder = _embedder(config)
+    index = EmbeddingIndex(store.db_path, embedder) if embedder else None
+    try:
+        query = str(args.query or "").strip()
+        if not query:
+            print("local-memory search: query is required", file=sys.stderr)
+            return 2
+        limit = max(1, min(50, int(args.limit)))
+        workspace, scope = _scope_settings(args, config)
+        try:
+            as_of = (
+                normalize_temporal_time(args.as_of, date_end=True)
+                if getattr(args, "as_of", "")
+                else ""
+            )
+            belief_as_of = (
+                normalize_temporal_time(args.belief_as_of, date_end=True)
+                if getattr(args, "belief_as_of", "")
+                else ""
+            )
+        except ValueError as exc:
+            print(f"local-memory search: {exc}", file=sys.stderr)
+            return 2
+        historical = bool(getattr(args, "historical", False)) or bool(as_of)
+        vector_scores: dict[str, float] = {}
+        if index is not None and embedder is not None:
+            try:
+                vector = embedder.embed_query(
+                    query,
+                    timeout=float(config.get("embedding_prefetch_timeout", 5.0)),
+                )
+                if vector:
+                    candidate_ids = store.fact_ids_for_scope(
+                        peer_id=args.peer,
+                        workspace_id=workspace,
+                        include_superseded=historical,
+                        as_of=as_of,
+                        belief_as_of=belief_as_of,
+                        **scope,
+                    )
+                    vector_scores = (
+                        index.scores(
+                            vector,
+                            "fact",
+                            candidate_ids=candidate_ids,
+                            limit=max(50, limit * 6),
+                        )
+                        if candidate_ids
+                        else {}
+                    )
+            except Exception as exc:
+                print(
+                    f"local-memory search: embedding unavailable, lexical only: {exc}",
+                    file=sys.stderr,
+                )
+        if vector_scores:
+            rows = store.search_hybrid(
+                query,
+                vector_scores=vector_scores,
+                limit=limit,
+                category=args.category,
+                peer_id=args.peer,
+                workspace_id=workspace,
+                **scope,
+                include_superseded=historical,
+                as_of=as_of,
+                belief_as_of=belief_as_of,
+                profile_intent=is_profile_query(query),
+                user_pref_min_vector=float(
+                    config.get("relevance_min_vector", 0.30)
+                ),
+                min_match_score=float(
+                    config.get("search_min_match_score", 0.20)
+                ),
+                min_vector=float(config.get("relevance_min_vector", 0.30)),
+            )
+        else:
+            rows = store.search(
+                query,
+                limit=limit,
+                category=args.category,
+                peer_id=args.peer,
+                workspace_id=workspace,
+                **scope,
+                include_superseded=historical,
+                as_of=as_of,
+                belief_as_of=belief_as_of,
+            )
+        mode = "hybrid" if vector_scores else "lexical"
+        if getattr(args, "json", False):
+            print_json({"mode": mode, "count": len(rows), "results": rows})
+        else:
+            print_search(
+                query,
+                mode,
+                rows,
+                verbose=bool(getattr(args, "verbose", False)),
+            )
+        return 0
+    finally:
+        if index is not None:
+            index.close()
+        store.close()
+
+
+def _setup(args: argparse.Namespace) -> int:
+    home = _home()
+    mode = str(args.embedding or "fts-only")
+    preset = str(args.preset or "")
+    try:
+        updates = embedding_setup_values(
+            mode,
+            preset=preset,
+            model=str(args.model or ""),
+            base_url=str(args.base_url or ""),
+            api_key_env=str(args.api_key_env or ""),
+            dimensions=args.dimensions,
+        )
+    except ValueError as exc:
+        print(f"local-memory setup: {exc}", file=sys.stderr)
+        return 2
+
+    provider = str(updates.get("embedding_provider") or "none")
+    key_env = str(updates.get("embedding_api_key_env") or "")
+    if provider in {"openai_compatible", "byteplus"} and key_env:
+        spec = EMBEDDING_PRESETS.get(
+            str(updates.get("embedding_preset") or ""), {}
+        )
+        keyless = bool(spec.get("keyless", False))
+        has_key = bool(resolve_secret_value(key_env, str(home)))
+        if not keyless and not has_key and not args.yes:
+            print(
+                "local-memory setup: the API-key environment variable for "
+                "this provider is not set. Export it (or add it to the active "
+                "profile's .env), or re-run with --yes to save the "
+                "configuration anyway.",
+                file=sys.stderr,
+            )
+            return 2
+        if not keyless and not has_key and args.yes:
+            print(
+                "local-memory setup: saved; set the API-key environment "
+                "variable before using semantic recall.",
+                file=sys.stderr,
+            )
+
+    if provider == "huggingface":
+        missing = [
+            name
+            for name in ("torch", "transformers", "sentence_transformers", "numpy")
+            if importlib.util.find_spec(name) is None
+        ]
+        if missing and not args.yes:
+            print(
+                "local-memory setup: local Qwen3 needs the optional embedding "
+                "stack (torch, transformers, sentence-transformers, numpy). "
+                "Install it with `pip install 'hermes-local-memory[embeddings]'`, "
+                "then re-run with --yes. FTS5-only remains available without it.",
+                file=sys.stderr,
+            )
+            return 2
+        print(
+            "local-memory setup: local Qwen3 uses "
+            "Qwen/Qwen3-Embedding-0.6B (~1.2 GB download, Apache-2.0), "
+            "cached under the Hugging Face cache. The model is loaded only "
+            "when semantic recall is used.",
+            file=sys.stderr,
+        )
+
+    path = save_user_config_keys(_config_path(home), updates)
+    path.chmod(0o600)
+    try:
+        store = MemoryStore(_db_path(home, _load_config(home)))
+        store.close()
+    except Exception as exc:
+        print(
+            f"local-memory setup: database initialization failed: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+    payload = {
+        "ok": True,
+        "config_path": str(path),
+        "embedding_mode": (
+            "fts-only" if provider == "none" else provider
+        ),
+        **{k: v for k, v in updates.items() if k != "embedding_api_key_env"},
+        # Never echo the environment-variable name (CodeQL treats config
+        # credential identifiers as sensitive); boolean state is enough.
+        "embedding_api_key_env": "" if not key_env else "[configured]",
+        "embedding_api_key_configured": bool(key_env),
+        "next": (
+            "hermes local-memory doctor --json"
+            if provider != "none"
+            else "hermes local-memory status"
+        ),
+    }
+    if getattr(args, "json", False):
+        print_json(payload)
+    else:
+        print(f"Wrote {path}")
+        print(
+            "Embedding mode: "
+            + ("FTS5 only" if provider == "none" else provider)
+        )
+        if key_env:
+            print("API key variable: configured (value never stored)")
+        print(f"Next: {payload['next']}")
+    return 0
+
+
+def _reindex(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    embedder = _embedder(config)
+    index = EmbeddingIndex(store.db_path, embedder) if embedder else None
+    if index is None or embedder is None:
+        store.close()
+        print(
+            "local-memory reindex: semantic recall is not configured",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        cleared = 0
+        if args.force:
+            owner_type = {"facts": "fact", "summaries": "summary"}.get(args.target)
+            cleared = index.clear(owner_type=owner_type)
+        result = index.backfill(
+            target=args.target,
+            batch_size=max(1, min(128, int(args.batch_size))),
+        )
+        print(
+            json.dumps(
+                {"cleared": cleared, **result},
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return 0
+    finally:
+        index.close()
+        store.close()
+
+
+def _health(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    sessions = SessionRecall(store.db_path)
+    try:
+        stats = store.stats()
+        stats.update(sessions.stats())
+        stats["schema_version"] = store.schema_version()
+        stats["quick_check"] = store.quick_check()
+        stats["job_health"] = store.job_health(
+            stale_after_seconds=float(config.get("job_stale_after_seconds", 900))
+        )
+        stats["recall_metrics"] = store.recall_metrics_stats(
+            max_rows=int(config.get("recall_metrics_max_rows", 500))
+        )
+        stats["backup"] = backup_status(
+            store.db_path,
+            resolve_backup_dir(home, config.get("backup_dir")),
+        )
+        stats["pipeline_runs"] = store.pipeline_summary(limit=50)
+        stats["session_learnings"] = store.session_learning_stats()
+        try:
+            from .doctor import _embedding_status
+        except ImportError:
+            from core.doctor import _embedding_status
+
+        embedding_status, embedding_details = _embedding_status(
+            config, db_path=store.db_path
+        )
+        stats["embedding"] = {
+            "status": embedding_status,
+            "provider": config.get("embedding_provider", "none"),
+            "preset": config.get("embedding_preset", ""),
+            "model": config.get("embedding_model", ""),
+            "dimensions": config.get("embedding_dimensions", 0),
+            **embedding_details,
+            "prefetch_timeout_seconds": config.get(
+                "embedding_prefetch_timeout", 5.0
+            ),
+            "query_instruction": bool(
+                str(config.get("embedding_query_instruction") or "").strip()
+            ),
+            "corpus_instruction": bool(
+                str(config.get("embedding_corpus_instruction") or "").strip()
+            ),
+            "query_prefix": bool(
+                str(config.get("embedding_query_prefix") or "").strip()
+            ),
+        }
+        if getattr(args, "json", False):
+            print_json(stats)
+        else:
+            print_health(stats, verbose=bool(getattr(args, "verbose", False)))
+        return 0 if health_state(stats) == "OK" else 1
+    finally:
+        sessions.close()
+        store.close()
+
+
+def _doctor(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    db_path = _db_path(home, config)
+    backup_dir = resolve_backup_dir(home, config.get("backup_dir"))
+    report = collect_checks(
+        home,
+        config,
+        db_path=db_path,
+        backup_dir=backup_dir,
+        verbose=bool(getattr(args, "verbose", False)),
+    )
+    fix = bool(getattr(args, "fix", False))
+    dry_run = bool(getattr(args, "dry_run", False))
+    if fix or dry_run:
+        plan = build_repair_plan(report)
+        if fix and not dry_run:
+            repairs = apply_repairs(plan)
+            report = collect_checks(
+                home,
+                config,
+                db_path=db_path,
+                backup_dir=backup_dir,
+                verbose=bool(getattr(args, "verbose", False)),
+            )
+            report.repairs = repairs
+        else:
+            report.repairs = [
+                {**item, "dry_run": True} for item in plan
+            ]
+    if getattr(args, "json", False):
+        print_json(report.to_dict())
+    else:
+        print_doctor(
+            report,
+            verbose=bool(getattr(args, "verbose", False)),
+        )
+    return int(report.exit_code)
+
+
+def _backup(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    interval = 0 if args.force else float(config.get("backup_interval_hours", 24))
+    result = backup_if_due(
+        _db_path(home, config),
+        resolve_backup_dir(home, config.get("backup_dir")),
+        interval_hours=interval,
+        keep=max(1, int(config.get("backup_keep", 7))),
+    )
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0 if result.get("status") in {"created", "skipped"} else 1
+
+
+
+
+def _keywords(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    try:
+        workspace, scope = _scope_settings(args, config)
+        rows = store.list_active_facts(
+            limit=max(1, min(1000, int(args.limit))),
+            workspace_id=workspace,
+            **scope,
+        )
+        updated = 0
+        skipped = 0
+        details: list[dict[str, Any]] = []
+        for row in rows:
+            current = str(row.get("keywords") or "").strip()
+            if current and not args.force:
+                skipped += 1
+                continue
+            keywords = derive_keywords(str(row.get("text") or ""), str(row.get("category") or ""))
+            if not keywords:
+                skipped += 1
+                continue
+            if not args.dry_run:
+                store.update_keywords(
+                    int(row["id"]),
+                    keywords,
+                    workspace_id=workspace,
+                    scope_id=str(row.get("scope_id") or ""),
+                )
+            updated += 1
+            details.append(
+                {
+                    "id": int(row["id"]),
+                    "category": row.get("category"),
+                    "keywords": " ".join(keywords),
+                }
+            )
+        print(
+            json.dumps(
+                {
+                    "status": "dry_run" if args.dry_run else "ok",
+                    "updated": updated,
+                    "skipped": skipped,
+                    "details": details,
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return 0
+    finally:
+        store.close()
+
+
+
+
+def _list_facts(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    try:
+        workspace, scope = _scope_settings(args, config)
+        try:
+            as_of = (
+                normalize_temporal_time(args.as_of, date_end=True)
+                if getattr(args, "as_of", "")
+                else ""
+            )
+            belief_as_of = (
+                normalize_temporal_time(args.belief_as_of, date_end=True)
+                if getattr(args, "belief_as_of", "")
+                else ""
+            )
+        except ValueError as exc:
+            print(f"local-memory list: {exc}", file=sys.stderr)
+            return 2
+        rows = store.list_active_facts(
+            limit=max(1, min(1000, int(args.limit))),
+            workspace_id=workspace,
+            as_of=as_of,
+            belief_as_of=belief_as_of,
+            **scope,
+        )
+        if getattr(args, "trust_tier", ""):
+            rows = [
+                row
+                for row in rows
+                if str(row.get("trust_tier") or "agent_extracted")
+                == str(args.trust_tier)
+            ]
+        if bool(getattr(args, "pinned", False)):
+            rows = [row for row in rows if bool(row.get("pinned"))]
+        if getattr(args, "json", False):
+            print_json({"count": len(rows), "facts": rows})
+        else:
+            print_facts(rows, verbose=bool(getattr(args, "verbose", False)))
+        return 0
+    finally:
+        store.close()
+
+
+def _pin(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    try:
+        pinned = not bool(getattr(args, "unpin", False))
+        result = store.set_fact_pinned(
+            int(args.fact_id),
+            pinned,
+            trust_tier=(
+                str(getattr(args, "trust_tier", "") or "")
+                or ("human_direct" if pinned else None)
+            ),
+        )
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0 if result.get("status") in {"pinned", "unpinned"} else 1
+    finally:
+        store.close()
+
+
+def _inspect(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    try:
+        lineage = store.fact_lineage(int(args.fact_id))
+        fact = lineage.get("fact")
+        if not fact:
+            print(f"Fact {args.fact_id} was not found.", file=sys.stderr)
+            return 2
+        payload = {
+            "fact": {
+                key: fact.get(key)
+                for key in (
+                    "id",
+                    "text",
+                    "category",
+                    "peer_id",
+                    "workspace_id",
+                    "scope_id",
+                    "trust_tier",
+                    "pinned",
+                    "quarantine_reason",
+                    "valid_from",
+                    "valid_to",
+                    "recorded_at",
+                    "superseded_at",
+                    "superseded_by",
+                    "supersede_reason",
+                    "source",
+                    "source_event_id",
+                    "source_session_id",
+                    "created_at",
+                    "updated_at",
+                )
+            },
+            "status": lineage.get("status"),
+            "supersedes": [
+                {
+                    "id": row.get("id"),
+                    "text": row.get("text"),
+                    "valid_to": row.get("valid_to"),
+                }
+                for row in lineage.get("supersedes") or []
+            ],
+            "successor": (
+                {
+                    "id": lineage["superseded_by"].get("id"),
+                    "text": lineage["superseded_by"].get("text"),
+                }
+                if lineage.get("superseded_by")
+                else None
+            ),
+            "source_event": lineage.get("source_event"),
+            "source_session": lineage.get("source_session"),
+            "outcome": lineage.get("outcome"),
+            "links": [
+                {
+                    "id": link.get("id"),
+                    "relation": link.get("relation"),
+                    "weight": link.get("weight"),
+                    "confidence": link.get("confidence"),
+                    "origin": link.get("origin"),
+                    "neighbor_id": (link.get("neighbor") or {}).get("id"),
+                    "neighbor_text": (link.get("neighbor") or {}).get("text"),
+                }
+                for link in lineage.get("links") or []
+            ],
+        }
+        if getattr(args, "json", False):
+            print_json(payload)
+        else:
+            print(f"Fact {fact['id']}: {fact.get('text', '')}")
+            print(
+                f"status={payload['status']} trust={fact.get('trust_tier')} "
+                f"pinned={bool(fact.get('pinned'))}"
+            )
+            print(
+                f"valid_from={fact.get('valid_from')} "
+                f"valid_to={fact.get('valid_to') or '-'} "
+                f"recorded_at={fact.get('recorded_at')} "
+                f"superseded_at={fact.get('superseded_at') or '-'}"
+            )
+            if payload["source_event"]:
+                event = payload["source_event"]
+                print(
+                    f"source_event=#{event.get('id')} "
+                    f"session={event.get('session_id')} role={event.get('role')} "
+                    f"snippet={event.get('snippet') or ''}"
+                )
+            if payload["source_session"]:
+                print(
+                    "source_session="
+                    f"{payload['source_session'].get('title') or payload['source_session'].get('session_id')}"
+                )
+            if payload.get("outcome"):
+                outcome = payload["outcome"]
+                print(
+                    f"outcome=[outcome:{outcome.get('outcome_status')}] "
+                    f"exit={outcome.get('evidence_exit_code') or '-'} "
+                    f"verified_by={outcome.get('verified_by') or '-'}"
+                )
+                if outcome.get("evidence_summary"):
+                    print(f"evidence={outcome.get('evidence_summary')}")
+            for link in payload.get("links") or []:
+                print(
+                    f"link={link.get('relation')} "
+                    f"#{link.get('neighbor_id')} "
+                    f"weight={float(link.get('weight') or 0):.2f} "
+                    f"origin={link.get('origin')} "
+                    f"{link.get('neighbor_text') or ''}"
+                )
+            for row in payload["supersedes"]:
+                print(f"supersedes=#{row['id']} {row.get('text') or ''}")
+            if payload["successor"]:
+                print(f"successor=#{payload['successor']['id']}")
+        return 0
+    finally:
+        store.close()
+
+
+def _restore(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    embedder = _embedder(config)
+    index = EmbeddingIndex(store.db_path, embedder) if embedder else None
+    try:
+        workspace, scope = _scope_settings(args, config)
+        embed_fact = None
+        if index is not None and embedder is not None:
+
+            def embed_fact(fact_id: int, text: str) -> None:
+                index.upsert("fact", fact_id, embedder.embed_one(text))
+        result = store.restore_fact(
+            int(args.fact_id),
+            workspace_id=workspace,
+            embed_fact=embed_fact,
+            **scope,
+        )
+        if str(result.get("status") or "") == "restored":
+            try:
+                Consolidator(store, embeddings=None, config=config).refresh_representation(
+                    peer_id=args.peer,
+                    workspace_id=workspace,
+                )
+            except Exception:
+                pass
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0
+    finally:
+        if index is not None:
+            index.close()
+        store.close()
+
+
+def _forget(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    try:
+        workspace, scope = _scope_settings(args, config)
+        result = store.forget_fact(
+            int(args.fact_id),
+            hard=bool(args.hard),
+            workspace_id=workspace,
+            allow_pinned_override=True,
+            **scope,
+        )
+        if str(result.get("status") or "") in {"forgotten", "hard_deleted"}:
+            try:
+                Consolidator(store, embeddings=None, config=config).refresh_representation(
+                    peer_id=args.peer,
+                    workspace_id=workspace,
+                )
+            except Exception:
+                pass
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0
+    finally:
+        store.close()
+
+
+def _status(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    sessions = SessionRecall(store.db_path)
+    try:
+        workspace, _scope = _scope_settings(args, config)
+        stats = store.stats()
+        stats.update(sessions.stats())
+        stats["latest_consolidation"] = store.latest_consolidation_run(
+            peer_id=args.peer, workspace_id=workspace
+        )
+        stats["pipeline_runs"] = store.pipeline_summary(limit=20)
+        stats["session_learnings"] = store.session_learning_stats()
+        try:
+            from .doctor import _embedding_status
+        except ImportError:
+            from core.doctor import _embedding_status
+
+        stats["embedding_status"] = _embedding_status(
+            config, db_path=store.db_path
+        )[0]
+        if getattr(args, "json", False):
+            print_json(stats)
+        else:
+            print_status(stats, verbose=bool(getattr(args, "verbose", False)))
+        return 0
+    finally:
+        sessions.close()
+        store.close()
+
+
+def _human_bytes(size: int) -> str:
+    value = float(size or 0)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1024 or unit == "TB":
+            if unit == "B":
+                return f"{int(value)} {unit}"
+            return f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{value:.1f} TB"
+
+
+def _stats_overview(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    try:
+        overview = store.database_overview()
+        scope_rows = store.scope_stats()
+    finally:
+        store.close()
+
+    scopes = []
+    for row in scope_rows:
+        scope_id = str(row.get("scope_id") or "")
+        if not int(row.get("facts_total") or 0) and not int(
+            row.get("facts_active") or 0
+        ):
+            continue
+        scopes.append(
+            {
+                "scope_id": scope_id,
+                "kind": scope_kind(scope_id),
+                "label": scope_label(scope_id),
+                "facts_total": int(row.get("facts_total") or 0),
+                "facts_active": int(row.get("facts_active") or 0),
+            }
+        )
+    scopes.sort(key=lambda item: (item["kind"] != "global", item["scope_id"]))
+    overview["memory"]["scopes"] = scopes
+    db = overview["db"]
+    retrieval = overview["retrieval"]
+    payload = {
+        "ok": True,
+        **overview,
+    }
+    if getattr(args, "json", False):
+        print_json(payload)
+        return 0
+
+    memory = overview["memory"]
+    print("local-memory stats")
+    print("Storage & schema")
+    print(f"  database      {db['path']}")
+    print(
+        f"  size          {_human_bytes(db['size_bytes'])} "
+        f"(wal {_human_bytes(db['wal_bytes'])}, "
+        f"shm {_human_bytes(db['shm_bytes'])})"
+    )
+    print(f"  journal       {db['journal_mode'] or 'unknown'}")
+    print(
+        "  permissions   "
+        + ("secure (0600)" if db["permissions_secure"] else "check required")
+    )
+    print(f"  schema        v{db['schema_version']}")
+    print("Memory")
+    print(
+        f"  facts         {memory['facts_active']} active / "
+        f"{memory['facts_total']} total / "
+        f"{memory['facts_deprecated']} deprecated"
+    )
+    print(f"  entities      {memory['entities']}")
+    print(f"  graph edges   {memory['graph_edges']}")
+    print(f"  events        {memory['events']}")
+    print(f"  summaries     {memory['session_summaries']}")
+    if scopes:
+        print("  scopes        " + " · ".join(
+            f"{item['label']} {item['facts_active']}/{item['facts_total']}"
+            for item in scopes
+        ))
+    print("Retrieval & embeddings")
+    print(
+        f"  embeddings    {retrieval['embeddings']} "
+        f"({retrieval['embedding_coverage'] * 100:.1f}% of active facts)"
+    )
+    feedback = retrieval["feedback"]
+    print(
+        f"  feedback      helpful {feedback['helpful']} · "
+        f"harmful {feedback['harmful']} · stale {feedback['stale']}"
+    )
+    if retrieval["top_recalled"]:
+        print("  top recalled")
+        for item in retrieval["top_recalled"]:
+            text = " ".join(str(item["text"]).split())[:100]
+            print(f"    [{item['recall_count']}x] {text}")
+    else:
+        print("  top recalled  none recorded yet")
+    health = overview["health"]
+    print("Health")
+    print(
+        "  status        "
+        + ("healthy" if health["healthy"] else "needs attention")
+    )
+    print(f"  orphaned      {health['orphaned_embeddings']} embeddings")
+    print(f"  links         {health['dangling_links']} dangling active links")
+    print(f"  duplicates    {health['duplicate_active_facts']} duplicate active facts")
+    print(f"  fts mismatch  {health['fts_row_mismatch']} rows")
+    return 0
+
+
+def _compact(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    try:
+        report = store.compact_database(
+            dry_run=bool(getattr(args, "dry_run", False)),
+            vacuum=bool(getattr(args, "vacuum", False)),
+        )
+    finally:
+        store.close()
+    if getattr(args, "json", False):
+        print_json(report)
+    else:
+        mode = "dry-run" if report.get("dry_run") else "compacted"
+        print(f"local-memory compact ({mode})")
+        print(f"  before        {_human_bytes(int(report.get('before_bytes', 0)))}")
+        print(f"  after         {_human_bytes(int(report.get('after_bytes', 0)))}")
+        print(f"  saved         {_human_bytes(int(report.get('saved_bytes', 0)))}")
+        print(
+            "  orphans       "
+            f"{report.get('orphaned_embeddings_removed', 0)} removed "
+            f"({report.get('orphaned_embeddings', 0)} found)"
+        )
+        print(f"  fts tables    {report.get('fts_optimized', 0)} optimized")
+        print(
+            "  vacuum        "
+            + ("done" if report.get("vacuumed") else "not run")
+        )
+        for error in report.get("errors") or []:
+            print(f"  warning       {error}")
+    return 0 if report.get("ok", True) else 1
+
+
+def _tui(args: argparse.Namespace) -> int:
+    try:
+        from .tui import main as tui_main
+    except ImportError:  # direct import from the plugin directory
+        from tui import main as tui_main
+
+    home = _home()
+    config = _config(home)
+    db_path = str(args.db or "").strip()
+    if not db_path and not args.smoke_test:
+        db_path = str(_db_path(home, config))
+    workspace = str(
+        getattr(args, "workspace", None)
+        or config.get("workspace_id")
+        or "hermes"
+    )
+    argv = [
+        "--peer",
+        str(args.peer),
+        "--workspace",
+        workspace,
+        "--home",
+        str(home),
+        "--backup-dir",
+        str(resolve_backup_dir(home, config.get("backup_dir"))),
+    ]
+    if getattr(args, "scope", None) is not None:
+        argv.extend(["--scope", str(args.scope)])
+    if db_path:
+        argv.extend(["--db", db_path])
+    if args.smoke_test:
+        argv.append("--smoke-test")
+    return int(tui_main(argv) or 0)
+
+
+def _scopes(args: argparse.Namespace) -> int:
+    """List typed scopes with their fact/session/pending counts."""
+
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    try:
+        workspace = str(
+            getattr(args, "workspace", None)
+            or config.get("workspace_id")
+            or "hermes"
+        ).strip() or "hermes"
+        rows = store.scope_stats(workspace_id=workspace)
+        for row in rows:
+            scope_id = str(row.get("scope_id") or "")
+            row["label"] = scope_label(scope_id)
+            row["kind"] = scope_kind(scope_id)
+            row["is_global"] = not scope_id
+            row["is_isolated"] = is_isolated_scope(scope_id)
+        payload = {
+            "workspace_id": workspace,
+            "scopes": rows,
+            "total": len(rows),
+        }
+        if getattr(args, "json", False):
+            print_json(payload)
+        else:
+            print(f"Scopes ({workspace})")
+            print("-" * 78)
+            for row in rows:
+                print(
+                    f"  {row['label']:<32} {row['kind']:<8} "
+                    f"facts {row['facts_active']:>4}/{row['facts_total']:<4} "
+                    f"events {row['events']:>4} "
+                    f"sessions {row['sessions']:>3} "
+                    f"pending {row['pending_observations'] + row['pending_learnings']:>3}"
+                )
+        return 0
+    finally:
+        store.close()
+
+
+def _promote_scope(args: argparse.Namespace) -> int:
+    """Move one fact to another scope, preserving audit provenance."""
+
+    home = _home()
+    config = _config(home)
+    raw_target = str(args.to or "").strip()
+    target = normalize_scope_id(raw_target)
+    if raw_target and not target and raw_target.lower() not in {"global", "none"}:
+        print(f"invalid target scope: {raw_target}")
+        return 2
+    store = MemoryStore(_db_path(home, config))
+    try:
+        result = store.promote_fact_scope(
+            int(args.fact_id),
+            target,
+            source="cli",
+            reason=str(args.reason or ""),
+        )
+    except ValueError as exc:
+        print(f"error: {exc}")
+        return 1
+    finally:
+        store.close()
+    if getattr(args, "json", False):
+        print_json(result)
+    elif result.get("status") == "promoted":
+        print(
+            f"fact {result['fact_id']} promoted: "
+            f"{scope_label(result.get('from_scope'))} -> "
+            f"{scope_label(result.get('to_scope'))}"
+        )
+    elif result.get("status") == "duplicate":
+        print(
+            f"fact {result['fact_id']} not promoted: an identical active fact "
+            f"({result['existing_fact_id']}) already exists in "
+            f"{scope_label(result.get('target_scope'))}"
+        )
+    else:
+        print(
+            f"fact {result['fact_id']} already in "
+            f"{scope_label(result.get('scope_id'))}"
+        )
+    return 0
+
+
+def _export(args: argparse.Namespace) -> int:
+    """Export a portable JSONL or Markdown archive."""
+
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    raw_scope = getattr(args, "scope", None)
+    scope_ids = (
+        [normalize_scope_id(raw_scope)] if raw_scope is not None else None
+    )
+    try:
+        result = write_export(
+            store,
+            args.output,
+            output_format=str(args.format or "jsonl"),
+            scope_ids=scope_ids,
+            include_deleted=bool(args.include_deleted),
+            include_learnings=bool(args.include_learnings),
+            redact=bool(args.redact_secrets),
+        )
+    except (OSError, ValueError) as exc:
+        print(f"export failed: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        store.close()
+    if getattr(args, "json", False):
+        print_json(result)
+    else:
+        counts = ", ".join(
+            f"{key}={value}" for key, value in sorted(
+                result["record_counts"].items()
+            )
+        )
+        print(
+            f"exported {result['format']} to {result['output']} "
+            f"({counts})"
+        )
+    return 0
+
+
+def _import_archive(args: argparse.Namespace) -> int:
+    """Import a JSONL export idempotently with explicit conflict policy."""
+
+    home = _home()
+    config = _config(home)
+    raw_override = getattr(args, "scope_override", None)
+    scope_override = (
+        normalize_scope_id(raw_override) if raw_override is not None else ""
+    )
+    store = MemoryStore(_db_path(home, config))
+    try:
+        summary = import_export(
+            store,
+            args.path,
+            conflict_policy=str(args.conflict_policy or "stage"),
+            scope_override=scope_override,
+            dry_run=bool(args.dry_run),
+            source="cli",
+        )
+    except (OSError, ValueError) as exc:
+        print(f"import failed: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        store.close()
+    if getattr(args, "json", False):
+        print_json(summary)
+    else:
+        prefix = "dry-run: " if summary.get("dry_run") else ""
+        print(
+            f"{prefix}imported={summary['imported']} "
+            f"skipped_duplicate={summary['skipped_duplicate']} "
+            f"staged_conflict={summary['staged_conflict']} "
+            f"skipped_conflict={summary['skipped_conflict']} "
+            f"links_restored={summary['links_restored']} "
+            f"learnings={summary['learnings_imported']} "
+            f"errors={len(summary.get('errors') or [])}"
+        )
+        for error in summary.get("errors") or []:
+            print(
+                f"  {error.get('record')} "
+                f"{error.get('export_id')}: {error.get('error')}"
+            )
+    return 1 if summary.get("errors") else 0
+
+
+def _feedback(args: argparse.Namespace) -> int:
+    """Record deterministic retrieval feedback for one fact."""
+
+    home = _home()
+    config = _config(home)
+    store = MemoryStore(_db_path(home, config))
+    try:
+        record = store.record_feedback(
+            int(args.fact_id),
+            str(args.signal or ""),
+            query=str(args.query or ""),
+            reason=str(args.reason or ""),
+            source="cli",
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        store.close()
+    if getattr(args, "json", False):
+        print_json({"ok": True, "feedback": record})
+    else:
+        print(
+            f"recorded {record['signal']} feedback for fact {record['fact_id']}"
+            + (f" ({record['reason']})" if record.get("reason") else "")
+        )
+    return 0
+
+
+def _add_workspace_arg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--workspace",
+        default=None,
+        help="workspace id (default: local_memory.json or hermes)",
+    )
+
+
+class _UnsupportedScopeAction(argparse.Action):
+    def __init__(self, option_strings, dest, **kwargs):
+        nargs = 0 if option_strings and option_strings[0] == "--all-scopes" else None
+        super().__init__(option_strings, dest, nargs=nargs, **kwargs)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        parser.error(
+            f"{option_string} is not supported for this command; "
+            "use a scope-aware command such as search, list, or pending"
+        )
+
+
+def _add_unsupported_scope_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--scope", action=_UnsupportedScopeAction, help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--all-scopes", action=_UnsupportedScopeAction, help=argparse.SUPPRESS
+    )
+
+
+def _add_temporal_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--as-of",
+        default="",
+        help="valid-time reconstruction at an ISO-8601/YYYY-MM-DD instant",
+    )
+    parser.add_argument(
+        "--belief-as-of",
+        default="",
+        help="system-time belief reconstruction at an ISO-8601/YYYY-MM-DD instant",
+    )
+
+
+def _add_scope_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--scope",
+        default=None,
+        help=(
+            "exact scope: Global (empty), git:/dir: project, agent:<name>, "
+            "or task:<id>"
+        ),
+    )
+    parser.add_argument(
+        "--all-scopes",
+        action="store_true",
+        help="read across every scope instead of Global + active project",
+    )
+
+
+def _add_output_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="emit the full machine-readable JSON payload",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="include paths, metadata, and diagnostics in human output",
+    )
+
+
+def register_cli(subparser: Any) -> None:
+    subparser.set_defaults(func=local_memory_command)
+    subs = subparser.add_subparsers(dest="local_memory_cmd")
+    pending = subs.add_parser("pending", help="List pending observations")
+    pending.add_argument("--limit", type=int, default=50)
+    _add_scope_args(pending)
+    _add_output_args(pending)
+    pending.set_defaults(func=_pending)
+
+    approve = subs.add_parser("approve", help="Approve pending observations")
+    approve.add_argument("id", nargs="?", type=int)
+    approve.add_argument("--all", action="store_true")
+    approve.add_argument("--by", default="local-user")
+    approve.add_argument("--reason", default="")
+    _add_scope_args(approve)
+    approve.set_defaults(func=_approve)
+
+    reject = subs.add_parser("reject", help="Reject pending observations")
+    reject.add_argument("id", nargs="?", type=int)
+    reject.add_argument("--all", action="store_true")
+    reject.add_argument("--by", default="local-user")
+    reject.add_argument("--reason", default="")
+    _add_scope_args(reject)
+    reject.set_defaults(func=_reject)
+
+    resolve = subs.add_parser(
+        "resolve", help="Resolve a pending observation or session learning"
+    )
+    resolve.add_argument("id", type=int)
+    resolve.add_argument(
+        "--kind", choices=["lesson", "observation"], default="lesson"
+    )
+    resolve.add_argument(
+        "--decision", choices=["approve", "reject"], default="approve"
+    )
+    resolve.add_argument("--by", default="local-user")
+    resolve.add_argument("--reason", default="")
+    _add_output_args(resolve)
+    resolve.set_defaults(func=_resolve)
+
+    promote = subs.add_parser("promote", help="Promote a fact into built-in memory")
+    promote.add_argument("fact_id", type=int)
+    promote.add_argument(
+        "--target", choices=["auto", "memory", "user"], default="auto"
+    )
+    _add_scope_args(promote)
+    promote.set_defaults(func=_promote)
+
+    profile = subs.add_parser("profile", help="Show the latest representation")
+    profile.add_argument("--peer", default="local-user")
+    _add_workspace_arg(profile)
+    _add_unsupported_scope_args(profile)
+    profile.set_defaults(func=_profile)
+
+    import_builtin = subs.add_parser(
+        "import-builtin", help="Import approved built-in memory into local-memory"
+    )
+    import_builtin.add_argument("--dry-run", action="store_true")
+    import_builtin.add_argument("--peer", default="local-user")
+    _add_scope_args(import_builtin)
+    import_builtin.set_defaults(func=_import_builtin)
+
+    improve = subs.add_parser(
+        "improve",
+        help="Distill sessions into gated session_learnings",
+    )
+    improve.add_argument("--session", default="")
+    improve.add_argument("--since", default="")
+    improve.add_argument("--budget", type=int, default=5)
+    improve.add_argument("--auto-accept", action="store_true")
+    improve.add_argument("--dry-run", action="store_true")
+    improve.add_argument("--peer", default="local-user")
+    _add_scope_args(improve)
+    _add_output_args(improve)
+    improve.set_defaults(func=_improve)
+
+    consolidate = subs.add_parser("consolidate", help="Run Dream-lite")
+    consolidate.add_argument("--dry-run", action="store_true")
+    consolidate.add_argument("--peer", default="local-user")
+    _add_workspace_arg(consolidate)
+    _add_unsupported_scope_args(consolidate)
+    consolidate.set_defaults(func=_consolidate)
+
+    dream = subs.add_parser(
+        "dream", help="Run deterministic offline Zettelkasten consolidation"
+    )
+    dream_group = dream.add_mutually_exclusive_group()
+    dream_group.add_argument(
+        "--dry-run", action="store_true", help="report the plan without mutations"
+    )
+    dream_group.add_argument(
+        "--apply", action="store_true", help="apply links, Pending audit rows, and cursor"
+    )
+    dream.add_argument(
+        "--full", action="store_true", help="scan all active facts, not only new ones"
+    )
+    dream.add_argument("--peer", default="local-user")
+    dream.add_argument(
+        "--scope",
+        default=None,
+        help="exact scope: Global (empty), git:<repo>, or dir:<folder>",
+    )
+    _add_workspace_arg(dream)
+    dream.set_defaults(func=_dream)
+
+    link = subs.add_parser("link", help="Create a Zettelkasten fact link")
+    link.add_argument("source_id", type=int)
+    link.add_argument("target_id", type=int)
+    link.add_argument(
+        "--relation", choices=sorted(LINK_RELATIONS), default="related"
+    )
+    link.add_argument("--weight", type=float, default=0.8)
+    link.add_argument("--confidence", type=float, default=0.8)
+    link.set_defaults(func=_link)
+
+    unlink = subs.add_parser("unlink", help="Soft-retire a Zettelkasten fact link")
+    unlink.add_argument("source_id", type=int)
+    unlink.add_argument("target_id", type=int)
+    unlink.add_argument(
+        "--relation", choices=sorted(LINK_RELATIONS), default="related"
+    )
+    unlink.set_defaults(func=_unlink)
+
+    links = subs.add_parser("links", help="List active links for a fact")
+    links.add_argument("fact_id", type=int)
+    links.add_argument(
+        "--all", dest="all_links", action="store_true", help="include retired links"
+    )
+    links.add_argument("--limit", type=int, default=50)
+    _add_output_args(links)
+    links.set_defaults(func=_links)
+
+    record_outcome = subs.add_parser(
+        "record-outcome", help="Store a verified success, failure, or workaround"
+    )
+    record_outcome.add_argument("lesson")
+    record_outcome.add_argument(
+        "--status", required=True, choices=sorted(OUTCOME_STATUSES)
+    )
+    record_outcome.add_argument("--exit-code", dest="exit_code", type=int)
+    record_outcome.add_argument("--evidence", default="")
+    record_outcome.add_argument("--related-to", dest="related_to", type=int)
+    record_outcome.add_argument(
+        "--relation", choices=sorted(LINK_RELATIONS), default=""
+    )
+    record_outcome.add_argument("--verified-by", default="user")
+    record_outcome.add_argument("--peer", default="local-user")
+    _add_scope_args(record_outcome)
+    _add_workspace_arg(record_outcome)
+    record_outcome.set_defaults(func=_record_outcome)
+
+    add = subs.add_parser("add", help="Store one explicit human fact")
+    add.add_argument("text")
+    add.add_argument(
+        "--category", choices=sorted(CATEGORIES), default="general"
+    )
+    add.add_argument("--keywords", default=None)
+    add.add_argument("--importance", type=float, default=0.6)
+    add.add_argument("--supersedes-id", dest="supersedes_id", type=int)
+    add.add_argument("--reference-time", default="")
+    add.add_argument(
+        "--trust-tier",
+        choices=["human_direct", "agent_extracted", "external_tool"],
+        default="human_direct",
+    )
+    add.add_argument(
+        "--outcome-status", dest="outcome_status", choices=sorted(OUTCOME_STATUSES), default=""
+    )
+    add.add_argument("--exit-code", dest="exit_code", type=int)
+    add.add_argument("--evidence", default="")
+    add.add_argument("--verified-by", default="user")
+    add.add_argument("--related-to", dest="related_to", type=int)
+    add.add_argument(
+        "--relation", choices=sorted(LINK_RELATIONS), default=""
+    )
+    add.add_argument("--peer", default="local-user")
+    _add_scope_args(add)
+    _add_workspace_arg(add)
+    add.set_defaults(func=_add)
+
+    search = subs.add_parser("search", help="Hybrid search over durable facts")
+    search.add_argument("query")
+    search.add_argument("--limit", type=int, default=8)
+    search.add_argument("--category", choices=sorted(CATEGORIES), default=None)
+    search.add_argument("--peer", default="local-user")
+    search.add_argument(
+        "--historical",
+        action="store_true",
+        help="include superseded facts for past-state questions",
+    )
+    _add_temporal_args(search)
+    _add_scope_args(search)
+    _add_output_args(search)
+    search.set_defaults(func=_search)
+
+    setup = subs.add_parser(
+        "setup",
+        help="Choose FTS5-only, BYOK OpenAI-compatible, or local Qwen3 embeddings",
+    )
+    setup.add_argument(
+        "--embedding",
+        default="fts-only",
+        choices=[
+            "fts-only",
+            "none",
+            "openai-compatible",
+            "openai_compatible",
+            "remote",
+            "huggingface",
+            "local",
+            "qwen3",
+        ],
+    )
+    setup.add_argument("--preset", default="", choices=["", *sorted(EMBEDDING_PRESETS)])
+    setup.add_argument("--model", default="")
+    setup.add_argument("--base-url", default="")
+    setup.add_argument("--api-key-env", default="")
+    setup.add_argument("--dimensions", type=int, default=None)
+    setup.add_argument(
+        "--yes",
+        action="store_true",
+        help="save without prompting, even if the key or packages are not detected",
+    )
+    _add_output_args(setup)
+    setup.set_defaults(func=_setup)
+
+    reindex = subs.add_parser("reindex", help="Re-embed facts and summaries")
+    reindex.add_argument(
+        "--target", choices=["all", "facts", "summaries"], default="all"
+    )
+    reindex.add_argument("--batch-size", type=int, default=32)
+    reindex.add_argument(
+        "--force",
+        action="store_true",
+        help="Delete the active model's vectors first (after instruction changes)",
+    )
+    reindex.set_defaults(func=_reindex)
+
+    health = subs.add_parser("health", help="Status, jobs, backup, and DB check")
+    health.add_argument("--peer", default="local-user")
+    _add_workspace_arg(health)
+    _add_unsupported_scope_args(health)
+    _add_output_args(health)
+    health.set_defaults(func=_health)
+
+    doctor = subs.add_parser(
+        "doctor",
+        help="Diagnose runtime, dependencies, database, and backup hardening",
+    )
+    _add_output_args(doctor)
+    doctor.add_argument(
+        "--fix",
+        action="store_true",
+        help="install missing packages, fix permissions, and backfill legacy checksums",
+    )
+    doctor.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="show the repair plan without changing anything",
+    )
+    doctor.set_defaults(func=_doctor)
+
+    keywords = subs.add_parser(
+        "keywords", help="Fill empty fact keywords with deterministic terms"
+    )
+    keywords.add_argument("--dry-run", action="store_true")
+    keywords.add_argument("--force", action="store_true")
+    keywords.add_argument("--limit", type=int, default=1000)
+    _add_scope_args(keywords)
+    keywords.set_defaults(func=_keywords)
+
+    backup = subs.add_parser("backup", help="Run a verified SQLite backup now")
+    backup.add_argument("--force", action="store_true")
+    backup.set_defaults(func=_backup)
+
+    list_facts = subs.add_parser("list", help="List active facts without loading embeddings")
+    list_facts.add_argument("--limit", type=int, default=50)
+    list_facts.add_argument(
+        "--trust-tier",
+        choices=["human_direct", "agent_extracted", "external_tool"],
+        default="",
+    )
+    list_facts.add_argument("--pinned", action="store_true")
+    _add_temporal_args(list_facts)
+    _add_scope_args(list_facts)
+    _add_output_args(list_facts)
+    list_facts.set_defaults(func=_list_facts)
+
+    pin = subs.add_parser("pin", help="Pin/unpin a human rule")
+    pin.add_argument("fact_id", type=int)
+    pin_group = pin.add_mutually_exclusive_group()
+    pin_group.add_argument("--pin", action="store_true", help=argparse.SUPPRESS)
+    pin_group.add_argument("--unpin", action="store_true")
+    pin.add_argument(
+        "--trust-tier",
+        choices=["human_direct", "agent_extracted", "external_tool"],
+        default="",
+    )
+    pin.set_defaults(func=_pin)
+
+    unpin = subs.add_parser("unpin", help="Unpin a human rule")
+    unpin.add_argument("fact_id", type=int)
+    unpin.set_defaults(func=_pin, unpin=True, trust_tier="")
+
+    inspect = subs.add_parser("inspect", help="Show fact provenance and lineage")
+    inspect.add_argument("fact_id", type=int)
+    _add_output_args(inspect)
+    inspect.set_defaults(func=_inspect)
+
+    stats = subs.add_parser(
+        "stats",
+        help="Show storage, memory, and embedding coverage without embedding load",
+    )
+    _add_output_args(stats)
+    stats.set_defaults(func=_stats_overview)
+
+    compact = subs.add_parser(
+        "compact",
+        help="Remove orphan embeddings and optimize SQLite storage safely",
+    )
+    compact.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="report what would be cleaned without mutating the database",
+    )
+    compact.add_argument(
+        "--vacuum",
+        action="store_true",
+        help="run VACUUM after maintenance (skipped gracefully if locked)",
+    )
+    _add_output_args(compact)
+    compact.set_defaults(func=_compact)
+
+    restore = subs.add_parser(
+        "restore", help="Restore a soft-deleted fact and re-embed when configured"
+    )
+    restore.add_argument("fact_id", type=int)
+    restore.add_argument("--peer", default="local-user")
+    _add_scope_args(restore)
+    restore.set_defaults(func=_restore)
+
+    forget = subs.add_parser("forget", help="Forget a fact by id, no embedding load")
+    forget.add_argument("fact_id", type=int)
+    forget.add_argument("--hard", action="store_true")
+    forget.add_argument("--peer", default="local-user")
+    _add_scope_args(forget)
+    forget.set_defaults(func=_forget)
+
+    trace = subs.add_parser(
+        "trace", help="Inspect deterministic recall channels and gates"
+    )
+    trace.add_argument("query")
+    trace.add_argument("--peer", default="local-user")
+    trace.add_argument("--top-k", type=int, default=5)
+    trace.add_argument("--fact-id", type=int, default=None)
+    _add_temporal_args(trace)
+    _add_scope_args(trace)
+    _add_output_args(trace)
+    trace.set_defaults(func=_trace)
+
+    quality = subs.add_parser(
+        "quality", help="Report recall quality and pending operator work"
+    )
+    quality.add_argument("--since", default="7d")
+    _add_scope_args(quality)
+    _add_output_args(quality)
+    quality.set_defaults(func=_quality)
+
+    status = subs.add_parser("status", help="Show local-memory status")
+    status.add_argument("--peer", default="local-user")
+    _add_workspace_arg(status)
+    _add_unsupported_scope_args(status)
+    _add_output_args(status)
+    status.set_defaults(func=_status)
+
+    tui = subs.add_parser(
+        "tui", help="Open the keyboard-driven terminal UI"
+    )
+    tui.add_argument("--db", default="", help="override local_memory.db path")
+    tui.add_argument("--peer", default="local-user")
+    tui.add_argument(
+        "--smoke-test",
+        action="store_true",
+        help="exercise the TUI data path without starting Textual",
+    )
+    _add_scope_args(tui)
+    tui.set_defaults(func=_tui)
+
+    scopes = subs.add_parser(
+        "scopes", help="List active scopes with fact/session/pending counts"
+    )
+    scopes.add_argument("--workspace", default=None)
+    _add_output_args(scopes)
+    scopes.set_defaults(func=_scopes)
+
+    promote_scope = subs.add_parser(
+        "promote-scope",
+        help="Promote a fact into global/project:/agent:/task: scope",
+    )
+    promote_scope.add_argument("fact_id", type=int)
+    promote_scope.add_argument(
+        "--to",
+        required=True,
+        help="target scope: global, project:<slug>, agent:<name>, task:<id>",
+    )
+    promote_scope.add_argument("--reason", default="")
+    _add_output_args(promote_scope)
+    promote_scope.set_defaults(func=_promote_scope)
+
+    export = subs.add_parser(
+        "export",
+        help="Export facts/links/outcomes/learnings as JSONL or Markdown",
+    )
+    export.add_argument("--format", choices=OUTPUT_MODES, default="jsonl")
+    export.add_argument("--output", required=True, help="output path, or - for stdout")
+    export.add_argument("--scope", default=None)
+    export.add_argument("--all-scopes", action="store_true")
+    export.add_argument("--include-deleted", action="store_true")
+    export.add_argument("--include-learnings", action="store_true")
+    export.add_argument("--redact-secrets", action="store_true")
+    _add_output_args(export)
+    export.set_defaults(func=_export)
+
+    import_cmd = subs.add_parser(
+        "import", help="Import a JSONL export idempotently"
+    )
+    import_cmd.add_argument("path")
+    import_cmd.add_argument("--scope-override", default=None)
+    import_cmd.add_argument(
+        "--conflict-policy",
+        choices=CONFLICT_POLICIES,
+        default="stage",
+    )
+    import_cmd.add_argument("--dry-run", action="store_true")
+    _add_output_args(import_cmd)
+    import_cmd.set_defaults(func=_import_archive)
+
+    feedback = subs.add_parser(
+        "feedback",
+        help="Record deterministic retrieval feedback for one fact",
+    )
+    feedback.add_argument("fact_id", type=int)
+    feedback.add_argument(
+        "--signal",
+        required=True,
+        choices=("helpful", "unhelpful", "harmful", "stale"),
+    )
+    feedback.add_argument("--query", default="")
+    feedback.add_argument("--reason", default="")
+    _add_output_args(feedback)
+    feedback.set_defaults(func=_feedback)
+
+
+def local_memory_command(args: argparse.Namespace) -> int:
+    handler = getattr(args, "func", None)
+    if handler is None or handler is local_memory_command:
+        print(
+            "Usage: hermes local-memory "
+            "<setup|improve|trace|quality|pending|approve|reject|resolve|"
+            "promote|profile|import-builtin|consolidate|dream|link|unlink|links|record-outcome|add|"
+            "search|reindex|keywords|list|stats|restore|"
+            "pin|unpin|inspect|forget|health|doctor|backup|status|"
+            "scopes|promote-scope|export|import|feedback|tui>"
+        )
+        return 2
+    return int(handler(args) or 0)

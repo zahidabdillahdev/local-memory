@@ -12,9 +12,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from test_migrations import V1_SCHEMA
 
-from embeddings import pack_vector
-from store import MemoryStore
-from turn_index import (
+from core.embeddings import pack_vector
+from core.store import MemoryStore
+from core.turn_index import (
     HARD_CHUNK_CHARS,
     MAX_CHUNKS_PER_TURN,
     build_event_chunks,

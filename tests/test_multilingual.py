@@ -9,9 +9,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from retrieval import is_indonesian_query, semantic_fallback_admits
-from sessions import SessionRecall
-from store import MemoryStore
+from core.retrieval import is_indonesian_query, semantic_fallback_admits
+from core.sessions import SessionRecall
+from core.store import MemoryStore
 
 
 class MultilingualDetectionTests(unittest.TestCase):

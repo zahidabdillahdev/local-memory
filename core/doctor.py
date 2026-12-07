@@ -32,14 +32,14 @@ try:
     )
     from .maintenance import resolve_backup_dir
 except ImportError:  # direct import from the plugin directory
-    from embeddings import _safe_url, resolve_secret_value
-    from hardening import (
+    from core.embeddings import _safe_url, resolve_secret_value
+    from core.hardening import (
         checksum_path_for,
         chmod_private,
         sha256_file,
         verify_checksum,
     )
-    from maintenance import resolve_backup_dir
+    from core.maintenance import resolve_backup_dir
 
 EXPECTED_PLUGIN_VERSION = "1.0.2"
 EXPECTED_SCHEMA_VERSION = 21
@@ -287,8 +287,9 @@ def _runtime_checks() -> list[Check]:
         )
     ]
     module_dir = Path(__file__).resolve().parent
-    plugin_version = _plugin_file_version(module_dir / "plugin.yaml")
-    pyproject_version = _plugin_file_version(module_dir / "pyproject.toml")
+    plugin_root = module_dir.parent if module_dir.name == "core" else module_dir
+    plugin_version = _plugin_file_version(plugin_root / "plugin.yaml")
+    pyproject_version = _plugin_file_version(plugin_root / "pyproject.toml")
     aligned = plugin_version == EXPECTED_PLUGIN_VERSION
     if pyproject_version:
         aligned = aligned and pyproject_version == EXPECTED_PLUGIN_VERSION
@@ -552,7 +553,7 @@ def _embedding_status(
     try:
         from .embeddings import embedding_requires_key
     except ImportError:
-        from embeddings import embedding_requires_key
+        from core.embeddings import embedding_requires_key
     requires_key = embedding_requires_key(config)
     key = resolve_secret_value(key_env, str(config.get("hermes_home") or ""))
     # Do not expose the environment-variable name: CodeQL treats credential
@@ -815,7 +816,7 @@ def _embedding_detail_checks(
         try:
             from .embeddings import embedding_requires_key
         except ImportError:
-            from embeddings import embedding_requires_key
+            from core.embeddings import embedding_requires_key
         requires_key = embedding_requires_key(config)
         has_key = bool(key_env and os.environ.get(key_env))
         checks = [

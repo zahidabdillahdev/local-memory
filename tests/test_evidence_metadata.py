@@ -14,8 +14,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from retrieval import derive_evidence_metadata  # noqa: E402
-from store import MemoryStore  # noqa: E402
+from core.retrieval import derive_evidence_metadata  # noqa: E402
+from core.store import MemoryStore  # noqa: E402
 
 
 def _load_provider_module():

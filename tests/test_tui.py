@@ -14,9 +14,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import cli
+import core.cli as cli
 import tui
-from store import MemoryStore
+from core.store import MemoryStore
 
 try:
     from textual.command import SearchIcon

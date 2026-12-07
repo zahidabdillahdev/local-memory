@@ -10,7 +10,7 @@ import urllib.error
 from pathlib import Path
 from unittest import mock
 
-from embeddings import (
+from core.embeddings import (
     EMBEDDING_PRESETS,
     EmbeddingConfig,
     EmbeddingIndex,
@@ -20,7 +20,7 @@ from embeddings import (
     build_embedder,
     resolve_secret_value,
 )
-from store import MemoryStore
+from core.store import MemoryStore
 
 
 class _Response:
@@ -109,7 +109,7 @@ class BYOKEmbeddingTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"TEST_BYOK_KEY": "secret-value"}):
                 provider = OpenAIEmbeddingProvider(config)
                 with mock.patch(
-                    "embeddings.urllib.request.urlopen", return_value=_Response(payload)
+                    "core.embeddings.urllib.request.urlopen", return_value=_Response(payload)
                 ) as mocked:
                     vectors = provider.embed(["hello"], timeout=5.0)
             body = json.loads(mocked.call_args.args[0].data.decode("utf-8"))
@@ -167,7 +167,7 @@ class BYOKEmbeddingTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"TEST_BYOK_KEY": secret}):
             provider = OpenAIEmbeddingProvider(config)
             with mock.patch(
-                "embeddings.urllib.request.urlopen", side_effect=error
+                "core.embeddings.urllib.request.urlopen", side_effect=error
             ):
                 with self.assertRaises(EmbeddingUnavailable) as raised:
                     provider.embed(["hello"])
@@ -189,7 +189,7 @@ class BYOKEmbeddingTests(unittest.TestCase):
                 )
             )
             with mock.patch(
-                "embeddings.urllib.request.urlopen",
+                "core.embeddings.urllib.request.urlopen",
                 side_effect=TimeoutError("timed out"),
             ):
                 with self.assertRaises(EmbeddingUnavailable):

@@ -10,7 +10,7 @@ import types
 import unittest
 from pathlib import Path
 
-from store import MemoryStore
+from core.store import MemoryStore
 
 
 def _load_provider_module():

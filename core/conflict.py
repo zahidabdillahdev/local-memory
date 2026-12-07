@@ -15,7 +15,7 @@ from typing import Any, Sequence
 try:
     from .store import normalize_text, query_terms
 except ImportError:  # direct import from the plugin directory
-    from store import normalize_text, query_terms
+    from core.store import normalize_text, query_terms
 
 _NEGATION_RE = re.compile(
     r"(?i)\b(?:tidak|bukan|jangan|nggak|gak|never|not|no|without|tanpa)\b"

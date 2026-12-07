@@ -36,7 +36,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 try:  # package import from the provider
     from .summarization import build_session_index_text
 except ImportError:  # direct import from the plugin directory
-    from summarization import build_session_index_text
+    from core.summarization import build_session_index_text
 
 logger = logging.getLogger(__name__)
 
@@ -1262,7 +1262,7 @@ def _sanitize_embedding_text(text: Any) -> str:
         try:
             from .store import redact_for_storage
         except ImportError:
-            from store import redact_for_storage
+            from core.store import redact_for_storage
         return redact_for_storage(text, field="embedding text")
     except ValueError:
         return ""
@@ -1483,7 +1483,7 @@ class EmbeddingIndex:
         try:
             from .store import configure_connection
         except ImportError:  # direct import from the plugin directory
-            from store import configure_connection
+            from core.store import configure_connection
 
         configure_connection(self._conn)
         with self._lock, self._conn:

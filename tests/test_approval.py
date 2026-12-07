@@ -6,9 +6,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from extraction import ObservationResolver
-from promotion import target_for_fact
-from store import MemoryStore
+from core.extraction import ObservationResolver
+from core.promotion import target_for_fact
+from core.store import MemoryStore
 
 
 class ApprovalTests(unittest.TestCase):

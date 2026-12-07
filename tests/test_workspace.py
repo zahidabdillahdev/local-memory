@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from sessions import SessionRecall
-from store import MemoryStore
+from core.sessions import SessionRecall
+from core.store import MemoryStore
 
 
 class WorkspaceTests(unittest.TestCase):

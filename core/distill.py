@@ -14,7 +14,7 @@ from typing import Any, Sequence
 try:
     from .stages import StageReport, record_stage
 except ImportError:  # direct import from the plugin directory
-    from stages import StageReport, record_stage
+    from core.stages import StageReport, record_stage
 
 _DURABLE_CUES = re.compile(
     r"(?i)(prefer|always|never|must|should|decided|decision|remember|"

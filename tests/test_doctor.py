@@ -23,12 +23,12 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import cli
-import doctor
-from config import _coerce_config, _load_config
-from hardening import checksum_path_for, verify_checksum
-from maintenance import backup_if_due
-from store import MemoryStore
+import core.cli as cli
+import core.doctor as doctor
+from core.config import _coerce_config, _load_config
+from core.hardening import checksum_path_for, verify_checksum
+from core.maintenance import backup_if_due
+from core.store import MemoryStore
 
 try:
     from textual.widgets import TabbedContent

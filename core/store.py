@@ -42,14 +42,14 @@ try:
     )
     from .turn_index import build_event_chunks
 except ImportError:  # direct import from the plugin directory
-    from embeddings import (
+    from core.embeddings import (
         EMBEDDING_TABLE_SQL,
         cosine,
         pack_vector,
         unpack_vector,
     )
-    from hardening import harden_database, normalize_unicode_text
-    from retrieval import (
+    from core.hardening import harden_database, normalize_unicode_text
+    from core.retrieval import (
         CANDIDATE_POOL,
         anchor_match_score,
         apply_relative_margin,
@@ -61,7 +61,7 @@ except ImportError:  # direct import from the plugin directory
         passes_signal_gate,
         semantic_fallback_admits,
     )
-    from turn_index import build_event_chunks
+    from core.turn_index import build_event_chunks
 
 logger = logging.getLogger(__name__)
 
@@ -568,7 +568,7 @@ def _guard_verdict(text: Any, trust_tier: Any) -> Any:
     try:
         from .guard import guard_should_quarantine
     except ImportError:  # direct import from the plugin directory
-        from guard import guard_should_quarantine
+        from core.guard import guard_should_quarantine
     return guard_should_quarantine(text, trust_tier)
 
 

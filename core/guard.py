@@ -10,8 +10,8 @@ try:
     from .hardening import normalize_unicode_text
     from .store import DEFAULT_TRUST_TIER, normalize_trust_tier
 except ImportError:  # direct import from the plugin directory
-    from hardening import normalize_unicode_text
-    from store import DEFAULT_TRUST_TIER, normalize_trust_tier
+    from core.hardening import normalize_unicode_text
+    from core.store import DEFAULT_TRUST_TIER, normalize_trust_tier
 
 
 @dataclass(frozen=True)

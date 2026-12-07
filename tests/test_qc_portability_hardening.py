@@ -12,12 +12,12 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from portability import (  # noqa: E402
+from core.portability import (  # noqa: E402
     MAX_LINE_BYTES,
     read_export,
     write_export,
 )
-from store import MemoryStore  # noqa: E402
+from core.store import MemoryStore  # noqa: E402
 
 
 class ExportImportHardeningTests(unittest.TestCase):
@@ -96,7 +96,7 @@ class ExportImportHardeningTests(unittest.TestCase):
             header, groups, errors = read_export(huge)
             self.assertEqual(header["type"], "meta")
             self.assertTrue(any("exceeds" in error for error in errors))
-            with mock.patch("portability.MAX_SOURCE_BYTES", 16):
+            with mock.patch("core.portability.MAX_SOURCE_BYTES", 16):
                 with self.assertRaises(ValueError):
                     read_export(huge)
 

@@ -21,9 +21,9 @@ try:
     from .runtime import spawn_context_thread
     from .store import normalize_text, query_terms, redact_secrets, utc_now
 except ImportError:  # direct import from the plugin directory
-    from embeddings import cosine
-    from runtime import spawn_context_thread
-    from store import normalize_text, query_terms, redact_secrets, utc_now
+    from core.embeddings import cosine
+    from core.runtime import spawn_context_thread
+    from core.store import normalize_text, query_terms, redact_secrets, utc_now
 
 logger = logging.getLogger(__name__)
 

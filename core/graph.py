@@ -18,8 +18,8 @@ try:  # package import from the provider
     from .retrieval import _COMMON_STARTS, _STOPWORDS, extract_query_anchors
     from .store import query_terms
 except ImportError:  # direct import from the plugin directory
-    from retrieval import _COMMON_STARTS, _STOPWORDS, extract_query_anchors
-    from store import query_terms
+    from core.retrieval import _COMMON_STARTS, _STOPWORDS, extract_query_anchors
+    from core.store import query_terms
 
 
 GRAPH_SCHEMA = """

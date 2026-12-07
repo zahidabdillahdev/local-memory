@@ -18,11 +18,11 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-import cli  # noqa: E402
-import config  # noqa: E402
-import config_schema  # noqa: E402
-from maintenance import backup_if_due  # noqa: E402
-from store import MemoryStore  # noqa: E402
+import core.cli as cli  # noqa: E402
+import core.config as config  # noqa: E402
+import core.config_schema as config_schema  # noqa: E402
+from core.maintenance import backup_if_due  # noqa: E402
+from core.store import MemoryStore  # noqa: E402
 
 
 def load_provider_module():
@@ -261,8 +261,8 @@ class CompatibilityAndDoctorTests(unittest.TestCase):
         self.assertFalse(provider._turn_memory_written)
 
     def test_doctor_reports_missing_api_key_and_dimension_mismatch(self) -> None:
-        from doctor import _embedding_status
-        from embeddings import EmbeddingIndex, HashEmbeddingProvider
+        from core.doctor import _embedding_status
+        from core.embeddings import EmbeddingIndex, HashEmbeddingProvider
 
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)

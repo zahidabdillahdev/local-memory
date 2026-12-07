@@ -14,15 +14,15 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import cli
-from portability import (
+import core.cli as cli
+from core.portability import (
     FORMAT_VERSION,
     import_export,
     render_markdown,
     write_export,
 )
-from scoping import make_agent_scope
-from store import MemoryStore
+from core.scoping import make_agent_scope
+from core.store import MemoryStore
 
 
 def _seed(store: MemoryStore) -> dict[str, int]:

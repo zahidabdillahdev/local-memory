@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from jobs import JobWorker
-from store import MemoryStore
+from core.jobs import JobWorker
+from core.store import MemoryStore
 
 
 class JobTests(unittest.TestCase):

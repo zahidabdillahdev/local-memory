@@ -19,7 +19,7 @@ from typing import Any, Iterable, Mapping, Sequence
 try:  # pragma: no cover - exercised through the CLI too
     from .store import MemoryStore, utc_now
 except ImportError:  # direct import from the plugin directory
-    from store import MemoryStore, utc_now
+    from core.store import MemoryStore, utc_now
 
 FORMAT_VERSION = 1
 FORMAT_NAME = "hermes-local-memory"
@@ -37,9 +37,9 @@ def plugin_version() -> str:
     """Read the plugin version from plugin.yaml without importing the plugin."""
 
     try:
-        text = (Path(__file__).resolve().parent / "plugin.yaml").read_text(
-            encoding="utf-8"
-        )
+        module_dir = Path(__file__).resolve().parent
+        plugin_root = module_dir.parent if module_dir.name == "core" else module_dir
+        text = (plugin_root / "plugin.yaml").read_text(encoding="utf-8")
         for line in text.splitlines():
             stripped = line.strip()
             if stripped.startswith("version:"):
@@ -83,7 +83,7 @@ def _clean_text(value: Any, *, redact: bool) -> str:
         try:
             from .store import redact_secrets
         except ImportError:  # direct import from the plugin directory
-            from store import redact_secrets
+            from core.store import redact_secrets
 
         text = redact_secrets(text)
     return text

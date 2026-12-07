@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "hermes-local-memory"
 version = "1.0.2"
-description = "Local-first SQLite memory provider for Hermes Agent"
+description = "Local-first SQLite memory provider for Hermes Agent: FTS5 + optional BYOK vectors, scoped isolation, deterministic recall"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -45,60 +45,30 @@ embeddings = [
 dev = ["pytest>=8,<10", "ruff>=0.6,<1.0", "build>=1.2,<2.0"]
 
 [project.urls]
-Homepage = "https://github.com/NousResearch/hermes-agent"
-Documentation = "https://github.com/NousResearch/hermes-agent/tree/main/website/docs"
-Repository = "https://github.com/NousResearch/hermes-agent"
-Issues = "https://github.com/NousResearch/hermes-agent/issues"
-Changelog = "https://github.com/NousResearch/hermes-agent/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/zahidabdillahdev/local-memory"
+Documentation = "https://github.com/zahidabdillahdev/local-memory/tree/main/docs"
+Repository = "https://github.com/zahidabdillahdev/local-memory"
+Issues = "https://github.com/zahidabdillahdev/local-memory/issues"
+Changelog = "https://github.com/zahidabdillahdev/local-memory/blob/main/CHANGELOG.md"
 
 [project.scripts]
-local-memory-tui = "tui:main"
+local-memory-tui = "hermes_local_memory.tui:main"
 
 [tool.setuptools]
-py-modules = [
-  "builtin_import",
-  "capture",
-  "cli",
-  "config",
-  "config_schema",
-  "conflict",
-  "consolidation",
-  "distill",
-  "doctor",
-  "dream",
-  "embeddings",
-  "extraction",
-  "graph",
-  "guard",
-  "hardening",
-  "jobs",
-  "maintenance",
-  "portability",
-  "promotion",
-  "recall",
-  "render",
-  "resolution",
-  "retrieval",
-  "runtime",
-  "scoping",
-  "sessions",
-  "stages",
-  "store",
-  "summarization",
-  "summary",
-  "temporal",
-  "turn_index",
-]
+package-dir = {"" = ".", "hermes_local_memory" = ".", "hermes_local_memory.core" = "core", "hermes_local_memory.tui" = "tui", "hermes_local_memory.tui.screens" = "tui/screens", "hermes_local_memory.tui.widgets" = "tui/widgets", "hermes_local_memory.docs" = "docs"}
 packages = [
-  "tui",
-  "tui.screens",
-  "tui.widgets",
-  "docs",
+  "hermes_local_memory",
+  "hermes_local_memory.core",
+  "hermes_local_memory.tui",
+  "hermes_local_memory.tui.screens",
+  "hermes_local_memory.tui.widgets",
+  "hermes_local_memory.docs",
 ]
 
 [tool.setuptools.package-data]
-tui = ["styles.tcss"]
-docs = [
+hermes_local_memory = ["plugin.yaml", "pyproject.toml"]
+"hermes_local_memory.tui" = ["styles.tcss"]
+"hermes_local_memory.docs" = [
   "COMPATIBILITY.md",
   "RECIPES.md",
   "configuration.md",

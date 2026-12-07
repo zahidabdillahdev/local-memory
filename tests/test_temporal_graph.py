@@ -10,9 +10,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from sessions import SessionRecall
-from store import MemoryStore
-from temporal import parse_temporal_window, select_with_temporal_coverage
+from core.sessions import SessionRecall
+from core.store import MemoryStore
+from core.temporal import parse_temporal_window, select_with_temporal_coverage
 
 
 class TemporalParserTests(unittest.TestCase):

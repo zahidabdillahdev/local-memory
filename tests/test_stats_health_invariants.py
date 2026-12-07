@@ -15,8 +15,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-import cli  # noqa: E402
-from store import MemoryStore  # noqa: E402
+import core.cli as cli  # noqa: E402
+from core.store import MemoryStore  # noqa: E402
 
 
 def run_cli(home: Path, *argv: str) -> tuple[int, str, str]:

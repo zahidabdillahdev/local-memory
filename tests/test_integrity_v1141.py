@@ -11,10 +11,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import doctor
-from hardening import checksum_path_for
-from maintenance import backup_if_due
-from store import MemoryStore
+import core.doctor as doctor
+from core.hardening import checksum_path_for
+from core.maintenance import backup_if_due
+from core.store import MemoryStore
 
 
 def _valid_sqlite(path: Path) -> None:

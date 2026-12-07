@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scoping import (
+from core.scoping import (
     ScopeContext,
     is_isolated_scope,
     isolated_session_scope,
@@ -25,7 +25,7 @@ from scoping import (
     scope_label,
     session_kind,
 )
-from store import MemoryStore
+from core.store import MemoryStore
 
 
 def _load_provider_module():
@@ -466,14 +466,15 @@ class CliPackageImportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="lm-v119-pkg-") as tmp:
             package_dir = Path(tmp) / "lm_plugin_pkg"
             package_dir.mkdir()
-            for path in root.glob("*.py"):
-                if path.name == "__init__.py":
-                    continue
-                shutil.copyfile(path, package_dir / path.name)
+            core_dir = package_dir / "core"
+            core_dir.mkdir()
+            for path in (root / "core").glob("*.py"):
+                shutil.copyfile(path, core_dir / path.name)
             (package_dir / "__init__.py").write_text("", encoding="utf-8")
+            (core_dir / "__init__.py").write_text("", encoding="utf-8")
             sys.path.insert(0, tmp)
             try:
-                cli_module = importlib.import_module("lm_plugin_pkg.cli")
+                cli_module = importlib.import_module("lm_plugin_pkg.core.cli")
                 for name in ("scope_label", "scope_kind", "is_isolated_scope"):
                     self.assertTrue(
                         hasattr(cli_module, name),

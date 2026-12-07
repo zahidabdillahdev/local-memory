@@ -10,8 +10,8 @@ try:  # package import from the provider
     from .retrieval import has_expansion_intent
     from .store import query_terms
 except ImportError:  # direct import from the plugin directory
-    from retrieval import has_expansion_intent
-    from store import query_terms
+    from core.retrieval import has_expansion_intent
+    from core.store import query_terms
 
 PROFILE_RE = re.compile(
     r"(?i)\b(profile|profil|tentang aku|about me|siapa aku|who am i|"

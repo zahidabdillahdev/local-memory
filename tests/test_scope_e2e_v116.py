@@ -12,10 +12,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_prefetch import _load_provider_module
 
-from consolidation import Consolidator
-from scoping import resolve_scope
-from sessions import SessionRecall
-from store import MemoryStore
+from core.consolidation import Consolidator
+from core.scoping import resolve_scope
+from core.sessions import SessionRecall
+from core.store import MemoryStore
 
 A_SCOPE = "git:alpha-11111111"
 B_SCOPE = "git:beta-22222222"

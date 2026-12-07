@@ -18,9 +18,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_migrations import V1_SCHEMA
 
-from config import _coerce_config
-from jobs import JobWorker
-from store import MemoryStore, SchemaVersionError
+from core.config import _coerce_config
+from core.jobs import JobWorker
+from core.store import MemoryStore, SchemaVersionError
 
 ROOT = Path(__file__).resolve().parents[1]
 START_ENV = "LM_V115_START"
@@ -81,8 +81,8 @@ class MigrationConcurrencyV115Tests(unittest.TestCase):
             conn.close()
 
             script = _PRELUDE + """
-from sessions import SessionRecall
-from store import MemoryStore
+from core.sessions import SessionRecall
+from core.store import MemoryStore
 store = MemoryStore(os.environ["LM_V115_DB"])
 sessions = SessionRecall(store.db_path, store=store)
 sessions.close()
@@ -146,7 +146,7 @@ class FactWriteConcurrencyV115Tests(unittest.TestCase):
             MemoryStore(db_path).close()
             text = "Concurrent shared fact about SQLite WAL"
             script = _PRELUDE + """
-from store import MemoryStore
+from core.store import MemoryStore
 store = MemoryStore(os.environ["LM_V115_DB"])
 result = store.add_fact(os.environ["LM_V115_TEXT"], category="project")
 store.close()
@@ -182,7 +182,7 @@ print(json.dumps({"status": result["status"], "id": result["id"]}))
             store.close()
 
             script = _PRELUDE + """
-from store import MemoryStore
+from core.store import MemoryStore
 store = MemoryStore(os.environ["LM_V115_DB"])
 try:
     result = store.add_fact(

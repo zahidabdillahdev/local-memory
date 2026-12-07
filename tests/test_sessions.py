@@ -7,9 +7,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from sessions import SessionRecall
-from store import MemoryStore
-from summary import (
+from core.sessions import SessionRecall
+from core.store import MemoryStore
+from core.summary import (
     build_summary,
     clean_messages,
     summarize_with_llm,

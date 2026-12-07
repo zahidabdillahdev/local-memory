@@ -11,7 +11,7 @@ import types
 import unittest
 from pathlib import Path
 
-from store import MemoryStore
+from core.store import MemoryStore
 
 
 def _load_provider_module():
@@ -213,7 +213,7 @@ class StatsAndProfileTests(unittest.TestCase):
                 provider._turn_memory_written = False
                 refreshes: list[int] = []
                 provider._refresh_representation = lambda: refreshes.append(1)
-                from extraction import ObservationResolver
+                from core.extraction import ObservationResolver
                 provider._resolver = ObservationResolver(store)
 
                 result = provider._tool_add({"text": "User memakai Zed"})
@@ -233,7 +233,7 @@ class StatsAndProfileTests(unittest.TestCase):
                 store.close()
 
     def test_profile_snippet_truncation_limit(self) -> None:
-        from consolidation import _shorten_profile_item
+        from core.consolidation import _shorten_profile_item
 
         long_text = (
             "User memakai laptop untuk pengembangan Hermes dan Zed editor "

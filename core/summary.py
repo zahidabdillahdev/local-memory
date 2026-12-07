@@ -14,7 +14,7 @@ from typing import Any, Sequence
 try:  # package import from the provider
     from .store import _message_text, normalize_text, query_terms, redact_secrets
 except ImportError:  # direct import from the plugin directory
-    from store import _message_text, normalize_text, query_terms, redact_secrets
+    from core.store import _message_text, normalize_text, query_terms, redact_secrets
 
 _MAX_SUMMARY_CHARS = 1400
 _MAX_LINE_CHARS = 220

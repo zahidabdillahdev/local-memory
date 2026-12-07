@@ -17,11 +17,11 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-import cli  # noqa: E402
-from distill import Distiller, DistillOptions  # noqa: E402
-from sessions import SessionRecall  # noqa: E402
-from stages import StageReport, record_stage  # noqa: E402
-from store import MemoryStore  # noqa: E402
+import core.cli as cli  # noqa: E402
+from core.distill import Distiller, DistillOptions  # noqa: E402
+from core.sessions import SessionRecall  # noqa: E402
+from core.stages import StageReport, record_stage  # noqa: E402
+from core.store import MemoryStore  # noqa: E402
 from tui.data import smoke_test  # noqa: E402
 
 try:
@@ -334,7 +334,7 @@ class StageAndConflictTests(unittest.TestCase):
                     lineage["conflicts"][0]["resolution_reason"],
                     "production confirmed",
                 )
-                block, _ = __import__("recall").build_prefetch_block(
+                block, _ = __import__("core.recall", fromlist=["build_prefetch_block"]).build_prefetch_block(
                     [
                         {
                             "id": old["id"],

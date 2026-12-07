@@ -11,10 +11,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from test_prefetch import _load_provider_module
 
-from embeddings import pack_vector
-from recall import build_prefetch_block
-from sessions import SessionRecall
-from store import MemoryStore
+from core.embeddings import pack_vector
+from core.recall import build_prefetch_block
+from core.sessions import SessionRecall
+from core.store import MemoryStore
 
 
 class TurnFusionTests(unittest.TestCase):

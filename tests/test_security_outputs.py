@@ -20,10 +20,10 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import cli
-import doctor
-from embeddings import build_embedder
-from store import MemoryStore
+import core.cli as cli
+import core.doctor as doctor
+from core.embeddings import build_embedder
+from core.store import MemoryStore
 
 FAKE_SECRET = "lm-fake-secret-value-9f3a2b"
 FAKE_ENV_NAME = "LM_TEST_CODQL_KEY"
@@ -142,7 +142,7 @@ class LogAndErrorOutputSecurityTests(unittest.TestCase):
                 "hermes_home": str(home),
             }
             with mock.patch.dict(os.environ, {}, clear=True), self.assertLogs(
-                "embeddings", level="WARNING"
+                "core.embeddings", level="WARNING"
             ) as captured:
                 result = build_embedder(config, hermes_home=home)
             logs = "\n".join(captured.output)
@@ -153,7 +153,7 @@ class LogAndErrorOutputSecurityTests(unittest.TestCase):
             self.assertIn("API-key environment variable", logs)
 
     def test_provider_missing_key_error_never_echoes_env_name(self) -> None:
-        from embeddings import EmbeddingConfig, OpenAIEmbeddingProvider
+        from core.embeddings import EmbeddingConfig, OpenAIEmbeddingProvider
 
         with tempfile.TemporaryDirectory(prefix="lm-sec-error-") as tmp:
             config = EmbeddingConfig(

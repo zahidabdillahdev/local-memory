@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from recall import build_prefetch_block, is_profile_query, select_facts
+from core.recall import build_prefetch_block, is_profile_query, select_facts
 
 
 class RecallTests(unittest.TestCase):

@@ -19,17 +19,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_prefetch import _load_provider_module
 
-import cli
-import doctor
-from config import embedding_setup_values
-from embeddings import (
+import core.cli as cli
+import core.doctor as doctor
+from core.config import embedding_setup_values
+from core.embeddings import (
     EMBEDDING_PRESETS,
     EmbeddingTimeoutError,
     normalize_embedding_preset,
     normalize_embedding_provider,
 )
-from sessions import SessionRecall
-from store import MemoryStore
+from core.sessions import SessionRecall
+from core.store import MemoryStore
 
 
 def run_cli(home: Path, *argv: str) -> tuple[int, str, str]:

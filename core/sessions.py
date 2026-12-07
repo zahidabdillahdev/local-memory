@@ -53,10 +53,10 @@ try:  # package import from the provider
     from .summary import build_summary, title_from_messages
     from .temporal import parse_temporal_window, select_with_temporal_coverage
 except ImportError:  # direct import from the plugin directory
-    from embeddings import EMBEDDING_TABLE_SQL
-    from graph import SessionGraph
-    from hardening import harden_database
-    from retrieval import (
+    from core.embeddings import EMBEDDING_TABLE_SQL
+    from core.graph import SessionGraph
+    from core.hardening import harden_database
+    from core.retrieval import (
         CANDIDATE_POOL,
         anchor_match_score,
         answer_type_satisfied,
@@ -69,7 +69,7 @@ except ImportError:  # direct import from the plugin directory
         passes_signal_gate,
         semantic_fallback_admits,
     )
-    from store import (
+    from core.store import (
         DELETED_SESSIONS_SQL,
         SCHEMA_VERSION,
         SchemaVersionError,
@@ -85,9 +85,9 @@ except ImportError:  # direct import from the plugin directory
         redact_secrets,
         utc_now,
     )
-    from summarization import build_session_card, build_session_index_text
-    from summary import build_summary, title_from_messages
-    from temporal import parse_temporal_window, select_with_temporal_coverage
+    from core.summarization import build_session_card, build_session_index_text
+    from core.summary import build_summary, title_from_messages
+    from core.temporal import parse_temporal_window, select_with_temporal_coverage
 
 BACKFILL_MARKER = "state_backfill_v1"
 MAX_EVENT_CHARS = 500
@@ -404,7 +404,7 @@ class SessionRecall:
             try:  # package import from the provider
                 from .store import MemoryStore
             except ImportError:  # direct import from the plugin directory
-                from store import MemoryStore
+                from core.store import MemoryStore
             self._turn_store_obj = MemoryStore(self.db_path)
             self._owns_turn_store = True
         except Exception:
@@ -2180,7 +2180,7 @@ def _query_terms(query: str) -> list[str]:
     try:
         from .store import query_terms
     except ImportError:
-        from store import query_terms
+        from core.store import query_terms
 
     return query_terms(query, limit=10)
 

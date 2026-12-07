@@ -11,8 +11,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from sessions import SessionRecall  # noqa: E402
-from store import (  # noqa: E402
+from core.sessions import SessionRecall  # noqa: E402
+from core.store import (  # noqa: E402
     MemoryStore,
     _safe_sql_identifier,
     _scope_predicate,

@@ -4,8 +4,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from capture import extract_candidates
-from scoping import ScopeContext, route_scope
+from core.capture import extract_candidates
+from core.scoping import ScopeContext, route_scope
 
 
 class CaptureTests(unittest.TestCase):

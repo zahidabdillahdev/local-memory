@@ -7,11 +7,11 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from ..config import _load_config
-    from ..embeddings import EmbeddingIndex, build_embedder
-    from ..extraction import ObservationResolver
-    from ..maintenance import backup_status, resolve_backup_dir
-    from ..scoping import (
+    from ..core.config import _load_config
+    from ..core.embeddings import EmbeddingIndex, build_embedder
+    from ..core.extraction import ObservationResolver
+    from ..core.maintenance import backup_status, resolve_backup_dir
+    from ..core.scoping import (
         DEFAULT_GLOBAL_CATEGORIES,
         DEFAULT_PROJECT_CATEGORIES,
         ScopeContext,
@@ -23,14 +23,14 @@ try:
         scope_label,
         scope_rows,
     )
-    from ..sessions import SessionRecall
-    from ..store import CATEGORIES, MemoryStore
+    from ..core.sessions import SessionRecall
+    from ..core.store import CATEGORIES, MemoryStore
 except ImportError:  # direct import from the plugin directory
-    from config import _load_config
-    from embeddings import EmbeddingIndex, build_embedder
-    from extraction import ObservationResolver
-    from maintenance import backup_status, resolve_backup_dir
-    from scoping import (
+    from core.config import _load_config
+    from core.embeddings import EmbeddingIndex, build_embedder
+    from core.extraction import ObservationResolver
+    from core.maintenance import backup_status, resolve_backup_dir
+    from core.scoping import (
         DEFAULT_GLOBAL_CATEGORIES,
         DEFAULT_PROJECT_CATEGORIES,
         ScopeContext,
@@ -42,8 +42,8 @@ except ImportError:  # direct import from the plugin directory
         scope_label,
         scope_rows,
     )
-    from sessions import SessionRecall
-    from store import CATEGORIES, MemoryStore
+    from core.sessions import SessionRecall
+    from core.store import CATEGORIES, MemoryStore
 
 logger = logging.getLogger(__name__)
 
@@ -501,9 +501,9 @@ class MemoryTUI:
 
     def trace_snapshot(self, query: str) -> dict[str, Any]:
         try:
-            from ..recall import build_prefetch_block
+            from ..core.recall import build_prefetch_block
         except ImportError:
-            from recall import build_prefetch_block
+            from core.recall import build_prefetch_block
         trace: dict[str, Any] = {}
         facts = self.store.search_hybrid(
             query,
@@ -575,9 +575,9 @@ class MemoryTUI:
 
     def improve(self, *, dry_run: bool = True) -> dict[str, Any]:
         try:
-            from ..distill import Distiller, DistillOptions
+            from ..core.distill import Distiller, DistillOptions
         except ImportError:
-            from distill import Distiller, DistillOptions
+            from core.distill import Distiller, DistillOptions
         result = Distiller(
             self.store,
             self.sessions,
@@ -599,9 +599,9 @@ class MemoryTUI:
 
     def consolidate(self, *, dry_run: bool = True) -> dict[str, Any]:
         try:
-            from ..consolidation import Consolidator
+            from ..core.consolidation import Consolidator
         except ImportError:
-            from consolidation import Consolidator
+            from core.consolidation import Consolidator
         result = Consolidator(
             self.store, embeddings=None, config=self.config, llm=None
         ).run(
@@ -619,9 +619,9 @@ class MemoryTUI:
 
     def dream(self, *, dry_run: bool = True) -> dict[str, Any]:
         try:
-            from ..dream import Dreamer
+            from ..core.dream import Dreamer
         except ImportError:
-            from dream import Dreamer
+            from core.dream import Dreamer
         result = Dreamer(self.store, embeddings=None, config=self.config).run(
             peer_id=self.peer_id,
             workspace_id=self._selected_scope_row().get("workspace_id", "hermes"),
@@ -637,9 +637,9 @@ class MemoryTUI:
 
     def doctor_snapshot(self) -> Any:
         try:
-            from ..doctor import collect_checks
+            from ..core.doctor import collect_checks
         except ImportError:  # direct import from the plugin directory
-            from doctor import collect_checks
+            from core.doctor import collect_checks
 
         return collect_checks(
             self.home,

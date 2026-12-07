@@ -16,11 +16,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_prefetch import _load_provider_module
 
-import doctor
-from dream import Dreamer
-from guard import guard_should_quarantine
-from scoping import ScopeContext
-from store import MemoryStore
+import core.doctor as doctor
+from core.dream import Dreamer
+from core.guard import guard_should_quarantine
+from core.scoping import ScopeContext
+from core.store import MemoryStore
 
 SCOPE_A = "git:alpha-11111111"
 SCOPE_B = "git:beta-22222222"
@@ -156,7 +156,7 @@ class GuardFixTests(unittest.TestCase):
             self.assertIsNone(guard_should_quarantine(text, "agent_extracted"), text)
 
     def test_zero_width_is_removed_before_store_and_secret_redaction(self) -> None:
-        from store import redact_secrets
+        from core.store import redact_secrets
 
         with tempfile.TemporaryDirectory(prefix="lm-v119-guard-store-") as tmp:
             store = MemoryStore(Path(tmp) / "memory.db")
@@ -620,8 +620,8 @@ class OutcomeQueryBatchTests(unittest.TestCase):
 
 class DeadCodeRemovalTests(unittest.TestCase):
     def test_removed_helpers_are_absent(self) -> None:
-        from sessions import SessionRecall
-        from store import MemoryStore
+        from core.sessions import SessionRecall
+        from core.store import MemoryStore
 
         for name in (
             "active_fact_ids",

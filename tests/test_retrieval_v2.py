@@ -14,9 +14,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import runtime
-from recall import build_prefetch_block, select_sessions_for_prefetch
-from retrieval import (
+import core.runtime as runtime
+from core.recall import build_prefetch_block, select_sessions_for_prefetch
+from core.retrieval import (
     anchor_coverage,
     answer_type_satisfied,
     evidence_coverage,
@@ -24,9 +24,9 @@ from retrieval import (
     is_advice_query,
     query_coverage,
 )
-from sessions import SessionRecall
-from store import MemoryStore
-from summarization import (
+from core.sessions import SessionRecall
+from core.store import MemoryStore
+from core.summarization import (
     MAX_CARD_CHARS,
     build_session_card,
     build_session_index_text,

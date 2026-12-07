@@ -109,7 +109,7 @@ import argparse, contextlib, io, json, sys
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0, sys.argv[1])
-import cli
+import core.cli as cli
 home = Path(sys.argv[2])
 parser = argparse.ArgumentParser(prog="hermes")
 subs = parser.add_subparsers(); lm = subs.add_parser("local-memory"); cli.register_cli(lm)

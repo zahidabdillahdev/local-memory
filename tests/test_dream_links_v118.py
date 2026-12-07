@@ -19,10 +19,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_prefetch import _load_provider_module
 
-import cli
-from dream import Dreamer
-from scoping import ScopeContext
-from store import MemoryStore, SchemaVersionError
+import core.cli as cli
+from core.dream import Dreamer
+from core.scoping import ScopeContext
+from core.store import MemoryStore, SchemaVersionError
 
 SCOPE_A = "git:alpha-11111111"
 SCOPE_B = "git:beta-22222222"

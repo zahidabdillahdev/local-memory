@@ -40,16 +40,16 @@ except ImportError:  # standalone use without Hermes core
         return not str(text or "").strip()
 
 try:
-    from .runtime import spawn_context_thread
+    from .core.runtime import spawn_context_thread
 except ImportError:  # direct import from the plugin directory
-    from runtime import spawn_context_thread
+    from core.runtime import spawn_context_thread
 
-from .builtin_import import import_builtin_memories
-from .capture import extract_candidates
-from .config import (
+from .core.builtin_import import import_builtin_memories
+from .core.capture import extract_candidates
+from .core.config import (
     CONFIG_FILENAME as CONFIG_FILENAME,
 )
-from .config import (
+from .core.config import (
     DEFAULT_CONFIG,
     _coerce_config,
     _config_path,
@@ -58,30 +58,30 @@ from .config import (
     normalize_preset_config,
     save_user_config_keys,
 )
-from .config import (
+from .core.config import (
     _coerce_bool as _coerce_bool,
 )
-from .config import (
+from .core.config import (
     _coerce_string_list as _coerce_string_list,
 )
-from .config import (
+from .core.config import (
     load_raw_config as load_raw_config,
 )
-from .config import (
+from .core.config import (
     resolve_hermes_home as resolve_hermes_home,
 )
-from .conflict import ConflictDetector
-from .consolidation import Consolidator
-from .distill import Distiller, DistillOptions
-from .dream import Dreamer
-from .embeddings import (
+from .core.conflict import ConflictDetector
+from .core.consolidation import Consolidator
+from .core.distill import Distiller, DistillOptions
+from .core.dream import Dreamer
+from .core.embeddings import (
     EmbeddingIndex,
     EmbeddingTimeoutError,
     build_embedder,
     normalize_embedding_provider,
     resolve_secret_value,
 )
-from .extraction import (
+from .core.extraction import (
     EXTRACTION_INSTRUCTIONS,
     EXTRACTION_SCHEMA,
     ObservationResolver,
@@ -91,22 +91,22 @@ from .extraction import (
     parse_extraction_result,
     should_extract_turn,
 )
-from .jobs import JobWorker
-from .maintenance import backup_if_due, backup_status, resolve_backup_dir
-from .promotion import (
+from .core.jobs import JobWorker
+from .core.maintenance import backup_if_due, backup_status, resolve_backup_dir
+from .core.promotion import (
     promote_fact_to_builtin,
     promotion_available,
     target_for_fact,
 )
-from .recall import build_prefetch_block, is_profile_query, select_facts
-from .resolution import (
+from .core.recall import build_prefetch_block, is_profile_query, select_facts
+from .core.resolution import (
     MEM0_INSTRUCTIONS,
     MEM0_SCHEMA,
     apply_mem0_decisions,
     build_mem0_input,
     parse_mem0_decisions,
 )
-from .scoping import (
+from .core.scoping import (
     DEFAULT_GLOBAL_CATEGORIES,
     DEFAULT_PROJECT_CATEGORIES,
     ScopeContext,
@@ -118,16 +118,16 @@ from .scoping import (
     route_scope,
     session_kind,
 )
-from .scoping import (
+from .core.scoping import (
     scope_label as scope_label,
 )
-from .sessions import SessionRecall
-from .stages import (
+from .core.sessions import SessionRecall
+from .core.stages import (
     record_stage,
     stage_from_consolidation,
     stage_from_dream,
 )
-from .store import (
+from .core.store import (
     CATEGORIES,
     OUTCOME_STATUSES,
     MemoryStore,
@@ -140,13 +140,13 @@ from .store import (
     redacted_text_has_content,
     utc_now,
 )
-from .summary import (
+from .core.summary import (
     build_summary,
     clean_messages,
     summarize_with_llm,
     title_from_messages,
 )
-from .temporal import is_historical_query
+from .core.temporal import is_historical_query
 
 logger = logging.getLogger(__name__)
 
@@ -2297,9 +2297,9 @@ class LocalMemoryProvider(MemoryProvider):
         query_vector = self._embed_query(normalized)
         embedding_status = self._embedding_status()
         try:
-            from .doctor import embedding_fallback_reason
+            from .core.doctor import embedding_fallback_reason
         except ImportError:
-            from doctor import embedding_fallback_reason
+            from core.doctor import embedding_fallback_reason
         fallback = ""
         if query_vector is None:
             if embedding_status == "ready":
@@ -4305,9 +4305,9 @@ class LocalMemoryProvider(MemoryProvider):
             }
         else:
             try:
-                from .retrieval import derive_evidence_metadata
+                from .core.retrieval import derive_evidence_metadata
             except ImportError:  # direct import from the plugin directory
-                from retrieval import derive_evidence_metadata
+                from core.retrieval import derive_evidence_metadata
             metadata = derive_evidence_metadata(
                 query_has_terms=bool(query.strip()),
                 vector_scores_present=False,

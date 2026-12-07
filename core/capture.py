@@ -20,7 +20,7 @@ try:
         redacted_text_has_content,
     )
 except ImportError:
-    from store import (
+    from core.store import (
         looks_like_secret,
         normalize_text,
         redact_secrets,

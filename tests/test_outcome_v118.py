@@ -18,14 +18,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_prefetch import _load_provider_module
 
-import cli
-import config
-from scoping import (
+import core.cli as cli
+import core.config as config
+from core.scoping import (
     DEFAULT_PROJECT_CATEGORIES,
     ScopeContext,
     route_scope,
 )
-from store import MemoryStore
+from core.store import MemoryStore
 
 SCOPE_A = "git:alpha-11111111"
 SCOPE_B = "git:beta-22222222"

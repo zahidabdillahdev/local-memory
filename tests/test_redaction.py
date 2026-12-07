@@ -10,8 +10,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from capture import extract_candidates
-from store import (
+from core.capture import extract_candidates
+from core.store import (
     MemoryStore,
     looks_like_secret,
     redact_for_storage,

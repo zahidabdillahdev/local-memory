@@ -71,7 +71,7 @@ minimum-Textual leg.
 2. Include tests and note the commands you ran.
 3. Update `CHANGELOG.md` and relevant docs for user-visible changes.
 4. For releases, bump the version consistently in `pyproject.toml`,
-   `plugin.yaml`, and `doctor.py` (and any version assertions in tests).
+   `plugin.yaml`, and `core/doctor.py` (and any version assertions in tests).
 5. Do not push or merge on behalf of a maintainer unless asked.
 
 ## Reporting security issues

@@ -7,8 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from sessions import SessionRecall
-from store import MemoryStore, SchemaVersionError
+from core.sessions import SessionRecall
+from core.store import MemoryStore, SchemaVersionError
 
 V1_SCHEMA = """
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);

@@ -17,9 +17,9 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-import cli  # noqa: E402
-from sessions import SessionRecall  # noqa: E402
-from store import MemoryStore, pack_vector  # noqa: E402
+import core.cli as cli  # noqa: E402
+from core.sessions import SessionRecall  # noqa: E402
+from core.store import MemoryStore, pack_vector  # noqa: E402
 
 
 def run_cli(home: Path, *argv: str) -> tuple[int, str, str]:
@@ -152,7 +152,7 @@ class StatsCommandTests(unittest.TestCase):
 import argparse, contextlib, io, json, sys, tempfile
 from pathlib import Path
 sys.path.insert(0, ".")
-import cli
+import core.cli as cli
 home = Path(tempfile.mkdtemp(prefix="lm-v102-light-"))
 parser = argparse.ArgumentParser(prog="hermes")
 subs = parser.add_subparsers(); lm = subs.add_parser("local-memory"); cli.register_cli(lm)

@@ -12,10 +12,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_prefetch import _load_provider_module
 
-from conflict import ConflictDetector
-from embeddings import EmbeddingIndex, HashEmbeddingProvider
-from sessions import SessionRecall
-from store import MemoryStore, utc_now
+from core.conflict import ConflictDetector
+from core.embeddings import EmbeddingIndex, HashEmbeddingProvider
+from core.sessions import SessionRecall
+from core.store import MemoryStore, utc_now
 
 A_SCOPE = "git:alpha-11111111"
 B_SCOPE = "git:beta-22222222"

@@ -6,13 +6,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from extraction import (
+from core.extraction import (
     ObservationResolver,
     cap_extraction_input,
     parse_extraction_result,
     should_extract_turn,
 )
-from store import MemoryStore
+from core.store import MemoryStore
 
 
 class ExtractionParserTests(unittest.TestCase):

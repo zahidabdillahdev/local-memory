@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from store import MemoryStore, looks_like_secret, query_terms, redact_secrets
+from core.store import MemoryStore, looks_like_secret, query_terms, redact_secrets
 
 
 class MemoryStoreTests(unittest.TestCase):
@@ -105,7 +105,7 @@ class MemoryStoreTests(unittest.TestCase):
 
 
     def test_derive_keywords_and_automatic_fallback(self) -> None:
-        from store import derive_keywords
+        from core.store import derive_keywords
 
         keywords = derive_keywords(
             "laptop 16GB macOS gateway dashboard", "general"

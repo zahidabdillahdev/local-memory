@@ -12,8 +12,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-import doctor  # noqa: E402
-from config import _coerce_config  # noqa: E402
+import core.doctor as doctor  # noqa: E402
+from core.config import _coerce_config  # noqa: E402
 
 
 class LightweightPluginImportTests(unittest.TestCase):
@@ -48,8 +48,8 @@ module = importlib.util.module_from_spec(spec)
 sys.modules["lm_light_probe"] = module
 spec.loader.exec_module(module)
 
-from store import MemoryStore
-from sessions import SessionRecall
+from core.store import MemoryStore
+from core.sessions import SessionRecall
 
 with __import__("tempfile").TemporaryDirectory() as tmp:
     home = Path(tmp)

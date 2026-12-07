@@ -6,9 +6,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from eval_recall import Case, run_cases
-from sessions import SessionRecall
-from store import MemoryStore
+from core.eval_recall import Case, run_cases
+from core.sessions import SessionRecall
+from core.store import MemoryStore
 
 
 class EvalTests(unittest.TestCase):

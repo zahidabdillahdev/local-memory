@@ -14,7 +14,7 @@ from typing import Any, Iterable
 try:
     from .store import redact_for_storage
 except ImportError:  # direct import from the plugin directory
-    from store import redact_for_storage
+    from core.store import redact_for_storage
 
 logger = logging.getLogger(__name__)
 

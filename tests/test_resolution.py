@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from resolution import apply_mem0_decisions, build_mem0_input, parse_mem0_decisions
-from store import MemoryStore
+from core.resolution import apply_mem0_decisions, build_mem0_input, parse_mem0_decisions
+from core.store import MemoryStore
 
 
 class ResolutionTests(unittest.TestCase):

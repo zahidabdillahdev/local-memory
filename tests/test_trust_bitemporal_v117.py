@@ -17,15 +17,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_prefetch import _load_provider_module
 
-import cli
-from builtin_import import import_builtin_memories
-from consolidation import Consolidator
-from embeddings import EmbeddingIndex, HashEmbeddingProvider
-from extraction import ObservationResolver
-from guard import detect_injection_payload
-from recall import build_prefetch_block
-from sessions import SessionRecall
-from store import MemoryStore
+import core.cli as cli
+from core.builtin_import import import_builtin_memories
+from core.consolidation import Consolidator
+from core.embeddings import EmbeddingIndex, HashEmbeddingProvider
+from core.extraction import ObservationResolver
+from core.guard import detect_injection_payload
+from core.recall import build_prefetch_block
+from core.sessions import SessionRecall
+from core.store import MemoryStore
 
 A_SCOPE = "git:alpha-11111111"
 

@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from builtin_import import import_builtin_memories
-from store import MemoryStore
+from core.builtin_import import import_builtin_memories
+from core.store import MemoryStore
 
 
 class BuiltinImportTests(unittest.TestCase):

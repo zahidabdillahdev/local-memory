@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from store import MemoryStore
+from core.store import MemoryStore
 
 
 class CheckpointDedupeTests(unittest.TestCase):

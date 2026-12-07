@@ -23,10 +23,10 @@ try:  # package import when run as a plugin module
     from .sessions import SessionRecall
     from .store import MemoryStore
 except ImportError:  # direct script run
-    from embeddings import EmbeddingIndex, build_embedder
-    from recall import is_profile_query
-    from sessions import SessionRecall
-    from store import MemoryStore
+    from core.embeddings import EmbeddingIndex, build_embedder
+    from core.recall import is_profile_query
+    from core.sessions import SessionRecall
+    from core.store import MemoryStore
 
 
 @dataclass(frozen=True)

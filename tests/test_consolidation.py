@@ -7,8 +7,8 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from consolidation import Consolidator
-from store import MemoryStore
+from core.consolidation import Consolidator
+from core.store import MemoryStore
 
 
 class ConsolidationTests(unittest.TestCase):
@@ -79,7 +79,7 @@ class ConsolidationTests(unittest.TestCase):
 
 
     def test_profile_parser_strips_duplicated_label(self) -> None:
-        from consolidation import _parse_profile_text
+        from core.consolidation import _parse_profile_text
 
         parsed = _parse_profile_text(
             "Keputusan Penting: Penting: Utamakan fitur resmi"
@@ -87,7 +87,7 @@ class ConsolidationTests(unittest.TestCase):
         self.assertEqual(parsed, [("Keputusan Penting", "Utamakan fitur resmi")])
 
     def test_profile_sections_fit_budget(self) -> None:
-        from consolidation import _fit_profile_sections
+        from core.consolidation import _fit_profile_sections
 
         text = _fit_profile_sections(
             [

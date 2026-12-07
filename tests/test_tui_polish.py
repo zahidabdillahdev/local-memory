@@ -13,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import config
+import core.config as config
 from tui.cli import build_parser, resolve_runtime
 
 try:

@@ -8,8 +8,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from maintenance import backup_if_due, backup_status, verify_backup
-from store import MemoryStore
+from core.maintenance import backup_if_due, backup_status, verify_backup
+from core.store import MemoryStore
 
 
 class MaintenanceTests(unittest.TestCase):

@@ -9,7 +9,7 @@ from typing import Any, Iterable
 try:
     from .store import redact_for_storage
 except ImportError:
-    from store import redact_for_storage
+    from core.store import redact_for_storage
 
 logger = logging.getLogger(__name__)
 

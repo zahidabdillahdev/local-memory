@@ -17,10 +17,10 @@ try:
     from .scoping import normalize_scope_id
     from .store import MemoryStore
 except ImportError:  # direct import from the plugin directory
-    from consolidation import _age_days, _has_negation, _token_similarity
-    from embeddings import cosine
-    from scoping import normalize_scope_id
-    from store import MemoryStore
+    from core.consolidation import _age_days, _has_negation, _token_similarity
+    from core.embeddings import cosine
+    from core.scoping import normalize_scope_id
+    from core.store import MemoryStore
 
 logger = logging.getLogger(__name__)
 

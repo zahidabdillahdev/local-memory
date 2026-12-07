@@ -34,9 +34,9 @@ from .widgets import (
 )
 
 try:
-    from ..config import save_user_config_keys
+    from ..core.config import save_user_config_keys
 except ImportError:  # direct import from the plugin directory
-    from config import save_user_config_keys
+    from core.config import save_user_config_keys
 
 TAB_IDS = ("facts", "sessions", "pending", "health", "trash")
 
