@@ -315,9 +315,10 @@ def parse_temporal_window(
 _HISTORICAL_QUERY_RE = re.compile(
     r"(?i)\b(?:"
     r"before|previously|prior|earlier|used\s+to|formerly|in\s+the\s+past|"
-    r"last\s+time|history|historical|old\s+(?:value|version|setting)|"
-    r"dulu|sebelumnya|sebelum|tadinya|semula|DAHULUAN|riwayat|"
-    r"versi\s+lama|dulu\s+pakai|pernah"
+    r"last\s+time|history\s+of|historical\s+(?:state|value|version|setting)|"
+    r"old\s+(?:value|version|setting)|"
+    r"dulu|sebelumnya|sebelum|tadinya|semula|DAHULUAN|"
+    r"riwayat\s+(?:perubahan|versi)|versi\s+lama|dulu\s+pakai|pernah"
     r")\b"
 )
 

@@ -17,6 +17,7 @@ from test_retrieval_v2 import _load_provider_module  # noqa: E402
 
 from core.recall import build_prefetch_block  # noqa: E402
 from core.store import MemoryStore  # noqa: E402
+from core.temporal import is_historical_query  # noqa: E402
 
 plugin = _load_provider_module()
 
@@ -50,6 +51,69 @@ def _provider(store: MemoryStore):
     provider._session_id = "local-" + "a" * 64
     provider._active_session_ids = {provider._session_id}
     return provider
+
+
+class HistoricalCapTests(unittest.TestCase):
+    def test_store_wide_active_duplicate_suppresses_retired(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-historical-storewide-") as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            active = store.add_fact("Shared active PostgreSQL fact")
+            old = store.add_fact("Shared retired PostgreSQL fact")
+            # Make old a genuine retired duplicate of the active text.
+            store._conn.execute(
+                "UPDATE facts SET text = ?, valid_to = ?, superseded_by = ? "
+                "WHERE id = ?",
+                (active["text"], "2026-12-07T00:00:00+00:00", active["id"], old["id"]),
+            )
+            store._conn.commit()
+            provider = _provider(store)
+            try:
+                merged = provider._with_historical_facts(
+                    [],
+                    "What did we use before?",
+                    limit=12,
+                    read_scope={"scope_ids": [""]},
+                )
+            finally:
+                store.close()
+        self.assertEqual(merged, [])
+
+    def test_historical_rows_are_capped_to_three(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-historical-cap-") as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            active = store.add_fact("PostgreSQL current active fact")
+            for index in range(6):
+                old = store.add_fact(
+                    f"PostgreSQL retired fact {index}",
+                    scope_id="",
+                )
+                replacement = store.add_fact(
+                    f"PostgreSQL replacement fact {index}",
+                    scope_id="",
+                    supersedes_id=int(old["id"]),
+                )
+                self.assertIsNotNone(replacement)
+            provider = _provider(store)
+            try:
+                merged = provider._with_historical_facts(
+                    [active],
+                    "What did we use before?",
+                    limit=12,
+                    read_scope={"scope_ids": [""]},
+                )
+            finally:
+                store.close()
+        retired = [row for row in merged if row.get("valid_to")]
+        self.assertGreaterEqual(len(merged), 1)
+        self.assertLessEqual(len(retired), 3)
+        self.assertIn(int(active["id"]), {int(row["id"]) for row in merged})
+
+    def test_historical_classifier_ignores_bare_meta_word(self) -> None:
+        self.assertFalse(is_historical_query("Historical note about the release"))
+        self.assertFalse(is_historical_query("This is a historical fact about coffee"))
+        self.assertTrue(is_historical_query("What did we use before?"))
+        self.assertTrue(is_historical_query("history of this project"))
+        self.assertTrue(is_historical_query("apa yang dipakai sebelumnya?"))
 
 
 class PrefetchLiveBugTests(unittest.TestCase):

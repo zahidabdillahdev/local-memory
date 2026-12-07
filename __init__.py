@@ -210,6 +210,7 @@ def _is_compressed_summary_message(message: Any) -> bool:
 
 
 DUPLICATE_IMPORTANCE_BUMP = 0.02
+MAX_HISTORICAL_PREFETCH_FACTS = 3
 
 
 def _json(payload: Any) -> str:
@@ -936,15 +937,36 @@ class LocalMemoryProvider(MemoryProvider):
             for row in active
             if normalize_text(str(row.get("text") or "")).strip()
         }
-        # A retired duplicate must never shadow an active fact with the same
-        # normalized text. Active facts always come first; historical rows only
-        # fill remaining slots.
+        # Compare retired text against the whole active store/scope, not just
+        # the current top-K slice. A retired duplicate hidden from this rank
+        # must not be re-admitted as historical context.
+        try:
+            store_active = self._store.list_active_facts(
+                peer_id=self._peer_id,
+                workspace_id=self._workspace_id,
+                limit=5000,
+                **read_scope,
+            )
+        except Exception:
+            store_active = []
+        for row in store_active:
+            key = normalize_text(str(row.get("text") or "")).casefold()
+            if key:
+                active_keys.setdefault(key, row)
+        # Reserve slots for active rows; historical rows are capped and may
+        # only fill leftover space.
         retired = [
             row
             for row in retired
             if normalize_text(str(row.get("text") or "")).casefold()
             not in active_keys
         ]
+        retired.sort(key=relevance, reverse=True)
+        historical_cap = min(
+            MAX_HISTORICAL_PREFETCH_FACTS,
+            max(0, int(limit) - len(active)),
+        )
+        retired = retired[:historical_cap]
         seen: set[int] = set()
         merged: list[dict[str, Any]] = []
         for row in [*active, *retired]:
