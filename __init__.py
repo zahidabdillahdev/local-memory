@@ -98,7 +98,12 @@ from .core.promotion import (
     promotion_available,
     target_for_fact,
 )
-from .core.recall import build_prefetch_block, is_profile_query, select_facts
+from .core.recall import (
+    build_prefetch_block,
+    filter_profile_for_prefetch,
+    is_profile_query,
+    select_facts,
+)
 from .core.resolution import (
     MEM0_INSTRUCTIONS,
     MEM0_SCHEMA,
@@ -2520,6 +2525,9 @@ class LocalMemoryProvider(MemoryProvider):
                 profile = str(representation.get("text") or "")[
                     : int(self._config.get("representation_char_limit", 1400))
                 ]
+                profile = self._filter_cached_profile(
+                    profile, read_scope=read_scope
+                )
         merged_facts = list(facts)
         seen = {int(row.get("id") or 0) for row in merged_facts}
         for row in pinned:
@@ -2642,6 +2650,29 @@ class LocalMemoryProvider(MemoryProvider):
             result["fact_id"] = int(fact_id)
         result["duration_ms"] = round((time.perf_counter() - started) * 1000.0, 3)
         return result
+
+    def _filter_cached_profile(
+        self, profile: str, *, read_scope: dict[str, Any]
+    ) -> str:
+        """Drop stale mirror/truncated bullets from a cached representation."""
+
+        if not profile or not bool(self._config.get("skip_builtin_mirrors", True)):
+            return filter_profile_for_prefetch(profile)
+        try:
+            rows = self._store.list_active_facts(  # type: ignore[union-attr]
+                peer_id=self._peer_id,
+                workspace_id=self._workspace_id,
+                limit=5000,
+                **read_scope,
+            )
+        except Exception:
+            rows = []
+        mirrors = [
+            str(row.get("text") or "")
+            for row in rows
+            if str(row.get("source") or "") == "builtin-memory"
+        ]
+        return filter_profile_for_prefetch(profile, mirror_texts=mirrors)
 
     def _prefetch_session_ids(self) -> list[str]:
         ids = set(getattr(self, "_active_session_ids", set()) or set())
@@ -2931,6 +2962,9 @@ class LocalMemoryProvider(MemoryProvider):
                     profile = str(representation.get("text") or "")[
                         : int(self._config.get("representation_char_limit", 1400))
                     ]
+                    profile = self._filter_cached_profile(
+                        profile, read_scope=self._read_scope_kwargs()
+                    )
             except Exception:
                 logger.debug("local-memory: profile prefetch failed", exc_info=True)
         profile_ms = (time.perf_counter() - profile_started) * 1000.0
@@ -3456,41 +3490,6 @@ class LocalMemoryProvider(MemoryProvider):
                                 "transaction time. Example: '2026-12-07' or "
                                 "'2026-12-07T14:30:00Z'."
                             ),
-                        },
-                        "outcome_status": {
-                            "type": "string",
-                            "enum": sorted(OUTCOME_STATUSES),
-                            "description": (
-                                "Optional outcome status; forces category=outcome "
-                                "and stores verified evidence metadata."
-                            ),
-                        },
-                        "evidence_exit_code": {
-                            "type": "integer",
-                            "description": "Optional command/test exit code.",
-                        },
-                        "evidence_summary": {
-                            "type": "string",
-                            "description": (
-                                "Optional evidence summary; secrets are redacted "
-                                "before storage."
-                            ),
-                        },
-                        "verified_by": {
-                            "type": "string",
-                            "description": "command, test, user, or tool.",
-                        },
-                        "related_to": {
-                            "type": "integer",
-                            "description": (
-                                "Optional same-scope fact id to link via "
-                                "outcome_of or mitigates."
-                            ),
-                        },
-                        "relation": {
-                            "type": "string",
-                            "enum": ["outcome_of", "mitigates"],
-                            "description": "Optional outcome relation override.",
                         },
                     },
                     "required": ["text"],

@@ -216,6 +216,54 @@ class WaveAToolSafetyTests(unittest.TestCase):
         self.assertIn("2025-12-31", search_props["as_of"]["description"])
         self.assertIn("2026-01-15", search_props["belief_as_of"]["description"])
 
+    def test_add_schema_hides_outcome_fields_but_handler_stays_compatible(
+        self,
+    ) -> None:
+        provider = object.__new__(plugin.LocalMemoryProvider)
+        schema = next(
+            item
+            for item in provider._all_tool_schemas()
+            if item["name"] == "local_memory_add"
+        )
+        props = schema["parameters"]["properties"]
+        for hidden in (
+            "outcome_status",
+            "evidence_exit_code",
+            "evidence_summary",
+            "verified_by",
+            "related_to",
+            "relation",
+        ):
+            self.assertNotIn(hidden, props)
+        self.assertIn("text", props)
+        self.assertIn("supersedes_id", props)
+
+        with tempfile.TemporaryDirectory(prefix="lm-add-compat-") as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            provider = self._provider(store)
+            try:
+                with mock.patch.object(
+                    plugin.LocalMemoryProvider, "_refresh_representation"
+                ):
+                    payload = json.loads(
+                        provider._tool_add(
+                            {
+                                "text": "Deploy failed on staging",
+                                "outcome_status": "failure",
+                                "evidence_exit_code": 1,
+                                "evidence_summary": "staging command failed",
+                                "verified_by": "command",
+                            }
+                        )
+                    )
+                self.assertTrue(payload["ok"], payload)
+                self.assertEqual(payload["status"], "created")
+                outcome = store.get_fact_outcome(int(payload["id"]))
+                self.assertEqual(outcome["outcome_status"], "failure")
+                self.assertEqual(outcome["evidence_exit_code"], 1)
+            finally:
+                store.close()
+
     def test_cli_exposes_allow_pinned_flag(self) -> None:
         parser = argparse.ArgumentParser()
         cli.register_cli(parser)
