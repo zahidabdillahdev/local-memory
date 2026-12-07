@@ -6,8 +6,13 @@ independent of the package version and is called out explicitly.
 
 ## [Unreleased]
 
-Unreleased maintenance and live-usage polish. SQLite schema remains **v21**;
-the seven default agent tools and the zero-LLM hot path are unchanged.
+_Nothing yet._
+
+## [1.0.4] — 2026-12-08
+
+Release polish for live context inspection, TUI ergonomics, and recall safety.
+SQLite schema remains **v21**; the seven default agent tools and the zero-LLM
+hot path are unchanged.
 
 ### Batch #3 — recall safety and profile quality
 
@@ -49,8 +54,8 @@ the seven default agent tools and the zero-LLM hot path are unchanged.
 
 ### Verification
 
-- `ruff check .`; full unittest + pytest suites; TUI smoke; focused TUI
-  async-settle stress runs.
+- 576 unit/integration tests; ruff; TUI smoke; focused TUI async-settle stress
+  runs; live `hermes local-memory tui --smoke-test` and `preview` checks.
 
 ## [1.0.3] — 2026-12-07
 

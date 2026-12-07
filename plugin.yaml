@@ -1,5 +1,5 @@
 name: local-memory
-version: 1.0.3
+version: 1.0.4
 description: Local-first SQLite memory with hybrid FTS5/vector recall, tiered session context, and evidence-sufficiency gating
 license: MIT
 author: local-memory contributors
