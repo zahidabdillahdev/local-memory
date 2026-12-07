@@ -84,7 +84,7 @@ jobs:
           python -m venv /tmp/lm-smoke
           /tmp/lm-smoke/bin/python -m pip install --upgrade pip
           /tmp/lm-smoke/bin/python -m pip install dist/*.whl
-          /tmp/lm-smoke/bin/python -c "import config_schema, embeddings, cli; print('imports ok')"
+          /tmp/lm-smoke/bin/python -c "import hermes_local_memory; from hermes_local_memory.core import config_schema, embeddings, cli; print('imports ok')"
           HERMES_HOME=/tmp/lm-smoke-home /tmp/lm-smoke/bin/local-memory-tui --smoke-test
       - name: Secret hygiene
         run: |
