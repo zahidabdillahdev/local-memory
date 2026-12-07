@@ -27,9 +27,13 @@ the seven default agent tools and the zero-LLM hot path are unchanged.
 
 - New `hermes local-memory preview` command: optional query (blank previews the
   baseline profile + pinned rules), `--scope`, `--budget`, `--session`,
-  `--historical`, and `--json`; renders the exact next-turn block first, then
-  section budgets, historical gate, active/retired counts, excluded sessions,
-  and omission reasons.
+  `--historical`, `--json`, and `--raw`. The human view is terminal-width aware,
+  word-wrapped with hanging indents, TTY-gated colors respecting `NO_COLOR`,
+  collapsed safety-preamble note, section hierarchy, budget bars, historical
+  gate, fact-pool counts, excluded sessions, and omission reasons; `--raw`
+  prints the exact verbatim block sent to the LLM.
+- TUI Context Preview uses the same word-wrapped section/budget renderer for
+  consistent readability with the CLI.
 - New TUI **Context Preview** tab (`6`) with editable query/budget and the same
   faithful block + budget/diagnostics (Enter or `Ctrl+R`).
 - `sync_turn()` skips cron, heartbeat and gateway-notification turns; oversized

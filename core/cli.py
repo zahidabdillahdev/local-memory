@@ -6,8 +6,11 @@ Only the CLI is exposed here; there is intentionally no Desktop surface.
 from __future__ import annotations
 
 import argparse
+import importlib
 import importlib.util
 import json
+import os
+import shutil
 import sqlite3
 import sys
 import time
@@ -48,7 +51,7 @@ try:
         import_export,
         write_export,
     )
-    from .preview import preview_local_memory
+    from .preview import format_preview, preview_local_memory
     from .promotion import promote_fact_to_builtin
     from .recall import build_prefetch_block, is_profile_query
     from .render import (
@@ -884,55 +887,16 @@ def _preview(args: argparse.Namespace) -> int:
     if getattr(args, "json", False):
         print_json(payload)
         return 0
+    if getattr(args, "raw", False):
+        raw_block = str(payload.get("block") or "")
+        sys.stdout.write(raw_block)
+        if not raw_block.endswith("\n"):
+            sys.stdout.write("\n")
+        return 0
 
-    print("Next-turn prefetch preview (read-only)")
-    print("=" * 40)
-    print(payload.get("block") or "[empty prefetch block]")
-    print()
-    print("Budget & diagnostics")
-    budget_data = payload.get("budget") or {}
-    print(
-        f"  total        {budget_data.get('used_chars', 0)} / "
-        f"{budget_data.get('cap_chars', 0)} chars  "
-        f"(remaining {budget_data.get('remaining_chars', 0)})"
-    )
-    for name in ("profile", "facts", "sessions", "evidence"):
-        section = (payload.get("sections") or {}).get(name) or {}
-        if not section:
-            continue
-        print(
-            f"  {name:<12} {section.get('used_chars', 0)} / "
-            f"{section.get('cap_chars', 0)} chars  "
-            f"included={'yes' if section.get('included') else 'no'}  "
-            f"items={section.get('selected_lines', 0)}"
-        )
-    diag = payload.get("diagnostics") or {}
-    gate = diag.get("historical_gate") or {}
-    print(
-        "  historical   "
-        f"{gate.get('status', 'OFF')}  ({gate.get('reason', '-')})"
-    )
-    candidates = diag.get("fact_candidates") or {}
-    print(
-        "  facts        "
-        f"active={candidates.get('active', 0)} "
-        f"retired={candidates.get('retired', 0)} "
-        f"total={candidates.get('total', 0)}"
-    )
-    excluded = diag.get("excluded_session_ids") or []
-    print(
-        "  sessions     excluded="
-        + (", ".join(str(value) for value in excluded) if excluded else "none")
-    )
-    omitted = payload.get("omitted") or diag.get("omitted") or []
-    if omitted:
-        for item in omitted:
-            print(
-                f"  omitted      {item.get('section', '?')}: "
-                f"{item.get('count', 0)} ({item.get('reason', '')})"
-            )
-    if payload.get("empty"):
-        print(f"  empty        {payload.get('empty_reason') or 'no matching context'}")
+    width = shutil.get_terminal_size((100, 30)).columns
+    color = bool(sys.stdout.isatty() and not os.environ.get("NO_COLOR"))
+    print(format_preview(payload, width=width, color=color))
     return 0
 
 
@@ -2196,12 +2160,38 @@ def _compact(args: argparse.Namespace) -> int:
     return 0 if report.get("ok", True) else 1
 
 
-def _tui(args: argparse.Namespace) -> int:
-    try:
-        from .tui import main as tui_main
-    except ImportError:  # direct import from the plugin directory
-        from tui import main as tui_main
+def _load_tui_main():
+    """Load the plugin-root TUI package under every supported loader.
 
+    Hermes loads this plugin dynamically as a nested package such as
+    ``_hermes_user_memory.<source>.core.cli``; ``tui/`` lives at the plugin
+    root. Try the parent-relative import first, then load the plugin root as a
+    private package so ``tui``'s own relative imports work even when the
+    plugin root is absent from ``sys.path``.
+    """
+
+    try:
+        from ..tui import main as tui_main
+    except ImportError:
+        root = Path(__file__).resolve().parents[1]
+        package_name = "_local_memory_tui_plugin"
+        if package_name not in sys.modules:
+            spec = importlib.util.spec_from_file_location(
+                package_name,
+                root / "__init__.py",
+                submodule_search_locations=[str(root)],
+            )
+            if spec is None or spec.loader is None:
+                raise ImportError("cannot load local-memory TUI package") from None
+            package = importlib.util.module_from_spec(spec)
+            sys.modules[package_name] = package
+            spec.loader.exec_module(package)
+        tui_main = importlib.import_module(f"{package_name}.tui").main
+    return tui_main
+
+
+def _tui(args: argparse.Namespace) -> int:
+    tui_main = _load_tui_main()
     home = _home()
     config = _config(home)
     db_path = str(args.db or "").strip()
@@ -2907,6 +2897,11 @@ def register_cli(subparser: Any) -> None:
         help="force the historical/superseded gate ON for this preview",
     )
     preview.add_argument("--json", action="store_true")
+    preview.add_argument(
+        "--raw",
+        action="store_true",
+        help="print the exact verbatim block sent to the LLM (no wrapping/colors)",
+    )
     preview.set_defaults(func=_preview)
 
     quality = subs.add_parser(

@@ -167,6 +167,7 @@ Tabs .underline--bar {
 
 TabPane {
     padding: 0 1;
+    height: 1fr;
     background: $background;
 }
 
@@ -473,23 +474,44 @@ ConfirmScreen {
 }
 
 #preview-pane {
-    height: 100%;
+    width: 1fr;
+    height: 1fr;
 }
 
 #preview-query {
+    width: 1fr;
     height: 3;
+    background: $surface;
+    color: $text;
+    border: tall $border;
+}
+
+#preview-query:focus {
+    border: tall $primary;
 }
 
 #preview-budget {
+    width: 24;
     height: 3;
+    background: $surface;
+    color: $text;
+    border: tall $border;
+}
+
+#preview-budget:focus {
+    border: tall $primary;
 }
 
 #preview-scroll {
+    width: 1fr;
     height: 1fr;
     border: round $surface;
     margin-top: 1;
+    background: $background;
 }
 
 #preview-output {
+    width: 1fr;
     padding: 1 2;
+    color: $text;
 }

@@ -474,12 +474,15 @@ class MemoryTUIApp(App[None]):
         if isinstance(self.screen, SplashScreen):
             return
         active = self.query_one("#tabs", TabbedContent).active
+        self._set_status("")
         self.model.trash = active == "trash"
         if active != "trash":
             self._last_non_trash_tab = active
         self.query_one("#context-bar", Static).update(self._context_text())
         if active == "health":
             self.refresh_health()
+        if active == "context":
+            self.action_preview_context()
         self.refresh_bindings()
 
     # -- actions ----------------------------------------------------------
@@ -583,6 +586,8 @@ class MemoryTUIApp(App[None]):
     def action_show_tab(self, tab: str) -> None:
         if tab not in TAB_IDS:
             return
+        # A tab switch ends any transient feedback/status notice.
+        self._set_status("")
         self.query_one("#tabs", TabbedContent).active = tab
         self.model.trash = tab == "trash"
         if tab != "trash":
@@ -621,53 +626,13 @@ class MemoryTUIApp(App[None]):
         self.refresh_all(include_health=True)
 
     def _render_preview(self, payload: dict[str, Any]) -> None:
+        try:
+            from ..core.preview import format_preview
+        except ImportError:
+            from core.preview import format_preview
         output = self.query_one("#preview-output", Static)
-        lines = ["Next-turn prefetch preview (read-only)", "=" * 40]
-        lines.append(payload.get("block") or "[empty prefetch block]")
-        lines.append("")
-        budget = payload.get("budget") or {}
-        lines.append(
-            f"Budget: {budget.get('used_chars', 0)} / "
-            f"{budget.get('cap_chars', 0)} chars "
-            f"(remaining {budget.get('remaining_chars', 0)})"
-        )
-        for name in ("profile", "facts", "sessions", "evidence"):
-            section = (payload.get("sections") or {}).get(name) or {}
-            if not section:
-                continue
-            lines.append(
-                f"  {name}: {section.get('used_chars', 0)}/"
-                f"{section.get('cap_chars', 0)} chars, "
-                f"items={section.get('selected_lines', 0)}, "
-                f"included={'yes' if section.get('included') else 'no'}"
-            )
-        diag = payload.get("diagnostics") or {}
-        gate = diag.get("historical_gate") or {}
-        lines.append(
-            f"Historical gate: {gate.get('status', 'OFF')} "
-            f"({gate.get('reason', '-')})"
-        )
-        candidates = diag.get("fact_candidates") or {}
-        lines.append(
-            f"Facts: active={candidates.get('active', 0)} "
-            f"retired={candidates.get('retired', 0)} "
-            f"total={candidates.get('total', 0)}"
-        )
-        excluded = diag.get("excluded_session_ids") or []
-        lines.append(
-            "Excluded sessions: "
-            + (", ".join(str(value) for value in excluded) if excluded else "none")
-        )
-        for item in payload.get("omitted") or diag.get("omitted") or []:
-            lines.append(
-                f"Omitted {item.get('section', '?')}: "
-                f"{item.get('count', 0)} ({item.get('reason', '')})"
-            )
-        if payload.get("empty"):
-            lines.append(
-                "Empty: " + (payload.get("empty_reason") or "no matching context")
-            )
-        output.update("\n".join(lines))
+        width = max(50, int(getattr(self.size, "width", 100)) - 4)
+        output.update(format_preview(payload, width=width, color=False))
 
     def action_preview_context(self) -> None:
         query = self.query_one("#preview-query", Input).value

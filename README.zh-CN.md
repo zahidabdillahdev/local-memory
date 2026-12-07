@@ -260,7 +260,7 @@ TUI 和 trace 输出由带种子数据的演示数据库通过无头方式生成
 | `stats [--json]` | 存储/schema 大小、记忆构成、作用域、向量覆盖率、反馈、最常召回事实，以及只读健康不变量。 |
 | `compact [--dry-run] [--vacuum] [--json]` | 清理孤立向量、优化 FTS5、checkpoint WAL、`PRAGMA optimize`，可选 `VACUUM`。 |
 | `trace <query> [--json]` | 各通道分数、过滤决策、回退/embedding 状态。 |
-| `preview [query] [--scope SCOPE] [--budget CHARS] [--session ID] [--historical] [--json]` | 只读预览下一轮精确 prefetch 块、分区预算、历史门、活动/退休计数、排除与省略原因。空查询预览基线 Profile + Pinned。 |
+| `preview [query] [--scope SCOPE] [--budget CHARS] [--session ID] [--historical] [--json] [--raw]` | 只读、按终端宽度换行的下一轮精确 prefetch 预览，含分区预算条、历史门、活动/退休计数、排除与省略原因。空查询预览基线 Profile + Pinned；`--raw` 输出发送给 LLM 的逐字块。 |
 | `quality [--json]` | 召回质量指标、反馈计数、回退率、冲突。 |
 | `search <query> [--json]` | 支持作用域、时间过滤和证据元数据的混合搜索。 |
 | `export [--format jsonl\|markdown] [--output PATH]` | 确定性的 0600 导出，适合 Git/dotfiles 同步。 |

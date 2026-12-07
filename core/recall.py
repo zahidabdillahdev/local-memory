@@ -536,7 +536,15 @@ def build_prefetch_block(
             "used_chars": profile_used,
             "cap_chars": profile_capacity,
             "included": bool(profile_block),
-            "selected_lines": max(0, len(profile_block) - 1) if profile_block else 0,
+            "selected_lines": (
+                sum(
+                    1
+                    for line in profile_block
+                    if line.startswith("- ")
+                )
+                if profile_block
+                else 0
+            ),
         }
         profile_omitted = max(
             0,
