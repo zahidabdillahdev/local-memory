@@ -1,0 +1,318 @@
+<p align="center">
+  [English](README.md) | <strong>简体中文</strong>
+</p>
+<p align="center">
+  <img src="assets/icon.svg" alt="local-memory 图标" width="104" />
+</p>
+<p align="center">
+  <img src="assets/banner-ascii.svg" alt="local-memory" width="620" />
+</p>
+<h1 align="center">local-memory</h1>
+<p align="center">
+  Hermes Agent 的本地优先持久记忆 · 仅一个 SQLite 文件，零云端
+</p>
+<p align="center">
+  <img src="https://img.shields.io/badge/RELEASE-V1.0.2-fabd2f?style=for-the-badge&labelColor=282828" alt="Release v1.0.2" />
+  <img src="https://img.shields.io/badge/PYTHON-3.10%2B-d5c4a1?style=for-the-badge&labelColor=282828" alt="Python 3.10+" />
+  <img src="https://img.shields.io/badge/STORAGE-SQLITE-504945?style=for-the-badge&labelColor=282828" alt="SQLite" />
+  <img src="https://img.shields.io/badge/LICENSE-MIT-d5c4a1?style=for-the-badge&labelColor=282828" alt="MIT License" />
+</p>
+
+<p align="center">
+  <a href="#快速安装hermes-用户">快速安装</a> ·
+  <a href="#开发检出安装">开发安装</a> ·
+  <a href="#十秒钟选择运行模式">运行模式</a> ·
+  <a href="#架构">架构</a> ·
+  <a href="#检索流水线">流水线</a> ·
+  <a href="#cli-与-tui-参考">CLI 与 TUI</a> ·
+  <a href="#隐私安全与披露">安全</a>
+</p>
+
+**100% 免费开源（MIT）—— 不锁定云端、无配额、无遥测。**
+
+`local-memory` 是 [Hermes Agent](https://github.com/NousResearch/hermes-agent)
+的本地优先持久记忆插件。仅一个 SQLite 文件即可保存持久事实、脱敏后的会话轮次、
+会话摘要、可选向量、图谱边和检索反馈。召回路径确定、可审计，并且在热路径上
+完全不调用 LLM —— 不需要云账号、向量数据库、后台守护进程或模型下载。
+
+它面向希望让 Agent 记住信息、但不愿把记忆交给厂商的用户：所有数据都是你拥有的
+文件，每个结果都可追踪，每次写入都会经过重复、冲突和隔离检查。
+
+- **默认 7 个 Agent 工具** —— 搜索、添加、更新、删除、结果反馈、会话、事件；不膨胀工具
+  schema，也不额外占用上下文。
+- **冷启动 <100 ms** —— 在本代码库实测：全新进程召回约 88 ms，`doctor` 约 61 ms；插件、
+  记忆、召回和状态路径都不会导入 `torch`、`numpy`、`rich` 或 `textual`。
+- **默认可检查** —— `trace`、`quality`、`stats` 与 5 标签页 TUI 展示检索通道、分数、
+  过滤条件和健康状态。
+- **可移植** —— JSONL/Markdown 导出与幂等导入，适合 Git 和 dotfiles 同步。
+
+## 使用 AI Agent 安装？
+
+把 Agent 指向机器可读的安装说明 —— 其中包含模式选择、确切的非交互命令、验证流程、
+`doctor` 输出排查树以及 Agent 安全规则。可直接复制以下提示词：
+
+> 阅读
+> https://raw.githubusercontent.com/zahidabdillahdev/local-memory/main/llms.txt
+> 并按照说明为我的 Hermes Agent 安装、配置并验证 local-memory。除非我明确要求语义召回，
+> 否则优先使用零下载的 FTS5 模式。
+
+- [llms.txt](llms.txt) —— Agent 安装指导：模式、命令、验证、排错与安全。
+- [AGENTS.md](AGENTS.md) —— 仓库不变量及编码 Agent 所需命令。
+- [docs/RECIPES.md](docs/RECIPES.md) —— 离线 FTS5、Ollama、BYOK 云服务、子 Agent/定时任务
+  隔离和 Git/dotfiles 同步的可复制配方。
+
+## 快速安装（Hermes 用户）
+
+**要求：** Hermes Agent `>=0.21.6`。插件使用 Python 3.10+；运行时由 Hermes 管理。
+
+```bash
+# 1. 从公开仓库安装插件
+hermes plugins install https://github.com/zahidabdillahdev/local-memory
+
+# 2. 使用零下载默认模式：FTS5 + 时序 + 图谱
+hermes local-memory setup --embedding=fts-only --yes
+
+# 3. 验证：全新安装应报告 0 fail
+hermes local-memory doctor --json
+hermes local-memory stats --json
+hermes local-memory status --json
+```
+
+`doctor --json` 应报告 `status: ok`（全新的 home 中首次数据库尚不存在时可能为 `warn`），
+且 **0 个失败项**。切换模式不会重写已有事实；只有新向量会使用新后端。
+
+### 可选：使用自己的密钥进行语义召回（BYOK）
+
+BYOK 支持任何 OpenAI 兼容的 `/v1/embeddings` 端点。预设会填充 base URL、建议模型和
+密钥环境变量名；密钥从环境变量或 `$HERMES_HOME/.env` 读取，绝不会写入配置文件。
+
+```bash
+export OPENROUTER_API_KEY="..."   # 或你所用服务商的环境变量
+hermes local-memory setup --embedding=openai-compatible --preset=openrouter --yes
+hermes local-memory doctor --json
+hermes local-memory stats --json
+```
+
+如果端点不可达、超时或没有密钥，召回会自动回退到 FTS5 + 时序 + 图谱，`trace` 和
+`quality` 会报告确切原因。向量维度带指纹校验：更换模型是安全的，维度不匹配时会提示
+运行 `hermes local-memory reindex --force`，同时保留事实、历史和链接。
+
+## 开发检出安装
+
+使用独立检出目录和虚拟环境；测试绝不要指向真实的 `~/.hermes` 配置。
+
+```bash
+# 1. 克隆
+git clone https://github.com/zahidabdillahdev/local-memory.git
+cd local-memory
+
+# 2. 创建开发环境
+python3 -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+python -m pip install --upgrade pip
+python -m pip install -e ".[dev]"
+
+# 3. 运行与 CI 相同的检查
+ruff check .
+python -m unittest discover -s tests
+pytest -c tests/pytest.ini tests/
+python tui.py --smoke-test
+
+# 4. 可选：从检出目录验证插件
+hermes plugins validate /path/to/local-memory --json
+```
+
+所有测试都使用临时目录和临时 `HERMES_HOME`，不会接触真实配置数据库。
+
+## 十秒钟选择运行模式
+
+| 模式 | 下载量 | API 密钥 | 可离线 | 最适合 |
+|---|---|---|---|---|
+| **零下载**<br/>FTS5 + 时序 + 图谱 | 0 MB | 无 | ✅ 100% | 默认模式：快速、私密的词法 + 图谱召回，零配置。 |
+| **BYOK OpenAI 兼容**<br/>`/v1/embeddings` | 0 MB | 你的服务商密钥 | ❌（需要端点） | 使用 OpenRouter、OpenAI、Gemini、Voyage、Cohere、Jina、Mistral、Together 或本地 Ollama 的语义召回；也支持任何 OpenAI 兼容端点。 |
+| **本地离线向量**<br/>可选 Qwen3 模型 | 模型下载 | 无 | ✅ 100% | 词法召回不够时的完全离线语义搜索。 |
+
+`none` 表示仅 FTS5：完全不会调用 embedding 端点。随时可用
+`hermes local-memory setup` 切换模式；已有事实和历史保持不变。
+
+## 架构
+
+<p align="center">
+  <img src="assets/architecture.svg" alt="local-memory 架构：一个 SQLite 文件、作用域记忆、零云端" width="900" />
+</p>
+
+```mermaid
+flowchart LR
+    A[Hermes Agent<br/>hooks + 7 tools] --> B[local-memory 插件]
+    B --> C[(单个 SQLite 文件<br/>WAL · 0600 · schema v21)]
+    B --> D[召回流水线]
+    D --> E[FTS5 BM25]
+    D --> F[可选 BYOK / Ollama 向量]
+    D --> G[图谱扩展]
+    D --> H[双时间过滤]
+    E & F & G & H --> I[RRF + 锚点 + 信号过滤]
+    I --> J[evidence_tier / abstention_reason]
+    J --> K[受预算约束的上下文注入]
+```
+
+插件没有守护进程，也没有后台服务。Hook 在进程内调用；所有持久状态只有一个带 WAL
+和 `0600` 权限的 SQLite 文件。只有你配置了 embedding 时才产生外部 HTTP 请求。
+
+### 检索流水线
+
+```mermaid
+flowchart TD
+    Q[提问或写入] --> S{是否无意义 / 为空?}
+    S -- 是 --> Z[跳过]
+    S -- 否 --> F1[query_terms + 锚点]
+    F1 --> F2[FTS5 候选]
+    F1 --> V[BYOK 查询向量]
+    F2 --> R[RRF + 重要性/新近度/信任]
+    V --> R
+    R --> G[信号过滤 + 相对余量]
+    G --> T{evidence_tier}
+    T -- supported --> C[注入事实]
+    T -- related --> C
+    T -- none --> N[放弃并说明原因]
+    C --> B[硬性字符预算]
+```
+
+<p align="center">
+  <img src="assets/pipeline.svg" alt="local-memory 检索流水线：FTS5、可选向量、图谱、证据过滤" width="900" />
+</p>
+
+更多内部细节见 [docs/RECIPES.md](docs/RECIPES.md)、[docs/configuration.md](docs/configuration.md)
+和 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)。
+
+## 证据层级与放弃回答
+
+`search_hybrid` 与 `local_memory_search` 工具会返回基于检索阶段已计算信号的、确定性的
+附加元数据：
+
+| 字段 | 取值 | 含义 |
+|---|---|---|
+| `evidence_tier` | `supported` | 有结果，且最高融合信号足以支持该回答。 |
+|  | `related` | 有结果但证据较弱；应作为相关上下文，而非高置信回答。 |
+|  | `none` | 没有任何结果通过过滤；查看 `abstention_reason`。 |
+|  | `unjudged` | 查询为空或仅用于加载上下文；未做出证据判断。 |
+| `abstention_reason` | `no_candidates` | 查询词没有匹配到任何候选。 |
+|  | `gate_dropped` | 有候选，但全部被信任、反馈或分数阈值过滤。 |
+|  | `relative_margin` | 候选因落后于更强结果而被相对余量裁剪。 |
+|  | `evidence_floor` | 看到了候选，但没有任何候选达到证据下限。 |
+| `candidate_count` | 整数 | 最终过滤前考虑的候选数。 |
+| `top_signal` | 浮点数或 null | 返回结果中最高的融合排序信号。**这是启发式排序信号，不是校准后的概率。** |
+
+这些字段都是附加字段：既有结果键和 7 个工具 schema 均不改变。`trace` 展示底层通道和
+过滤决策；`quality` 汇总空结果、过滤、回退和延迟统计。
+
+## BYOK 向量预设
+
+`hermes local-memory setup --embedding=openai-compatible --preset=<名称>` 会填充已知端点、
+建议模型和密钥变量名。显式传入的值始终优先；密钥保留在环境变量或 `$HERMES_HOME/.env` 中。
+
+| 预设 | 端点 | 建议模型 | 密钥环境变量 |
+|---|---|---|---|
+| `openrouter` | `https://openrouter.ai/api/v1` | `openai/text-embedding-3-small` | `OPENROUTER_API_KEY` |
+| `openai` | `https://api.openai.com/v1` | `text-embedding-3-small` | `OPENAI_API_KEY` |
+| `gemini` | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-embedding-001` | `GEMINI_API_KEY` |
+| `voyage` | `https://api.voyageai.com/v1` | `voyage-3.5` | `VOYAGE_API_KEY` |
+| `cohere` | `https://api.cohere.ai/compatibility/v1` | `embed-v4.0` | `COHERE_API_KEY` |
+| `jina` | `https://api.jina.ai/v1` | `jina-embeddings-v3` | `JINA_API_KEY` |
+| `mistral` | `https://api.mistral.ai/v1` | `mistral-embed` | `MISTRAL_API_KEY` |
+| `together` | `https://api.together.xyz/v1` | `BAAI/bge-large-en-v1.5` | `TOGETHER_API_KEY` |
+| `ollama` | `http://127.0.0.1:11434/v1` | `nomic-embed-text` | *（无需密钥）* |
+
+`--embedding=none` 选择离线 FTS5。Fireworks、LM Studio、自定义 OpenAI 兼容端点以及旧版
+BytePlus ModelArk 路径仍可通过同一套 setup/config 接口使用，但不作为主要引导路径。
+
+## 作用域与隔离
+
+| 作用域 | 用途 |
+|---|---|
+| `global` | 对每个项目和会话都可见的持久事实。 |
+| `project:<slug>` | 项目特定的决策和上下文。 |
+| `agent:<name>` | 子 Agent 私有记忆。 |
+| `task:<id>` | 定时任务/计划任务私有记忆。 |
+
+读取会继承 Global + 父项目 + 当前 agent/task 作用域；写入默认保持隔离。使用
+`hermes local-memory promote-scope <fact-id> --to global`（或 `project:<slug>`）提升有用
+的作用域事实；来源信息保留在 `fact_history` 中。
+
+## 默认可检查
+
+TUI 和 trace 输出由带种子数据的演示数据库通过无头方式生成，反映真实组件和渲染路径，
+而不是营销截图。
+
+<p align="center">
+  <img src="assets/tui-preview.svg" alt="local-memory TUI：事实、会话、待处理、健康、回收站" width="900" />
+</p>
+
+<p align="center">
+  <img src="assets/trace-preview.svg" alt="local-memory trace 输出，包含通道与分数" width="900" />
+</p>
+
+## CLI 与 TUI 参考
+
+| 命令 | 功能 |
+|---|---|
+| `doctor [--json] [--fix]` | 只读诊断；全新 FTS5 home 报告 `0 fail`。可选修复需明确同意。 |
+| `stats [--json]` | 存储/schema 大小、记忆构成、作用域、向量覆盖率、反馈、最常召回事实，以及只读健康不变量。 |
+| `compact [--dry-run] [--vacuum] [--json]` | 清理孤立向量、优化 FTS5、checkpoint WAL、`PRAGMA optimize`，可选 `VACUUM`。 |
+| `trace <query> [--json]` | 各通道分数、过滤决策、回退/embedding 状态。 |
+| `quality [--json]` | 召回质量指标、反馈计数、回退率、冲突。 |
+| `search <query> [--json]` | 支持作用域、时间过滤和证据元数据的混合搜索。 |
+| `export [--format jsonl\|markdown] [--output PATH]` | 确定性的 0600 导出，适合 Git/dotfiles 同步。 |
+| `import PATH [--dry-run] [--conflicts POLICY]` | 幂等 JSONL 导入，冲突策略显式可控。 |
+| `tui` | 5 标签页终端界面：Facts、Sessions、Pending、Health、Trash。 |
+| `setup [--embedding ...] [--preset ...]` | 配置 FTS5/BYOK/本地向量模式。 |
+| `scopes`、`promote-scope`、`list`、`reindex`、`forget`、`restore` | 运维工作流。 |
+
+TUI 按键：`s` 切换作用域，`/` 搜索，`f` 事实，`e` 会话，`p` 待处理，`h` 健康，`t`
+回收站，`?` 帮助，`q` 退出。
+
+### `stats` 健康不变量
+
+`hermes local-memory stats` 在 JSON 和人类可读输出中包含快速、只读的 `health` 段：
+
+- `orphaned_embeddings` —— 所属事实已不存在的向量行（由 `compact` 修复）。
+- `dangling_links` —— 指向缺失或非活跃事实的活跃图谱边。
+- `duplicate_active_facts` —— 同一作用域内规范化文本完全相同的活跃事实。
+- `fts_row_mismatch` —— 事实行数与 FTS5 索引文档数的差值。
+- `healthy` —— 仅当以上四项全部为 0 时为 true。
+
+## 安全与性能保证
+
+- **单文件、`0600`：** SQLite WAL、`PRAGMA secure_delete=ON`，持久化前脱敏。
+- **零遥测：** 无分析、远程配置、账号或任何 phone-home 行为。
+- **零 LLM 热路径：** 召回不调用 LLM，也不发起网络请求（明确配置的 embedding 端点除外）。
+- **默认 7 个 Agent 工具：** 不新增默认 LLM 工具或上下文开销；运维能力留在 CLI/TUI。
+- **轻量导入：** 插件、记忆、召回或状态路径不导入重型 ML/TUI 库；只有人类可读的 Rich CLI
+  渲染会延迟加载 Rich。
+- **冷启动 <100 ms：** v1.0.2 QC 在本代码库实测 —— 全新进程召回约 88 ms、`doctor`
+  约 61 ms；单 SQLite 文件，无守护进程。
+- **可移植：** 提交文件中不包含厂商身份、绝对路径或基准数据。
+
+## 隐私、安全与披露
+
+- 除非你导出或配置 embedding 端点，记忆数据保留在 `~/.hermes/local_memory.db`。
+- 存储前会检测并替换密钥；API key 绝不会写入 `local_memory.json`。
+- 可选的 embedding 调用只会把你查询/存储的文本发送到你配置的端点。
+- 没有后台上传、分析或远程配置。
+- 安全策略与威胁模型：[SECURITY.md](SECURITY.md)、[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)。
+- 按 [SECURITY.md](SECURITY.md) 私下报告漏洞；不要在 issue 中包含真实密钥或记忆内容。
+
+## 贡献
+
+1. 阅读 [AGENTS.md](AGENTS.md) 了解仓库不变量和必需命令。
+2. 使用临时检出/虚拟环境；绝不要让测试指向 `~/.hermes`。
+3. 运行 `ruff check .`、`python -m unittest discover -s tests`、`pytest -c tests/pytest.ini tests/`
+   和 `python tui.py --smoke-test`。
+4. 发布/打包变更还需运行 `python -m build`，并做干净虚拟环境的 wheel 安装冒烟测试。
+5. 面向用户的变更请同步更新 [CHANGELOG.md](CHANGELOG.md)、[llms.txt](llms.txt) 和相关文档。
+
+贡献者安装说明：[CONTRIBUTING.md](CONTRIBUTING.md)。兼容性：[docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)。
+配置：[docs/configuration.md](docs/configuration.md)。
+
+## 许可证
+
+MIT —— 见 [LICENSE](LICENSE)。`local-memory` 100% 免费开源，不需要账号、配额或云依赖。

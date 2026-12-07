@@ -282,9 +282,20 @@ class BrandingTests(unittest.TestCase):
         self.assertIn("Reporting a vulnerability", security)
         self.assertIn("No telemetry", security.replace("no telemetry", "No telemetry"))
 
+    def test_readmes_have_language_switchers(self) -> None:
+        english = (ROOT / "README.md").read_text(encoding="utf-8")
+        chinese = (ROOT / "README.zh-CN.md").read_text(encoding="utf-8")
+        self.assertIn("English", english)
+        self.assertIn("简体中文", english)
+        self.assertIn("[English](README.md)", chinese)
+        self.assertIn("简体中文", chinese)
+        self.assertIn("hermes plugins install", chinese)
+        self.assertIn("git clone", chinese)
+
     def test_public_docs_have_no_repository_placeholders(self) -> None:
         for relative in (
             "README.md",
+            "README.zh-CN.md",
             "llms.txt",
             "AGENTS.md",
             "CONTRIBUTING.md",
