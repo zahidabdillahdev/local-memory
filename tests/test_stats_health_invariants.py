@@ -86,6 +86,7 @@ class StatsHealthTests(unittest.TestCase):
     def test_healthy_database(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lm-health-ok-") as tmp:
             home = Path(tmp)
+            MemoryStore(home / "local_memory.db").close()
             code, out, err = run_cli(home, "stats", "--json")
             self.assertEqual(code, 0, err)
             health = json.loads(out)["health"]

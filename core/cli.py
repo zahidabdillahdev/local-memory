@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -81,6 +82,8 @@ try:
         LINK_RELATIONS,
         OUTCOME_STATUSES,
         MemoryStore,
+        ReadOnlyStore,
+        SchemaVersionError,
         derive_keywords,
         normalize_link_relation,
         normalize_temporal_time,
@@ -154,6 +157,8 @@ except ImportError:  # direct import from the plugin directory
         LINK_RELATIONS,
         OUTCOME_STATUSES,
         MemoryStore,
+        ReadOnlyStore,
+        SchemaVersionError,
         derive_keywords,
         normalize_link_relation,
         normalize_temporal_time,
@@ -605,10 +610,33 @@ def _quality(args: argparse.Namespace) -> int:
 def _trace(args: argparse.Namespace) -> int:
     home = _home()
     config = _config(home)
-    store = MemoryStore(_db_path(home, config))
-    sessions = SessionRecall(store.db_path, store=store)
-    embedder = _embedder(config)
-    index = EmbeddingIndex(store.db_path, embedder) if embedder else None
+    store = None
+    sessions = None
+    index = None
+    try:
+        store = MemoryStore(_db_path(home, config))
+        sessions = SessionRecall(store.db_path, store=store)
+        embedder = _embedder(config)
+        try:
+            index = EmbeddingIndex(store.db_path, embedder) if embedder else None
+        except (sqlite3.Error, OSError) as exc:
+            index = None
+            print(
+                f"local-memory trace: vector index unavailable, lexical only: {exc}",
+                file=sys.stderr,
+            )
+    except (sqlite3.Error, SchemaVersionError, OSError) as exc:
+        if sessions is not None:
+            try:
+                sessions.close()
+            except Exception:
+                pass
+        if store is not None:
+            try:
+                store.close()
+            except Exception:
+                pass
+        return _storage_error(args, "local-memory trace", exc)
     try:
         workspace, scope = _scope_settings(args, config)
         query = " ".join(str(args.query or "").split())
@@ -820,11 +848,15 @@ def _trace(args: argparse.Namespace) -> int:
                     )
                 )
         return 0
+    except (sqlite3.Error, OSError) as exc:
+        return _storage_error(args, "local-memory trace", exc)
     finally:
         if index is not None:
             index.close()
-        sessions.close()
-        store.close()
+        if sessions is not None:
+            sessions.close()
+        if store is not None:
+            store.close()
 
 
 def _consolidate(args: argparse.Namespace) -> int:
@@ -1166,9 +1198,26 @@ def _import_builtin(args: argparse.Namespace) -> int:
 def _search(args: argparse.Namespace) -> int:
     home = _home()
     config = _config(home)
-    store = MemoryStore(_db_path(home, config))
-    embedder = _embedder(config)
-    index = EmbeddingIndex(store.db_path, embedder) if embedder else None
+    store = None
+    index = None
+    try:
+        store = MemoryStore(_db_path(home, config))
+        embedder = _embedder(config)
+        try:
+            index = EmbeddingIndex(store.db_path, embedder) if embedder else None
+        except (sqlite3.Error, OSError) as exc:
+            index = None
+            print(
+                f"local-memory search: vector index unavailable, lexical only: {exc}",
+                file=sys.stderr,
+            )
+    except (sqlite3.Error, SchemaVersionError, OSError) as exc:
+        if store is not None:
+            try:
+                store.close()
+            except Exception:
+                pass
+        return _storage_error(args, "local-memory search", exc)
     try:
         query = str(args.query or "").strip()
         if not query:
@@ -1266,10 +1315,13 @@ def _search(args: argparse.Namespace) -> int:
                 verbose=bool(getattr(args, "verbose", False)),
             )
         return 0
+    except (sqlite3.Error, OSError) as exc:
+        return _storage_error(args, "local-memory search", exc)
     finally:
         if index is not None:
             index.close()
-        store.close()
+        if store is not None:
+            store.close()
 
 
 def _setup(args: argparse.Namespace) -> int:
@@ -1877,13 +1929,30 @@ def _human_bytes(size: int) -> str:
     return f"{value:.1f} TB"
 
 
+def _storage_error(args: argparse.Namespace, command: str, exc: Exception) -> int:
+    message = str(exc) or exc.__class__.__name__
+    if getattr(args, "json", False):
+        print_json({"ok": False, "error": message, "command": command})
+    else:
+        print(f"{command}: {message}", file=sys.stderr)
+    return 1
+
+
 def _stats_overview(args: argparse.Namespace) -> int:
     home = _home()
     config = _config(home)
-    store = MemoryStore(_db_path(home, config))
+    db_path = Path(_db_path(home, config))
+    try:
+        if not db_path.exists():
+            raise FileNotFoundError(f"database not found: {db_path}")
+        store = ReadOnlyStore(db_path)
+    except (sqlite3.Error, OSError) as exc:
+        return _storage_error(args, "local-memory stats", exc)
     try:
         overview = store.database_overview()
         scope_rows = store.scope_stats()
+    except (sqlite3.Error, OSError) as exc:
+        return _storage_error(args, "local-memory stats", exc)
     finally:
         store.close()
 
@@ -1978,14 +2047,35 @@ def _stats_overview(args: argparse.Namespace) -> int:
 def _compact(args: argparse.Namespace) -> int:
     home = _home()
     config = _config(home)
-    store = MemoryStore(_db_path(home, config))
-    try:
-        report = store.compact_database(
-            dry_run=bool(getattr(args, "dry_run", False)),
-            vacuum=bool(getattr(args, "vacuum", False)),
-        )
-    finally:
-        store.close()
+    db_path = Path(_db_path(home, config))
+    dry_run = bool(getattr(args, "dry_run", False))
+    if dry_run:
+        try:
+            if not db_path.exists():
+                raise FileNotFoundError(f"database not found: {db_path}")
+            readonly = ReadOnlyStore(db_path)
+        except (sqlite3.Error, OSError) as exc:
+            return _storage_error(args, "local-memory compact", exc)
+        try:
+            report = readonly.compact_dry_run()
+        except (sqlite3.Error, OSError) as exc:
+            return _storage_error(args, "local-memory compact", exc)
+        finally:
+            readonly.close()
+    else:
+        try:
+            store = MemoryStore(db_path)
+        except (sqlite3.Error, SchemaVersionError, OSError) as exc:
+            return _storage_error(args, "local-memory compact", exc)
+        try:
+            report = store.compact_database(
+                dry_run=False,
+                vacuum=bool(getattr(args, "vacuum", False)),
+            )
+        except (sqlite3.Error, SchemaVersionError, OSError) as exc:
+            return _storage_error(args, "local-memory compact", exc)
+        finally:
+            store.close()
     if getattr(args, "json", False):
         print_json(report)
     else:
@@ -2151,7 +2241,7 @@ def _export(args: argparse.Namespace) -> int:
             include_learnings=bool(args.include_learnings),
             redact=bool(args.redact_secrets),
         )
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, sqlite3.Error, MemoryError) as exc:
         print(f"export failed: {exc}", file=sys.stderr)
         return 1
     finally:

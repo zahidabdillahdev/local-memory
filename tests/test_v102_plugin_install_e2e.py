@@ -114,6 +114,9 @@ home = Path(sys.argv[2])
 parser = argparse.ArgumentParser(prog="hermes")
 subs = parser.add_subparsers(); lm = subs.add_parser("local-memory"); cli.register_cli(lm)
 out = {}
+setup_args = parser.parse_args(["local-memory", "setup", "--embedding", "fts-only", "--yes"])
+with mock.patch.object(cli, "_home", return_value=home), contextlib.redirect_stdout(io.StringIO()):
+    assert setup_args.func(setup_args) == 0
 for name, argv in (("stats", ["stats", "--json"]), ("compact", ["compact", "--dry-run", "--json"])):
     args = parser.parse_args(["local-memory", *argv])
     buffer = io.StringIO()
@@ -197,6 +200,21 @@ class HermesInstallE2ETests(unittest.TestCase):
             self.assertEqual(
                 memory_setup.returncode, 0, memory_setup.stderr[-3000:]
             )
+
+            setup = _run(
+                [
+                    HERMES,
+                    "local-memory",
+                    "setup",
+                    "--embedding",
+                    "fts-only",
+                    "--yes",
+                ],
+                cwd=home,
+                env=env,
+                timeout=180,
+            )
+            self.assertEqual(setup.returncode, 0, setup.stderr[-3000:])
 
             stats = _run(
                 [HERMES, "local-memory", "stats", "--json"],

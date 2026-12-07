@@ -221,12 +221,19 @@ class SessionRecall:
         self._conn = sqlite3.connect(
             str(self.db_path), check_same_thread=False, timeout=5.0
         )
-        self._conn.row_factory = sqlite3.Row
-        configure_connection(self._conn, foreign_keys=True)
-        with self._lock:
-            self._ensure_schema()
-        harden_database(self.db_path)
-        self._graph: SessionGraph | None = None
+        try:
+            self._conn.row_factory = sqlite3.Row
+            configure_connection(self._conn, foreign_keys=True)
+            with self._lock:
+                self._ensure_schema()
+            harden_database(self.db_path)
+            self._graph: SessionGraph | None = None
+        except BaseException:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+            raise
 
     def _ensure_schema(self) -> None:
         """Apply the session schema under an immediate transaction.

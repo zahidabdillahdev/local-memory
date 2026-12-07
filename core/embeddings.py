@@ -1479,31 +1479,38 @@ class EmbeddingIndex:
         self._conn = sqlite3.connect(
             str(self.db_path), check_same_thread=False, timeout=5.0
         )
-        self._conn.row_factory = sqlite3.Row
         try:
-            from .store import configure_connection
-        except ImportError:  # direct import from the plugin directory
-            from core.store import configure_connection
+            self._conn.row_factory = sqlite3.Row
+            try:
+                from .store import configure_connection
+            except ImportError:  # direct import from the plugin directory
+                from core.store import configure_connection
 
-        configure_connection(self._conn)
-        with self._lock, self._conn:
-            self._conn.executescript(EMBEDDING_TABLE_SQL)
-        self._dimension_mismatch = False
-        self._mismatch_details: dict[str, Any] = {}
-        self._refresh_dimension_state()
-        # Existing v1.17.0 databases have vectors but no fingerprint rows.
-        # If the stored width already matches the active provider, adopt the
-        # fingerprint instead of waiting for the next backfill/reindex.
-        if (
-            not self._dimension_mismatch
-            and int(self.dimensions or 0) > 0
-            and self._stored_dimension() == int(self.dimensions or 0)
-            and (
-                not self._get_meta("embedding_index_model")
-                or int(self._get_meta("embedding_index_dimensions", "0") or 0) == 0
-            )
-        ):
-            self.refresh_fingerprint()
+            configure_connection(self._conn)
+            with self._lock, self._conn:
+                self._conn.executescript(EMBEDDING_TABLE_SQL)
+            self._dimension_mismatch = False
+            self._mismatch_details: dict[str, Any] = {}
+            self._refresh_dimension_state()
+            # Existing v1.17.0 databases have vectors but no fingerprint rows.
+            # If the stored width already matches the active provider, adopt the
+            # fingerprint instead of waiting for the next backfill/reindex.
+            if (
+                not self._dimension_mismatch
+                and int(self.dimensions or 0) > 0
+                and self._stored_dimension() == int(self.dimensions or 0)
+                and (
+                    not self._get_meta("embedding_index_model")
+                    or int(self._get_meta("embedding_index_dimensions", "0") or 0) == 0
+                )
+            ):
+                self.refresh_fingerprint()
+        except BaseException:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+            raise
 
     @property
     def model(self) -> str:

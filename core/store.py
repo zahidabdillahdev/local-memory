@@ -18,7 +18,7 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 try:
     from .embeddings import (
@@ -1094,11 +1094,20 @@ class MemoryStore:
         self._conn = sqlite3.connect(
             str(self.db_path), check_same_thread=False, timeout=5.0
         )
-        self._conn.row_factory = sqlite3.Row
-        configure_connection(self._conn, foreign_keys=True)
-        with self._lock:
-            self._ensure_schema()
-        harden_database(self.db_path)
+        try:
+            self._conn.row_factory = sqlite3.Row
+            configure_connection(self._conn, foreign_keys=True)
+            with self._lock:
+                self._ensure_schema()
+            harden_database(self.db_path)
+        except BaseException:
+            # Never leak an open handle when a locked/read-only/corrupt DB or
+            # a failed migration aborts construction.
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+            raise
 
     def _schema_state(self) -> tuple[int, int]:
         """Return ``(PRAGMA user_version, meta schema_version)``."""
@@ -3896,6 +3905,33 @@ class MemoryStore:
 
     # -- operator overview & safe compaction ------------------------------
 
+    def _fts_identity_counts(self) -> tuple[int, int]:
+        """Return (missing facts in FTS, orphan FTS rows).
+
+        Uses the FTS5 docsize shadow table so a count-preserving index swap is
+        still detected. Caller may hold ``self._lock``; the RLock makes nested
+        use safe.
+        """
+
+        if not self._table_exists("facts_fts_docsize"):
+            return (0, 0)
+        with self._lock:
+            missing = int(
+                self._conn.execute(
+                    "SELECT COUNT(*) AS n FROM facts f "
+                    "LEFT JOIN facts_fts_docsize d ON d.id = f.id "
+                    "WHERE d.id IS NULL"
+                ).fetchone()["n"]
+            )
+            orphan = int(
+                self._conn.execute(
+                    "SELECT COUNT(*) AS n FROM facts_fts_docsize d "
+                    "LEFT JOIN facts f ON f.id = d.id "
+                    "WHERE f.id IS NULL"
+                ).fetchone()["n"]
+            )
+        return (missing, orphan)
+
     def database_overview(self) -> dict[str, Any]:
         """Read-only storage, memory, and retrieval overview for operators."""
 
@@ -4009,6 +4045,7 @@ class MemoryStore:
             facts_rows = int(
                 self._conn.execute("SELECT COUNT(*) AS n FROM facts").fetchone()["n"]
             )
+            fts_missing_rows, fts_orphan_rows = self._fts_identity_counts()
             # External-content FTS5 tables derive COUNT(*) from the source
             # table, so compare the actual indexed-document shadow table when
             # present; fall back to the virtual table for older SQLite builds.
@@ -4018,13 +4055,14 @@ class MemoryStore:
                         "SELECT COUNT(*) AS n FROM facts_fts_docsize"
                     ).fetchone()["n"]
                 )
+                fts_row_mismatch = fts_missing_rows + fts_orphan_rows
             else:
                 fts_rows = int(
                     self._conn.execute(
                         "SELECT COUNT(*) AS n FROM facts_fts"
                     ).fetchone()["n"]
                 )
-            fts_row_mismatch = abs(facts_rows - fts_rows)
+                fts_row_mismatch = abs(facts_rows - fts_rows)
         recalled = [
             {
                 "id": int(row["id"]),
@@ -4068,6 +4106,8 @@ class MemoryStore:
                 "dangling_links": dangling_links,
                 "duplicate_active_facts": duplicate_active_facts,
                 "fts_row_mismatch": fts_row_mismatch,
+                "fts_missing_rows": fts_missing_rows,
+                "fts_orphan_rows": fts_orphan_rows,
                 "facts_rows": facts_rows,
                 "fts_rows": fts_rows,
                 "healthy": all(
@@ -4113,6 +4153,7 @@ class MemoryStore:
             "saved_bytes": 0,
             "orphaned_embeddings_removed": 0,
             "fts_optimized": 0,
+            "fts_rebuild_recommended": False,
             "vacuumed": False,
             "errors": errors,
         }
@@ -4121,6 +4162,8 @@ class MemoryStore:
             with self._lock:
                 orphan_count = int(self._conn.execute(orphan_sql).fetchone()["n"])
                 report["orphaned_embeddings"] = orphan_count
+                missing, orphan = self._fts_identity_counts()
+                report["fts_rebuild_recommended"] = bool(missing or orphan)
                 if dry_run:
                     return report
                 try:
@@ -4133,9 +4176,14 @@ class MemoryStore:
                     report["orphaned_embeddings_removed"] = max(
                         0, int(cursor.rowcount or 0)
                     )
-                except sqlite3.OperationalError as exc:
+                except sqlite3.Error as exc:
                     errors.append(f"orphan cleanup failed: {exc}")
-                for fts in ("facts_fts", "events_fts", "session_summaries_fts"):
+                for fts in (
+                    "facts_fts",
+                    "events_fts",
+                    "session_summaries_fts",
+                    "event_chunks_fts",
+                ):
                     if not self._table_exists(fts):
                         continue
                     try:
@@ -4143,24 +4191,24 @@ class MemoryStore:
                             f"INSERT INTO {fts}({fts}) VALUES ('optimize')"
                         )
                         report["fts_optimized"] = int(report["fts_optimized"]) + 1
-                    except sqlite3.OperationalError as exc:
+                    except sqlite3.Error as exc:
                         errors.append(f"{fts} optimize failed: {exc}")
                 self._conn.commit()
                 try:
                     self._conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
-                except sqlite3.OperationalError as exc:
+                except sqlite3.Error as exc:
                     errors.append(f"wal checkpoint failed: {exc}")
                 try:
                     self._conn.execute("PRAGMA optimize").fetchall()
-                except sqlite3.OperationalError as exc:
+                except sqlite3.Error as exc:
                     errors.append(f"pragma optimize failed: {exc}")
                 if vacuum:
                     try:
                         self._conn.execute("VACUUM")
                         report["vacuumed"] = True
-                    except sqlite3.OperationalError as exc:
+                    except sqlite3.Error as exc:
                         errors.append(f"vacuum failed: {exc}")
-        except sqlite3.OperationalError as exc:
+        except sqlite3.Error as exc:
             errors.append(f"database unavailable: {exc}")
         after = total_bytes()
         report["after_bytes"] = after
@@ -7150,7 +7198,7 @@ class MemoryStore:
 
     # -- portable export / import -----------------------------------------
 
-    def export_bundle(
+    def _export_queries(
         self,
         *,
         scope_ids: Sequence[str] | None = None,
@@ -7159,12 +7207,8 @@ class MemoryStore:
         include_learnings: bool = True,
         peer_id: str = "",
         workspace_id: str = "",
-    ) -> dict[str, list[dict[str, Any]]]:
-        """Return portable fact/link/outcome/learning rows for export.
-
-        Vectors are intentionally not exported: they are model- and
-        machine-specific and can be rebuilt deterministically with reindex.
-        """
+    ) -> list[tuple[str, str, list[Any]]]:
+        """Return ordered export queries without materializing any rows."""
 
         fact_scope_sql, fact_scope_params = _scope_predicate(
             "f.scope_id", scope_ids=scope_ids, all_scopes=all_scopes
@@ -7225,48 +7269,119 @@ class MemoryStore:
         outcome_params.extend(fact_scope_params)
         outcome_sql += " ORDER BY o.fact_id"
 
+        queries: list[tuple[str, str, list[Any]]] = [
+            ("facts", fact_sql, fact_params),
+            ("links", link_sql, link_params),
+            ("outcomes", outcome_sql, outcome_params),
+        ]
+        if include_learnings:
+            learning_scope_sql, learning_scope_params = _scope_predicate(
+                "scope_id", scope_ids=scope_ids, all_scopes=all_scopes
+            )
+            learning_sql = "SELECT * FROM session_learnings WHERE 1=1"
+            learning_params: list[Any] = []
+            if peer_id:
+                learning_sql += " AND peer_id = ?"
+                learning_params.append(str(peer_id))
+            if workspace_id:
+                learning_sql += " AND workspace_id = ?"
+                learning_params.append(str(workspace_id))
+            learning_sql += learning_scope_sql
+            learning_params.extend(learning_scope_params)
+            learning_sql += " ORDER BY id"
+            queries.append(("session_learnings", learning_sql, learning_params))
+        return queries
+
+    def iter_export_bundle(
+        self,
+        *,
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = True,
+        include_deleted: bool = False,
+        include_learnings: bool = True,
+        peer_id: str = "",
+        workspace_id: str = "",
+    ) -> Iterator[tuple[str, dict[str, Any]]]:
+        """Yield ``(kind, row)`` in deterministic export order."""
+
+        queries = self._export_queries(
+            scope_ids=scope_ids,
+            all_scopes=all_scopes,
+            include_deleted=include_deleted,
+            include_learnings=include_learnings,
+            peer_id=peer_id,
+            workspace_id=workspace_id,
+        )
+        with self._lock:
+            for kind, sql, params in queries:
+                for row in self._conn.execute(sql, tuple(params)):
+                    yield kind, dict(row)
+
+    def export_counts(
+        self,
+        *,
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = True,
+        include_deleted: bool = False,
+        include_learnings: bool = True,
+        peer_id: str = "",
+        workspace_id: str = "",
+    ) -> dict[str, int]:
+        """Return exact record counts for the export header."""
+
+        counts = {
+            "facts": 0,
+            "links": 0,
+            "outcomes": 0,
+            "session_learnings": 0,
+        }
+        with self._lock:
+            for kind, sql, params in self._export_queries(
+                scope_ids=scope_ids,
+                all_scopes=all_scopes,
+                include_deleted=include_deleted,
+                include_learnings=include_learnings,
+                peer_id=peer_id,
+                workspace_id=workspace_id,
+            ):
+                counts[kind] = int(
+                    self._conn.execute(
+                        f"SELECT COUNT(*) FROM ({sql})", tuple(params)
+                    ).fetchone()[0]
+                )
+        return counts
+
+    def export_bundle(
+        self,
+        *,
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = True,
+        include_deleted: bool = False,
+        include_learnings: bool = True,
+        peer_id: str = "",
+        workspace_id: str = "",
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Return portable fact/link/outcome/learning rows for export.
+
+        Vectors are intentionally not exported: they are model- and
+        machine-specific and can be rebuilt deterministically with reindex.
+        """
+
         bundles: dict[str, list[dict[str, Any]]] = {
             "facts": [],
             "links": [],
             "outcomes": [],
             "session_learnings": [],
         }
-        with self._lock:
-            bundles["facts"] = [
-                dict(row) for row in self._conn.execute(
-                    fact_sql, tuple(fact_params)
-                ).fetchall()
-            ]
-            bundles["links"] = [
-                dict(row) for row in self._conn.execute(
-                    link_sql, tuple(link_params)
-                ).fetchall()
-            ]
-            bundles["outcomes"] = [
-                dict(row) for row in self._conn.execute(
-                    outcome_sql, tuple(outcome_params)
-                ).fetchall()
-            ]
-            if include_learnings:
-                learning_scope_sql, learning_scope_params = _scope_predicate(
-                    "scope_id", scope_ids=scope_ids, all_scopes=all_scopes
-                )
-                learning_sql = "SELECT * FROM session_learnings WHERE 1=1"
-                learning_params: list[Any] = []
-                if peer_id:
-                    learning_sql += " AND peer_id = ?"
-                    learning_params.append(str(peer_id))
-                if workspace_id:
-                    learning_sql += " AND workspace_id = ?"
-                    learning_params.append(str(workspace_id))
-                learning_sql += learning_scope_sql
-                learning_params.extend(learning_scope_params)
-                learning_sql += " ORDER BY id"
-                bundles["session_learnings"] = [
-                    dict(row) for row in self._conn.execute(
-                        learning_sql, tuple(learning_params)
-                    ).fetchall()
-                ]
+        for kind, row in self.iter_export_bundle(
+            scope_ids=scope_ids,
+            all_scopes=all_scopes,
+            include_deleted=include_deleted,
+            include_learnings=include_learnings,
+            peer_id=peer_id,
+            workspace_id=workspace_id,
+        ):
+            bundles[kind].append(row)
         return bundles
 
     @staticmethod
@@ -7838,3 +7953,81 @@ def _recency_score(created_at: Any, now: datetime) -> float:
         return max(0.0, min(1.0, 0.5 ** (age_days / 30.0)))
     except (TypeError, ValueError, OverflowError):
         return 0.5
+
+
+class ReadOnlyStore:
+    """Read-only SQLite view for operator inspection and dry runs.
+
+    Opens ``mode=ro`` with ``query_only=ON`` and deliberately skips WAL
+    switching, schema migration, and permission hardening. Missing databases
+    raise ``sqlite3.OperationalError``/``OSError`` for callers to report.
+    """
+
+    def __init__(self, db_path: str | Path, *, timeout: float = 2.0) -> None:
+        self.db_path = Path(db_path).expanduser()
+        if not self.db_path.is_absolute():
+            self.db_path = self.db_path.resolve()
+        uri = self.db_path.resolve().as_uri()
+        separator = "&" if "?" in uri else "?"
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(
+            f"{uri}{separator}mode=ro", uri=True, timeout=float(timeout)
+        )
+        try:
+            self._conn.row_factory = sqlite3.Row
+            self._conn.execute("PRAGMA query_only=ON")
+            self._conn.execute(f"PRAGMA busy_timeout={int(max(1.0, timeout) * 1000)}")
+        except BaseException:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+            raise
+
+    _table_exists = MemoryStore._table_exists
+    schema_version = MemoryStore.schema_version
+    database_overview = MemoryStore.database_overview
+    scope_stats = MemoryStore.scope_stats
+    _fts_identity_counts = MemoryStore._fts_identity_counts
+    _fill_scope_facts = MemoryStore._fill_scope_facts
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def __enter__(self) -> "ReadOnlyStore":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+    def compact_dry_run(self) -> dict[str, Any]:
+        """Return what compact would do without opening a write handle."""
+
+        def total_bytes() -> int:
+            size = 0
+            for suffix in ("", "-wal", "-shm"):
+                try:
+                    size += int(Path(str(self.db_path) + suffix).stat().st_size)
+                except OSError:
+                    pass
+            return size
+
+        before = total_bytes()
+        overview = self.database_overview()
+        health = overview["health"]
+        return {
+            "ok": True,
+            "dry_run": True,
+            "before_bytes": before,
+            "after_bytes": before,
+            "saved_bytes": 0,
+            "orphaned_embeddings": int(health["orphaned_embeddings"]),
+            "orphaned_embeddings_removed": 0,
+            "fts_optimized": 0,
+            "fts_rebuild_recommended": bool(
+                int(health.get("fts_missing_rows", 0))
+                or int(health.get("fts_orphan_rows", 0))
+            ),
+            "vacuumed": False,
+            "errors": [],
+        }

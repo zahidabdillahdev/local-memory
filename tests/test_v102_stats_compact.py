@@ -92,6 +92,7 @@ class StatsCommandTests(unittest.TestCase):
     def test_stats_empty_db_json_and_human(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lm-v102-stats-empty-") as tmp:
             home = Path(tmp)
+            MemoryStore(home / "local_memory.db").close()
             code, out, err = run_cli(home, "stats", "--json")
             self.assertEqual(code, 0, err)
             data = json.loads(out)
