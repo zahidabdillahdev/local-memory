@@ -4,6 +4,54 @@ All notable changes to `local-memory` are documented here. The project follows
 [Semantic Versioning](https://semver.org/); the SQLite schema version is
 independent of the package version and is called out explicitly.
 
+## [1.0.3] — 2026-12-07
+
+Release polish focused on operator trust, repository clarity, and SQLite/CLI/TUI
+resilience. SQLite schema remains **v21**; the seven default agent tools and
+zero-heavy-import hot path are unchanged.
+
+### Evidence and operator health
+
+- Additive heuristic recall metadata: `evidence_tier` (`supported` / `related` /
+  `none` / `unjudged`), `abstention_reason`, `candidate_count`, and
+  `top_signal`. These are deterministic signals, not calibrated probabilities,
+  and do not change existing result keys or tool schemas.
+- `stats.health` now reports orphaned embeddings, dangling links, duplicate
+  active facts, and **identity-based** FTS gaps (`fts_missing_rows`,
+  `fts_orphan_rows`, `fts_row_mismatch`), with `healthy` derived from all checks.
+
+### Repository layout and documentation
+
+- Organize 34 internal modules into the `core/` subpackage (history-preserving
+  `git mv`), keeping only plugin entrypoints at the root. Wheels install as
+  `hermes_local_memory.core` / `hermes_local_memory.tui` with no top-level
+  `core` package or dependency changes.
+- Overhaul `README.md` and add a full Simplified Chinese `README.zh-CN.md`, both
+  with language switchers; refresh `assets/architecture.svg` and
+  `assets/pipeline.svg` with roomier layouts and the `local-memory × Hermes`
+  header lockup.
+
+### SQLite, CLI, TUI and portability reliability
+
+- `stats` and `compact --dry-run` now use a genuine read-only SQLite connection
+  (`mode=ro`, `query_only=ON`): no WAL switch, migration, chmod, or schema
+  writes; inspecting a `0444` copy leaves it untouched.
+- Clean error boundaries for `stats`, `compact`, `search`, `trace`, and TUI
+  startup/refresh on locked, read-only, corrupt, or newer-schema databases;
+  partial `MemoryStore`/`SessionRecall`/`EmbeddingIndex` handles are closed.
+- Optional `EmbeddingIndex` initialization failures now warn and fall back to
+  deterministic FTS5 lexical recall instead of aborting `search`/`trace`.
+- JSONL export streams line-by-line to the 0600 file (or stdout); Markdown is
+  bounded with a clean error, and CLI export reports sqlite/memory failures.
+- `compact` catches broader SQLite errors and optimizes `event_chunks_fts` in
+  addition to the other FTS indexes; dry runs report whether a `facts_fts`
+  rebuild is recommended without mutating.
+
+### Verification
+
+- 510 unit/integration tests; ruff; TUI smoke; clean wheel/sdist build and
+  isolated install; `hermes plugins validate --install-deps --json` 15/15.
+
 ## [1.0.2] — 2026-12-07
 
 Operator maintenance and deeper hardening. SQLite schema stays at **v21**

@@ -12,7 +12,7 @@
   Hermes Agent 的本地优先持久记忆 · 仅一个 SQLite 文件，零云端
 </p>
 <p align="center">
-  <img src="https://img.shields.io/badge/RELEASE-V1.0.2-fabd2f?style=for-the-badge&labelColor=282828" alt="Release v1.0.2" />
+  <img src="https://img.shields.io/badge/RELEASE-V1.0.3-fabd2f?style=for-the-badge&labelColor=282828" alt="Release v1.0.3" />
   <img src="https://img.shields.io/badge/PYTHON-3.10%2B-d5c4a1?style=for-the-badge&labelColor=282828" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/STORAGE-SQLITE-504945?style=for-the-badge&labelColor=282828" alt="SQLite" />
   <img src="https://img.shields.io/badge/LICENSE-MIT-d5c4a1?style=for-the-badge&labelColor=282828" alt="MIT License" />
@@ -288,7 +288,7 @@ TUI 按键：`s` 切换作用域，`/` 搜索，`f` 事实，`e` 会话，`p` �
 - **默认 7 个 Agent 工具：** 不新增默认 LLM 工具或上下文开销；运维能力留在 CLI/TUI。
 - **轻量导入：** 插件、记忆、召回或状态路径不导入重型 ML/TUI 库；只有人类可读的 Rich CLI
   渲染会延迟加载 Rich。
-- **冷启动 <100 ms：** v1.0.2 QC 在本代码库实测 —— 全新进程召回约 88 ms、`doctor`
+- **冷启动 <100 ms：** 近期 QC 在本代码库实测 —— 全新进程召回约 88 ms、`doctor`
   约 61 ms；单 SQLite 文件，无守护进程。
 - **可移植：** 提交文件中不包含厂商身份、绝对路径或基准数据。
 

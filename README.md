@@ -12,7 +12,7 @@
   Local-first persistent memory for Hermes Agent · One SQLite file, zero cloud
 </p>
 <p align="center">
-  <img src="https://img.shields.io/badge/RELEASE-V1.0.2-fabd2f?style=for-the-badge&labelColor=282828" alt="Release v1.0.2" />
+  <img src="https://img.shields.io/badge/RELEASE-V1.0.3-fabd2f?style=for-the-badge&labelColor=282828" alt="Release v1.0.3" />
   <img src="https://img.shields.io/badge/PYTHON-3.10%2B-d5c4a1?style=for-the-badge&labelColor=282828" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/STORAGE-SQLITE-504945?style=for-the-badge&labelColor=282828" alt="SQLite" />
   <img src="https://img.shields.io/badge/LICENSE-MIT-d5c4a1?style=for-the-badge&labelColor=282828" alt="MIT License" />
@@ -302,7 +302,7 @@ JSON and human output:
 - **Zero-LLM hot path:** recall makes no LLM calls and no network calls beyond an explicitly configured embedding endpoint.
 - **Seven default agent tools:** no new default LLM tools or context bloat; operator features stay in the CLI/TUI.
 - **Lightweight imports:** no heavy ML/TUI imports on plugin, remember, recall, or status paths; Rich is lazy-loaded only for human-rich CLI rendering.
-- **<100 ms cold start:** measured on this codebase during the v1.0.2 QC pass — ~88 ms recall, ~61 ms doctor in fresh processes; single SQLite file and no daemon.
+- **<100 ms cold start:** measured on this codebase during recent QC — ~88 ms recall, ~61 ms doctor in fresh processes; single SQLite file and no daemon.
 - **Portable:** no vendor identity, absolute paths, or benchmark data in committed files.
 
 ## Privacy, Security & Disclosure

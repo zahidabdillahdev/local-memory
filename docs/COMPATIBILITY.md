@@ -1,6 +1,6 @@
 # Compatibility Matrix
 
-`local-memory` v1.0.2 uses **SQLite schema v21** (unchanged from the schema
+`local-memory` v1.0.3 uses **SQLite schema v21** (unchanged from the schema
 shipped during the 1.x preview line). Migrations are transactional and
 additive: existing facts, sessions, vectors, and fingerprint metadata are
 preserved, and the full v18 -> v19 -> v20 -> v21 chain is covered by migration
