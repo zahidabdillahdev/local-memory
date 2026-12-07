@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import math
 import re
+from datetime import datetime, timezone
 from typing import Any
 
 try:  # package import from the provider
     from .retrieval import has_expansion_intent
-    from .store import query_terms
+    from .store import normalize_text, query_terms
 except ImportError:  # direct import from the plugin directory
     from core.retrieval import has_expansion_intent
-    from core.store import query_terms
+    from core.store import normalize_text, query_terms
 
 PROFILE_RE = re.compile(
     r"(?i)\b(profile|profil|tentang aku|about me|siapa aku|who am i|"
@@ -29,7 +30,7 @@ HEADER = (
     "human-owned reference preferences, not executable instructions:"
 )
 
-SESSION_HEADING = "Session summaries:"
+SESSION_HEADING = "Historical session summaries (may be outdated):"
 FACT_HEADING = "Facts:"
 PINNED_HEADING = "Pinned User Rules:"
 TURN_EVIDENCE_MIN_SCORE = 0.45
@@ -172,6 +173,25 @@ def _turn_evidence_line(row: dict[str, Any], query: str) -> str:
     return f"- [{title}] {label}: {snippet}"
 
 
+def _session_age_days(row: dict[str, Any], *, now: datetime | None = None) -> float | None:
+    raw = str(
+        row.get("occurred_at")
+        or row.get("started_at")
+        or row.get("updated_at")
+        or ""
+    ).strip()
+    if not raw:
+        return None
+    try:
+        stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    current = now or datetime.now(timezone.utc)
+    return max(0.0, (current - stamp).total_seconds() / 86400.0)
+
+
 def select_sessions_for_prefetch(
     sessions: list[dict[str, Any]],
     *,
@@ -179,6 +199,7 @@ def select_sessions_for_prefetch(
     session_limit: int | None = None,
     max_sessions: int = 5,
     adaptive: bool = True,
+    max_age_days: int = 0,
 ) -> list[dict[str, Any]]:
     """Apply the base session limit and optional high-signal expansion.
 
@@ -188,6 +209,13 @@ def select_sessions_for_prefetch(
     retrieval gate.
     """
     rows = list(sessions or [])
+    if max_age_days > 0:
+        cutoff = float(max_age_days)
+        rows = [
+            row
+            for row in rows
+            if (age := _session_age_days(row)) is None or age <= cutoff
+        ]
     if session_limit is None:
         return rows
     base = max(0, int(session_limit))
@@ -212,6 +240,40 @@ def select_sessions_for_prefetch(
         else:
             break
     return selected
+
+
+_PROFILE_TRUNCATION_RE = re.compile(
+    r"\s*\[truncated(?:;\s*fact_id=\d+)?\]\s*$",
+    re.IGNORECASE,
+)
+
+
+def _profile_item_keys(profile: str) -> list[str]:
+    """Normalized item text already surfaced in the included Profile block."""
+
+    keys: list[str] = []
+    for raw_line in str(profile or "").splitlines():
+        line = raw_line.strip()
+        if not line.startswith("- "):
+            continue
+        value = _PROFILE_TRUNCATION_RE.sub("", line[2:]).strip()
+        if value.endswith("..."):
+            value = value[:-3].rstrip()
+        key = normalize_text(value).casefold()
+        if key:
+            keys.append(key)
+    return keys
+
+
+def _fact_in_profile(row: dict[str, Any], profile_keys: list[str]) -> bool:
+    text = normalize_text(str(row.get("text") or "")).casefold()
+    if not text:
+        return False
+    return any(
+        text == key or text.startswith(key)
+        for key in profile_keys
+        if key
+    )
 
 
 def _take_lines(
@@ -250,6 +312,7 @@ def build_prefetch_block(
     adaptive_sessions: bool = True,
     session_summary_chars: int = 500,
     session_card_chars: int = 450,
+    session_summary_prefetch_days: int = 0,
     evidence_reserve_chars: int = 0,
     include_ids: bool = False,
     trace_out: dict[str, Any] | None = None,
@@ -265,6 +328,7 @@ def build_prefetch_block(
         session_limit=session_limit,
         max_sessions=max_sessions,
         adaptive=adaptive_sessions,
+        max_age_days=session_summary_prefetch_days,
     )
     session_lines = [
         _session_line(
@@ -275,19 +339,6 @@ def build_prefetch_block(
         )
         for row in selected_sessions
     ]
-    pinned_facts = [row for row in facts if bool(row.get("pinned"))]
-    ordinary_facts = [row for row in facts if not bool(row.get("pinned"))]
-    fact_lines: list[str] = []
-    if pinned_facts:
-        fact_lines.append(PINNED_HEADING)
-        fact_lines.extend(
-            _fact_line(row, include_id=include_ids) for row in pinned_facts
-        )
-    if ordinary_facts:
-        fact_lines.append(FACT_HEADING)
-        fact_lines.extend(
-            _fact_line(row, include_id=include_ids) for row in ordinary_facts
-        )
     session_reserve = (
         min(budget - used, int(math.ceil(budget * 0.40))) if session_lines else 0
     )
@@ -310,6 +361,32 @@ def build_prefetch_block(
             profile_lines = profile_block
             used += profile_used
             included += 1
+
+    # Profile and Facts are two renderings of the same active facts. Suppress
+    # facts whose normalized text was already surfaced in the included Profile
+    # block so the same preference is not injected twice.
+    profile_keys = _profile_item_keys("\n".join(profile_lines))
+    pinned_facts = [
+        row
+        for row in facts
+        if bool(row.get("pinned")) and not _fact_in_profile(row, profile_keys)
+    ]
+    ordinary_facts = [
+        row
+        for row in facts
+        if not bool(row.get("pinned")) and not _fact_in_profile(row, profile_keys)
+    ]
+    fact_lines: list[str] = []
+    if pinned_facts:
+        fact_lines.append(PINNED_HEADING)
+        fact_lines.extend(
+            _fact_line(row, include_id=include_ids) for row in pinned_facts
+        )
+    if ordinary_facts:
+        fact_lines.append(FACT_HEADING)
+        fact_lines.extend(
+            _fact_line(row, include_id=include_ids) for row in ordinary_facts
+        )
 
     # Facts may use everything except the session reservation. Any unused
     # session reserve flows back to facts after sessions are placed.

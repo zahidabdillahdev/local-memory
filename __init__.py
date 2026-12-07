@@ -2467,6 +2467,9 @@ class LocalMemoryProvider(MemoryProvider):
             max_sessions=5,
             session_summary_chars=int(self._config.get("session_summary_chars", 300)),
             session_card_chars=int(self._config.get("session_card_chars", 250)),
+            session_summary_prefetch_days=int(
+                self._config.get("session_summary_prefetch_days", 30)
+            ),
             evidence_reserve_chars=int(self._config.get("evidence_reserve_chars", 900)),
             include_ids=True,
             trace_out=packing_trace,
@@ -2912,6 +2915,9 @@ class LocalMemoryProvider(MemoryProvider):
             ),
             session_card_chars=int(
                 self._config.get("session_card_chars", 250)
+            ),
+            session_summary_prefetch_days=int(
+                self._config.get("session_summary_prefetch_days", 30)
             ),
             evidence_reserve_chars=int(
                 self._config.get("evidence_reserve_chars", 900)
@@ -5558,6 +5564,17 @@ class LocalMemoryProvider(MemoryProvider):
                 "maximum": 10,
             },
             {
+                "key": "session_summary_prefetch_days",
+                "description": (
+                    "Skip session summaries older than this when prefetching "
+                    "(0 disables the age cutoff)."
+                ),
+                "type": "integer",
+                "default": 30,
+                "minimum": 0,
+                "maximum": 3650,
+            },
+            {
                 "key": "default_importance",
                 "description": "Default importance for new facts (0 to 1).",
                 "type": "number",
@@ -6379,6 +6396,9 @@ class LocalMemoryProvider(MemoryProvider):
                 "skip_builtin_mirrors": config["skip_builtin_mirrors"],
                 "skip_builtin_imports": config["skip_builtin_imports"],
                 "session_prefetch_limit": config["session_prefetch_limit"],
+                "session_summary_prefetch_days": config[
+                    "session_summary_prefetch_days"
+                ],
                 "default_importance": config["default_importance"],
                 "min_trust": config["min_trust"],
                 "session_summary_llm": config["session_summary_llm"],

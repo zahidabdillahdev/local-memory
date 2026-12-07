@@ -353,7 +353,7 @@ class PrefetchBudgetTests(unittest.TestCase):
             max_sessions=5,
         )
         self.assertLessEqual(len(block), 6000)
-        self.assertIn("Session summaries:", block)
+        self.assertIn("Historical session summaries (may be outdated):", block)
         self.assertIn("Anchors:", block)
         self.assertGreaterEqual(block.count("Anchors:"), 1)
 

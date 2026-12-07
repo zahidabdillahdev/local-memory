@@ -159,6 +159,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "skip_builtin_mirrors": True,
     "skip_builtin_imports": True,
     "session_prefetch_limit": 5,
+    "session_summary_prefetch_days": 30,
     "default_importance": 0.6,
     "min_trust": 0.3,
     "session_summary_llm": True,
@@ -539,6 +540,7 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
         config.get("multilingual_fallback"), False
     )
     for key, default, low, high in (
+        ("session_summary_prefetch_days", 30, 0, 3650),
         ("session_summary_chars", 300, 80, 1000),
         ("session_card_chars", 250, 80, 1000),
         ("evidence_reserve_chars", 900, 0, 2000),

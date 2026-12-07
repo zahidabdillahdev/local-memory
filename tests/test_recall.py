@@ -1,10 +1,17 @@
 import sys
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from core.recall import build_prefetch_block, is_profile_query, select_facts
+from core.config import _coerce_config
+from core.recall import (
+    build_prefetch_block,
+    is_profile_query,
+    select_facts,
+    select_sessions_for_prefetch,
+)
 
 
 class RecallTests(unittest.TestCase):
@@ -89,7 +96,7 @@ class RecallTests(unittest.TestCase):
         ]
         block, count = build_prefetch_block(facts, sessions, budget=2000)
         self.assertIn("Facts:", block)
-        self.assertIn("Session summaries:", block)
+        self.assertIn("Historical session summaries (may be outdated):", block)
         self.assertEqual(count, 2)
 
     def test_profile_is_injected_before_facts(self) -> None:
@@ -103,6 +110,77 @@ class RecallTests(unittest.TestCase):
         self.assertIn("short answers", block)
         self.assertLess(block.index("Profile:"), block.index("Facts:"))
         self.assertEqual(count, 2)
+
+    def test_profile_fact_is_not_repeated_in_facts_section(self) -> None:
+        fact = {
+            **self._fact("User prefers concise answers"),
+            "id": 12,
+            "category": "user_pref",
+            "pinned": False,
+        }
+        other = {**self._fact("Project Alpha uses SQLite"), "id": 13}
+        block, count = build_prefetch_block(
+            [fact, other],
+            [],
+            profile="Preferences:\n- User prefers concise answers",
+            budget=2000,
+            include_ids=True,
+        )
+        self.assertEqual(block.count("User prefers concise answers"), 1)
+        self.assertIn("Project Alpha uses SQLite", block)
+        self.assertEqual(count, 2)  # profile + one remaining fact
+
+    def test_profile_dedupe_handles_truncated_profile_item(self) -> None:
+        fact = {
+            **self._fact(
+                "User prefers concise answers in every project status update"
+            ),
+            "id": 14,
+            "category": "user_pref",
+        }
+        block, _ = build_prefetch_block(
+            [fact],
+            [],
+            profile="Preferences:\n- User prefers concise answers in every project...",
+            budget=2000,
+        )
+        self.assertEqual(
+            block.count("User prefers concise answers in every project"), 1
+        )
+        self.assertNotIn("Facts:", block)
+
+    def test_sessions_include_historical_heading_and_age_cutoff(self) -> None:
+        now = datetime.now(timezone.utc)
+        fresh = {
+            "title": "Fresh",
+            "summary": "Fresh summary",
+            "updated_at": (now - timedelta(days=2)).isoformat(),
+        }
+        old = {
+            "title": "Old",
+            "summary": "Old summary",
+            "updated_at": (now - timedelta(days=31)).isoformat(),
+        }
+        selected = select_sessions_for_prefetch(
+            [old, fresh], session_limit=5, max_age_days=30
+        )
+        self.assertEqual([row["title"] for row in selected], ["Fresh"])
+        self.assertEqual(
+            len(select_sessions_for_prefetch([old, fresh], session_limit=5)),
+            2,
+        )
+        block, _ = build_prefetch_block(
+            [],
+            [old, fresh],
+            budget=2000,
+            session_summary_prefetch_days=30,
+        )
+        self.assertIn("Historical session summaries (may be outdated):", block)
+        self.assertIn("Fresh summary", block)
+        self.assertNotIn("Old summary", block)
+        self.assertEqual(
+            _coerce_config({})["session_summary_prefetch_days"], 30
+        )
 
     def test_profile_intent_detection(self) -> None:
         self.assertTrue(is_profile_query("apa yang kamu tahu tentang aku?"))

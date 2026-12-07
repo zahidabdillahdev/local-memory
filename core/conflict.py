@@ -96,6 +96,40 @@ def _jaccard(left: set[str], right: set[str]) -> float:
     return len(left & right) / len(union) if union else 0.0
 
 
+_SHORT_FACT_CHARS = 120
+_SHORT_DUPLICATE_THRESHOLD = 0.88
+_CONTAINMENT_LEXICAL_FLOOR = 0.45
+
+
+def _word_tokens(text: Any) -> set[str]:
+    """Lowercase word tokens for conservative containment checks."""
+
+    return set(re.findall(r"[a-z0-9_]+", normalize_text(text).casefold()))
+
+
+def _tokens_contained(left: Any, right: Any) -> bool:
+    """True when the shorter fact's words are a subset of the longer one's."""
+
+    left_tokens = _word_tokens(left)
+    right_tokens = _word_tokens(right)
+    if not left_tokens or not right_tokens:
+        return False
+    shorter, longer = (
+        (left_tokens, right_tokens)
+        if len(left_tokens) <= len(right_tokens)
+        else (right_tokens, left_tokens)
+    )
+    if len(shorter) < 2:
+        return False
+    return shorter <= longer
+
+
+def _entity_context_aligned(left: Any, right: Any) -> bool:
+    """Require the same entity set (including both-empty) for containment."""
+
+    return _entities(left) == _entities(right)
+
+
 def _entities(text: Any) -> set[str]:
     result: set[str] = set()
     for raw in _ENTITY_RE.findall(str(text or "")):
@@ -358,9 +392,27 @@ class ConflictDetector:
         update_cue = has_update_cue(clean)
         slot_update = _single_value_update(old_text, clean)
 
-        if exact or (
+        short_pair = (
+            len(clean) < _SHORT_FACT_CHARS
+            and len(normalize_text(old_text)) < _SHORT_FACT_CHARS
+        )
+        threshold = _SHORT_DUPLICATE_THRESHOLD if short_pair else duplicate_threshold
+        contained = (
+            short_pair
+            and _entity_context_aligned(clean, old_text)
+            and _tokens_contained(clean, old_text)
+        )
+        similar = (
             candidate.lexical >= 0.78
-            and max(candidate.semantic, candidate.lexical) >= duplicate_threshold
+            and max(candidate.semantic, candidate.lexical) >= threshold
+        ) or (
+            contained
+            and candidate.lexical >= _CONTAINMENT_LEXICAL_FLOOR
+            and candidate.semantic >= 0.0
+        )
+
+        if exact or (
+            similar
             and not negation_flip
             and not update_cue
             and not slot_update

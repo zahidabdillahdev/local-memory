@@ -100,10 +100,23 @@ def _representation_priority(
     )
 
 
-def _shorten_profile_item(text: str, limit: int = 160) -> str:
+def _shorten_profile_item(
+    text: str,
+    limit: int = 160,
+    *,
+    pinned: bool = False,
+    fact_id: int | None = None,
+) -> str:
     value = normalize_text(text)
     if len(value) <= limit:
         return value
+    if pinned:
+        suffix = f" [truncated; fact_id={fact_id}]" if fact_id else " [truncated]"
+        room = max(0, int(limit) - len(suffix) - 3)
+        if room < 8:
+            return suffix.strip()
+        cut = value[:room].rstrip(" ,.;:-")
+        return (cut or value[:room]) + "..." + suffix
     cut = value[: max(1, limit - 3)]
     if " " in cut:
         cut = cut.rsplit(" ", 1)[0]
@@ -388,7 +401,21 @@ class Consolidator:
         used = len(header) + 1
         group = [header]
         for fact in items:
-            text = _shorten_profile_item(fact.get("text"))
+            pinned = bool(fact.get("pinned"))
+            fact_id = fact.get("id")
+            if pinned:
+                # Keep the full pinned rule when it fits. If the group budget
+                # forces a trim, make the loss explicit and expose the fact id
+                # so the agent can fetch the complete text.
+                line_limit = max(30, max(1, int(budget)) - used - 3)
+                text = _shorten_profile_item(
+                    fact.get("text"),
+                    limit=line_limit,
+                    pinned=True,
+                    fact_id=int(fact_id) if fact_id is not None else None,
+                )
+            else:
+                text = _shorten_profile_item(fact.get("text"))
             if not text:
                 continue
             line = f"- {text}"
@@ -426,7 +453,13 @@ class Consolidator:
         }
         weight_total = sum(weights.values())
         budgets = {
-            key: max(160, int(content_budget * weight / weight_total))
+            key: max(
+                1,
+                min(
+                    content_budget,
+                    max(160, int(content_budget * weight / weight_total)),
+                ),
+            )
             for key, weight in weights.items()
         }
 
@@ -491,7 +524,13 @@ class Consolidator:
             return ""
         text = "\n".join([header, *lines])
         if len(text) > max_chars:
-            text = text[: max_chars - 3].rstrip() + "..."
+            # Drop whole trailing lines rather than slicing a pinned
+            # truncation marker (which includes its fact_id) in half.
+            while len(lines) > 0 and len("\n".join([header, *lines])) > max_chars:
+                lines.pop()
+            text = "\n".join([header, *lines])
+            if len(text) > max_chars:
+                text = text[:max_chars].rstrip()
         return text
 
     def _build_llm_representation(
