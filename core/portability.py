@@ -13,6 +13,7 @@ import json
 import os
 import stat
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -31,6 +32,7 @@ _METADATA_KEY = "type"
 MAX_SOURCE_BYTES = 256 * 1024 * 1024
 MAX_LINE_BYTES = 4 * 1024 * 1024
 MAX_RECORDS = 500_000
+MAX_MARKDOWN_RECORDS = 20_000
 
 
 def plugin_version() -> str:
@@ -249,8 +251,9 @@ def build_records(
     return metadata, records
 
 
-def _open_secure(path: Path, text: str) -> None:
-    """Write ``text`` as a 0600 regular file without following symlinks."""
+@contextmanager
+def _open_secure_stream(path: Path):
+    """Yield a 0600 text stream without following symlinks."""
 
     try:
         existing = path.lstat()
@@ -272,12 +275,19 @@ def _open_secure(path: Path, text: str) -> None:
         except OSError:
             pass
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
+            yield handle
     finally:
         try:
             os.chmod(path, 0o600)
         except OSError:
             pass
+
+
+def _open_secure(path: Path, text: str) -> None:
+    """Compatibility helper for callers that already have the full text."""
+
+    with _open_secure_stream(path) as handle:
+        handle.write(text)
 
 
 def render_jsonl(metadata: Mapping[str, Any], records: Iterable[Mapping[str, Any]]) -> str:
@@ -412,25 +422,92 @@ def write_export(
     mode = str(output_format or "jsonl").strip().lower()
     if mode not in OUTPUT_MODES:
         raise ValueError(f"unknown export format {output_format!r}")
-    metadata, records = build_records(
-        store,
+    counts = store.export_counts(
         scope_ids=scope_ids,
         include_deleted=include_deleted,
         include_learnings=include_learnings,
-        redact=redact,
     )
-    if mode == "jsonl":
-        text = render_jsonl(metadata, records)
-    else:
+    scope_filter = None if scope_ids is None else scope_ids
+    if mode == "markdown":
+        if sum(counts.values()) > MAX_MARKDOWN_RECORDS:
+            raise ValueError(
+                "markdown export is too large "
+                f"({sum(counts.values())} records; limit {MAX_MARKDOWN_RECORDS}); "
+                "use --format jsonl for a streaming export"
+            )
+        metadata, records = build_records(
+            store,
+            scope_ids=scope_ids,
+            include_deleted=include_deleted,
+            include_learnings=include_learnings,
+            redact=redact,
+        )
         text = render_markdown(metadata, records)
-    if str(output) == "-":
-        sys.stdout.write(text)
-        destination = "-"
+        if str(output) == "-":
+            sys.stdout.write(text)
+            destination = "-"
+        else:
+            path = Path(output).expanduser()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with _open_secure_stream(path) as handle:
+                handle.write(text)
+            destination = str(path)
     else:
-        path = Path(output).expanduser()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _open_secure(path, text)
-        destination = str(path)
+        metadata = build_metadata(
+            store,
+            scope_filter=scope_filter,
+            include_deleted=include_deleted,
+            include_learnings=include_learnings,
+            counts=counts,
+        )
+        record_types = {
+            "facts": "fact",
+            "links": "link",
+            "outcomes": "outcome",
+            "session_learnings": "session_learning",
+        }
+        id_keys = {
+            "facts": "id",
+            "links": "id",
+            "outcomes": "fact_id",
+            "session_learnings": "id",
+        }
+        field_map = {
+            "facts": _FACT_FIELDS,
+            "links": _LINK_FIELDS,
+            "outcomes": _OUTCOME_FIELDS,
+            "session_learnings": _LEARNING_FIELDS,
+        }
+
+        def _write_rows(handle) -> None:
+            handle.write(json.dumps(dict(metadata), ensure_ascii=False, sort_keys=True))
+            handle.write("\n")
+            for kind, row in store.iter_export_bundle(
+                scope_ids=scope_ids,
+                include_deleted=include_deleted,
+                include_learnings=include_learnings,
+            ):
+                record = _record(
+                    record_types[kind],
+                    row,
+                    id_key=id_keys[kind],
+                    redact=redact,
+                    fields=field_map[kind],
+                )
+                handle.write(
+                    json.dumps(record, ensure_ascii=False, sort_keys=True)
+                )
+                handle.write("\n")
+
+        if str(output) == "-":
+            _write_rows(sys.stdout)
+            destination = "-"
+        else:
+            path = Path(output).expanduser()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with _open_secure_stream(path) as handle:
+                _write_rows(handle)
+            destination = str(path)
     return {
         "ok": True,
         "format": mode,
