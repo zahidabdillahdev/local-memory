@@ -59,13 +59,19 @@ class MemoryStoreTests(unittest.TestCase):
 
     def test_soft_and_hard_forget(self) -> None:
         soft = self.store.add_fact("Rahasia proyek adalah kopi")
-        self.store.forget_fact(soft["id"])
+        retired = self.store.forget_fact(soft["id"])
         self.assertEqual(self.store.search("rahasia"), [])
+        self.assertEqual(retired["status"], "forgotten")
+        self.assertEqual(retired["text"], "Rahasia proyek adalah kopi")
+        self.assertEqual(list(retired)[:3], ["status", "id", "text"])
 
         hard = self.store.add_fact("Fakta sementara untuk dihapus")
-        self.store.forget_fact(hard["id"], hard=True)
+        deleted = self.store.forget_fact(hard["id"], hard=True)
         self.assertEqual(self.store.stats()["facts_active"], 0)
         self.assertEqual(self.store.stats()["facts_total"], 1)
+        self.assertEqual(deleted["status"], "hard_deleted")
+        self.assertEqual(deleted["text"], "Fakta sementara untuk dihapus")
+        self.assertEqual(list(deleted)[:3], ["status", "id", "text"])
 
     def test_event_archive_is_deduplicated(self) -> None:
         messages = [

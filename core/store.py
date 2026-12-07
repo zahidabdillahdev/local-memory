@@ -2316,9 +2316,14 @@ class MemoryStore:
                     "explicit human authorization is required"
                 )
 
+            fact_text = str(row["text"] or "")
             if hard:
                 self._purge_fact_locked(int(fact_id))
-                return {"status": "hard_deleted", "id": int(fact_id)}
+                return {
+                    "status": "hard_deleted",
+                    "id": int(fact_id),
+                    "text": fact_text,
+                }
 
             self._conn.execute(
                 "UPDATE facts SET valid_to = ?, updated_at = ? "
@@ -2347,7 +2352,11 @@ class MemoryStore:
                     ),
                 ),
             )
-        return {"status": "forgotten", "id": int(fact_id)}
+        return {
+            "status": "forgotten",
+            "id": int(fact_id),
+            "text": fact_text,
+        }
 
     def reinforce_fact(
         self,

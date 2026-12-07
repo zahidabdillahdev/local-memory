@@ -5334,7 +5334,9 @@ class LocalMemoryProvider(MemoryProvider):
             return _error(str(exc))
         if str(result.get("status") or "") in {"forgotten", "hard_deleted"}:
             self._refresh_representation()
-        return _json({"ok": True, **result})
+        # Keep status/id/text as the first visible fields for tool-result cards;
+        # ``ok`` stays present for backward compatibility but moves last.
+        return _json({**result, "ok": True})
 
     def _tool_restore(self, args: dict[str, Any]) -> str:
         try:
