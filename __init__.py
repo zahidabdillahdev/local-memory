@@ -220,6 +220,33 @@ def _error(message: str) -> str:
     return _json({"error": message})
 
 
+def _error_meta(
+    message: str,
+    *,
+    code: str = "",
+    field: str = "",
+    hint: str = "",
+    **extra: Any,
+) -> str:
+    """Readable error plus stable machine-readable siblings.
+
+    ``error`` remains a plain string for backward compatibility; ``ok`` is
+    false and ``error_code``/``field``/``hint`` are additive top-level keys.
+    """
+
+    payload: dict[str, Any] = {"error": str(message), "ok": False}
+    if code:
+        payload["error_code"] = str(code)
+    if field:
+        payload["field"] = str(field)
+    if hint:
+        payload["hint"] = str(hint)
+    for key, value in extra.items():
+        if key not in payload:
+            payload[key] = value
+    return _json(payload)
+
+
 class LocalMemoryProvider(MemoryProvider):
     """Local SQLite memory provider for Hermes."""
 
@@ -3299,8 +3326,12 @@ class LocalMemoryProvider(MemoryProvider):
                 "name": "local_memory_add",
                 "description": (
                     "Store one durable fact in local memory. Use for stable user "
-                    "preferences, decisions, constraints, project facts, or tool setup. "
-                    "Do not store secrets or small talk."
+                    "preferences, decisions, constraints, project facts, or tool "
+                    "setup. Use local_memory_update to edit/correct an existing "
+                    "fact in place, local_memory_record_outcome for outcomes or "
+                    "evidence, and add with supersedes_id only for a genuinely "
+                    "new fact that replaces an old one. Do not store secrets or "
+                    "small talk."
                 ),
                 "parameters": {
                     "type": "object",
@@ -3327,13 +3358,20 @@ class LocalMemoryProvider(MemoryProvider):
                         },
                         "supersedes_id": {
                             "type": "integer",
-                            "description": "ID of the old fact this fact replaces.",
+                            "description": (
+                                "ID of an old fact that this genuinely new fact "
+                                "replaces. Do not use this to edit existing text; "
+                                "use local_memory_update for corrections."
+                            ),
                         },
                         "scope_id": {
                             "type": "string",
                             "description": (
-                                "Optional scope override: empty/Global or a "
-                                "portable git:/dir: project scope."
+                                "Omit to inherit/use the active/default scope. "
+                                "Pass an explicit non-empty scope (for example "
+                                "'git:...') only when intentional. Passing '' "
+                                "explicitly targets Global: never pass '' just "
+                                "to request the default."
                             ),
                         },
                         "reference_time": {
@@ -3341,7 +3379,8 @@ class LocalMemoryProvider(MemoryProvider):
                             "description": (
                                 "Optional business valid_from timestamp "
                                 "(ISO-8601 or YYYY-MM-DD); recorded_at remains "
-                                "transaction time."
+                                "transaction time. Example: '2026-12-07' or "
+                                "'2026-12-07T14:30:00Z'."
                             ),
                         },
                         "outcome_status": {
@@ -3387,7 +3426,9 @@ class LocalMemoryProvider(MemoryProvider):
                 "name": "local_memory_record_outcome",
                 "description": (
                     "Store a verified success, failure, or workaround lesson with "
-                    "its evidence and optional same-scope outcome link."
+                    "its evidence and optional same-scope outcome link. Use this "
+                    "instead of add/update for outcomes; local_memory_update is "
+                    "for correcting normal facts."
                 ),
                 "parameters": {
                     "type": "object",
@@ -3426,7 +3467,12 @@ class LocalMemoryProvider(MemoryProvider):
                         },
                         "scope_id": {
                             "type": "string",
-                            "description": "Optional scope override.",
+                            "description": (
+                                "Omit to inherit/use the active/default scope. "
+                                "Pass a non-empty scope only when intentional; "
+                                "passing '' explicitly targets Global, not the "
+                                "default. Do not pass '' just to inherit."
+                            ),
                         },
                     },
                     "required": ["text", "outcome_status"],
@@ -3435,8 +3481,10 @@ class LocalMemoryProvider(MemoryProvider):
             {
                 "name": "local_memory_update",
                 "description": (
-                    "Replace one active fact with corrected text. Retires the old "
-                    "fact, keeps history, and embeds the new version."
+                    "Edit/correct one active fact in place: retires the old fact, "
+                    "keeps history, and embeds the corrected version. Use add with "
+                    "supersedes_id only for a genuinely new replacement fact; use "
+                    "local_memory_record_outcome for outcomes/evidence."
                 ),
                 "parameters": {
                     "type": "object",
@@ -3467,13 +3515,27 @@ class LocalMemoryProvider(MemoryProvider):
                         },
                         "scope_id": {
                             "type": "string",
-                            "description": "Optional new scope (empty = Global).",
+                            "description": (
+                                "Omit to keep the fact's current scope. A non-empty "
+                                "value explicitly moves scope. Passing '' targets "
+                                "Global and requires allow_scope_move=true; never "
+                                "pass '' just to request the default."
+                            ),
+                        },
+                        "allow_scope_move": {
+                            "type": "boolean",
+                            "default": False,
+                            "description": (
+                                "Only set true when explicitly moving a fact to "
+                                "scope_id='' (Global). Omit for normal edits."
+                            ),
                         },
                         "reference_time": {
                             "type": "string",
                             "description": (
                                 "Optional business valid_from timestamp for "
-                                "out-of-order historical corrections."
+                                "out-of-order historical corrections. Example: "
+                                "'2026-12-07' or '2026-12-07T14:30:00Z'."
                             ),
                         },
                     },
@@ -3504,7 +3566,11 @@ class LocalMemoryProvider(MemoryProvider):
                         },
                         "scope_id": {
                             "type": "string",
-                            "description": "Optional exact project scope (empty = Global).",
+                            "description": (
+                                "Omit to search Global + active scope. Pass a "
+                                "non-empty exact scope to search just that scope; "
+                                "passing '' targets Global only, not the default."
+                            ),
                         },
                         "all_scopes": {
                             "type": "boolean",
@@ -3519,15 +3585,17 @@ class LocalMemoryProvider(MemoryProvider):
                         "as_of": {
                             "type": "string",
                             "description": (
-                                "Optional ISO-8601 or YYYY-MM-DD valid-time "
-                                "reconstruction."
+                                "Optional valid-time reconstruction (ISO-8601 or "
+                                "YYYY-MM-DD) for facts true at that date. Example: "
+                                "'2025-12-31'."
                             ),
                         },
                         "belief_as_of": {
                             "type": "string",
                             "description": (
-                                "Optional ISO-8601 or YYYY-MM-DD system-time belief "
-                                "reconstruction."
+                                "Optional system-time belief reconstruction "
+                                "(ISO-8601 or YYYY-MM-DD) for what was believed at "
+                                "that date. Example: '2026-01-15'."
                             ),
                         },
                     },
@@ -4041,7 +4109,15 @@ class LocalMemoryProvider(MemoryProvider):
             try:
                 supersedes_id = int(supersedes_id)
             except (TypeError, ValueError):
-                return _error("supersedes_id must be an integer")
+                return _error_meta(
+                    "supersedes_id must be an integer",
+                    code="INVALID_ARGUMENT",
+                    field="supersedes_id",
+                    hint=(
+                        "Pass the integer id of an active fact to replace, or "
+                        "omit supersedes_id."
+                    ),
+                )
             # Inherit the predecessor's scope only inside the same
             # peer/workspace boundary. Never let a supersede cross that
             # boundary implicitly.
@@ -4130,18 +4206,23 @@ class LocalMemoryProvider(MemoryProvider):
             )
         except ValueError as exc:
             if supersedes_id is not None and old_target is not None:
-                return _json(
-                    {
-                        "ok": False,
-                        "status": "error",
-                        "error": str(exc),
-                        "supersedes_id": supersedes_id,
-                        "target_scope_id": str(old_target.get("scope_id") or ""),
-                        "target_peer_id": str(old_target.get("peer_id") or ""),
-                        "target_workspace_id": str(
-                            old_target.get("workspace_id") or ""
-                        ),
-                    }
+                target_scope = str(old_target.get("scope_id") or "")
+                return _error_meta(
+                    str(exc),
+                    code="CROSS_SCOPE_SUPERSEDE",
+                    field="scope_id",
+                    hint=(
+                        "Pass scope_id="
+                        f"{target_scope!r} to match the target fact, or omit "
+                        "supersedes_id and add a separate fact."
+                    ),
+                    status="error",
+                    supersedes_id=supersedes_id,
+                    target_scope_id=target_scope,
+                    target_peer_id=str(old_target.get("peer_id") or ""),
+                    target_workspace_id=str(
+                        old_target.get("workspace_id") or ""
+                    ),
                 )
             return _error(str(exc))
         if result.get("status") not in {"pending_conflict", "quarantined"}:
@@ -4201,14 +4282,29 @@ class LocalMemoryProvider(MemoryProvider):
         try:
             fact_id = int(args.get("fact_id"))
         except (TypeError, ValueError):
-            return _error("fact_id must be an integer")
+            return _error_meta(
+                "fact_id must be an integer",
+                code="INVALID_FACT_ID",
+                field="fact_id",
+                hint="Pass the integer fact_id returned by local_memory_search.",
+            )
         text = normalize_text(args.get("text"))
         if not text:
-            return _error("text is required")
+            return _error_meta(
+                "text is required",
+                code="INVALID_ARGUMENT",
+                field="text",
+                hint="Provide the corrected, self-contained text to store.",
+            )
         try:
             text = redact_for_storage(text, field="fact text")
         except ValueError as exc:
-            return _error(str(exc))
+            return _error_meta(
+                str(exc),
+                code="INVALID_ARGUMENT",
+                field="text",
+                hint="Remove secret-shaped content and retry with safe fact text.",
+            )
         read_scope = self._read_scope_kwargs()
         old = self._store.get_fact(  # type: ignore[union-attr]
             fact_id,
@@ -4216,15 +4312,54 @@ class LocalMemoryProvider(MemoryProvider):
             **read_scope,
         )
         if old is None:
-            return _error(f"active fact {fact_id} was not found")
+            return _error_meta(
+                f"active fact {fact_id} was not found",
+                code="FACT_NOT_FOUND",
+                field="fact_id",
+                hint=(
+                    "Call local_memory_search to verify the active fact_id in "
+                    "the current scope before updating it."
+                ),
+            )
+        if bool(old.get("pinned")):
+            return _error_meta(
+                f"fact {fact_id} is a pinned human rule; "
+                "explicit human authorization is required",
+                code="FACT_PINNED",
+                field="fact_id",
+                hint=(
+                    "Ask the human to unpin it first with "
+                    f"`hermes local-memory unpin {fact_id}`, then retry the update."
+                ),
+            )
         category = str(args.get("category") or old.get("category") or "general")
         keywords = args.get("keywords")
         importance = args.get("importance", old.get("importance", 0.6))
-        target_scope = (
-            normalize_scope_id(args.get("scope_id"))
-            if "scope_id" in args
-            else str(old.get("scope_id") or "")
-        )
+        old_scope = str(old.get("scope_id") or "")
+        explicit_scope = args.get("scope_id") if "scope_id" in args else None
+        if explicit_scope is None:
+            target_scope = old_scope
+            scope_move_requested = False
+        else:
+            target_scope = normalize_scope_id(explicit_scope)
+            scope_move_requested = target_scope != old_scope
+            if (
+                scope_move_requested
+                and target_scope == ""
+                and not bool(args.get("allow_scope_move", False))
+            ):
+                return _error_meta(
+                    "scope_id="" targets Global and would move this fact "
+                    "outside its current scope",
+                    code="SCOPE_MOVE_REQUIRES_CONSENT",
+                    field="scope_id",
+                    hint=(
+                        f"Omit scope_id to keep the current scope "
+                        f"({old_scope!r}), or pass allow_scope_move=true "
+                        "together with scope_id="" only when a Global move "
+                        "is explicitly intended."
+                    ),
+                )
         try:
             result = self._store.add_fact(  # type: ignore[union-attr]
                 text,
@@ -4240,13 +4375,32 @@ class LocalMemoryProvider(MemoryProvider):
                 peer_id=self._peer_id,
                 workspace_id=self._workspace_id,
                 scope_id=target_scope,
-                allow_scope_move=True,
+                allow_scope_move=scope_move_requested,
                 trust_tier="agent_extracted",
                 source_session_id=str(getattr(self, "_session_id", "") or ""),
                 reference_time=str(args.get("reference_time") or ""),
             )
         except ValueError as exc:
-            return _error(str(exc))
+            message = str(exc)
+            if "pinned human rule" in message:
+                return _error_meta(
+                    message,
+                    code="FACT_PINNED",
+                    field="fact_id",
+                    hint=(
+                        "Ask the human to unpin it first with "
+                        f"`hermes local-memory unpin {fact_id}`, then retry."
+                    ),
+                )
+            return _error_meta(
+                message,
+                code="UPDATE_FAILED",
+                field="fact_id",
+                hint=(
+                    "Verify the fact is active in the current scope, or retry "
+                    "without changing scope."
+                ),
+            )
         self._embed_fact(result.get("id"), text)
         self._refresh_representation()
         return _json(
@@ -5371,11 +5525,27 @@ class LocalMemoryProvider(MemoryProvider):
         try:
             fact_id = int(args.get("fact_id"))
         except (TypeError, ValueError):
-            return _error("fact_id must be an integer")
+            return _error_meta(
+                "fact_id must be an integer",
+                code="INVALID_FACT_ID",
+                field="fact_id",
+                hint=(
+                    "Pass the integer fact_id returned by local_memory_search; "
+                    "do not pass a guess or a text label."
+                ),
+            )
         hard = bool(args.get("hard", False))
         purge_source = bool(args.get("purge_source", False))
         if purge_source and not hard:
-            return _error("purge_source requires hard=true")
+            return _error_meta(
+                "purge_source requires hard=true",
+                code="INVALID_ARGUMENT",
+                field="purge_source",
+                hint=(
+                    "Set hard=true when requesting a source purge; "
+                    "purge_source only applies to permanent deletes."
+                ),
+            )
         try:
             result = self._store.forget_fact(  # type: ignore[union-attr]
                 fact_id,
@@ -5386,7 +5556,40 @@ class LocalMemoryProvider(MemoryProvider):
                 **self._read_scope_kwargs(),
             )
         except ValueError as exc:
-            return _error(str(exc))
+            message = str(exc)
+            if "pinned human rule" in message:
+                return _error_meta(
+                    message,
+                    code="FACT_PINNED",
+                    field="fact_id",
+                    hint=(
+                        "A human must run "
+                        f"`hermes local-memory forget {fact_id} --allow-pinned` "
+                        "to authorize deleting a pinned rule."
+                    ),
+                )
+            return _error_meta(
+                message,
+                code="FORGET_FAILED",
+                field="fact_id",
+                hint=(
+                    "Call local_memory_search first and retry with the active "
+                    "fact_id in the current scope."
+                ),
+            )
+        if str(result.get("status") or "") == "not_found":
+            return _error_meta(
+                f"Fact {fact_id} was not found in the current scope; "
+                "nothing was forgotten.",
+                code="FACT_NOT_FOUND",
+                field="fact_id",
+                hint=(
+                    "Call local_memory_search to verify the active fact_id and "
+                    "scope before retrying; do not report success without it."
+                ),
+                status="not_found",
+                id=fact_id,
+            )
         if str(result.get("status") or "") in {"forgotten", "hard_deleted"}:
             self._refresh_representation()
         # Keep status/id/text as the first visible fields for tool-result cards;

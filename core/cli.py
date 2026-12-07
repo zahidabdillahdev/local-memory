@@ -1878,7 +1878,7 @@ def _forget(args: argparse.Namespace) -> int:
             hard=hard,
             purge_source=purge_source,
             workspace_id=workspace,
-            allow_pinned_override=True,
+            allow_pinned_override=bool(getattr(args, "allow_pinned", False)),
             **scope,
         )
         if str(result.get("status") or "") in {"forgotten", "hard_deleted"}:
@@ -2776,6 +2776,11 @@ def register_cli(subparser: Any) -> None:
             "with --hard, purge/redact the linked source event, observations, "
             "and queued extraction payloads"
         ),
+    )
+    forget.add_argument(
+        "--allow-pinned",
+        action="store_true",
+        help="authorize removing a pinned human rule (explicit human intent)",
     )
     forget.add_argument("--peer", default="local-user")
     _add_scope_args(forget)
