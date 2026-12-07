@@ -9,7 +9,7 @@
 </p>
 <h1 align="center">local-memory</h1>
 <p align="center">
-  Hermes Agent 的本地优先持久记忆 · 仅一个 SQLite 文件，零云端
+  Hermes Agent 的本地优先持久记忆 · 仅一个 SQLite 文件，本地优先存储，可选 LLM 功能
 </p>
 <p align="center">
   <img src="https://img.shields.io/badge/RELEASE-V1.0.3-fabd2f?style=for-the-badge&labelColor=282828" alt="Release v1.0.3" />
@@ -33,7 +33,8 @@
 `local-memory` 是 [Hermes Agent](https://github.com/NousResearch/hermes-agent)
 的本地优先持久记忆插件。仅一个 SQLite 文件即可保存持久事实、脱敏后的会话轮次、
 会话摘要、可选向量、图谱边和检索反馈。召回路径确定、可审计，并且在热路径上
-完全不调用 LLM —— 不需要云账号、向量数据库、后台守护进程或模型下载。
+完全不调用 LLM —— 本地存储不需要云账号、向量数据库、后台守护进程或模型下载；
+可选的冷路径 LLM 功能仅在启用时使用配置好的 Hermes 模型提供商（见下方披露）。
 
 它面向希望让 Agent 记住信息、但不愿把记忆交给厂商的用户：所有数据都是你拥有的
 文件，每个结果都可追踪，每次写入都会经过重复、冲突和隔离检查。
@@ -138,7 +139,7 @@ hermes plugins validate /path/to/local-memory --json
 ## 架构
 
 <p align="center">
-  <img src="assets/architecture.svg" alt="local-memory 架构：一个 SQLite 文件、作用域记忆、零云端" width="900" />
+  <img src="assets/architecture.svg" alt="local-memory 架构：一个 SQLite 文件、作用域记忆、本地优先存储、可选 LLM 功能" width="900" />
 </p>
 
 ```mermaid
@@ -285,6 +286,7 @@ TUI 按键：`s` 切换作用域，`/` 搜索，`f` 事实，`e` 会话，`p` �
 - **单文件、`0600`：** SQLite WAL、`PRAGMA secure_delete=ON`，持久化前脱敏。
 - **零遥测：** 无分析、远程配置、账号或任何 phone-home 行为。
 - **零 LLM 热路径：** 召回不调用 LLM，也不发起网络请求（明确配置的 embedding 端点除外）。
+- **可选 LLM 冷路径：** 会话摘要默认使用配置好的 Hermes 模型提供商（`session_summary_llm: true`）；LLM 提取默认关闭（`llm_extraction: false`）。两者都设为 `false` 可完全避免 LLM 调用。
 - **默认 7 个 Agent 工具：** 不新增默认 LLM 工具或上下文开销；运维能力留在 CLI/TUI。
 - **轻量导入：** 插件、记忆、召回或状态路径不导入重型 ML/TUI 库；只有人类可读的 Rich CLI
   渲染会延迟加载 Rich。
@@ -294,9 +296,11 @@ TUI 按键：`s` 切换作用域，`/` 搜索，`f` 事实，`e` 会话，`p` �
 
 ## 隐私、安全与披露
 
-- 除非你导出或配置 embedding 端点，记忆数据保留在 `~/.hermes/local_memory.db`。
+- 除非你导出或配置 embedding / LLM 端点，记忆数据保留在 `~/.hermes/local_memory.db`。
 - 存储前会检测并替换密钥；API key 绝不会写入 `local_memory.json`。
 - 可选的 embedding 调用只会把你查询/存储的文本发送到你配置的端点。
+- **可选 LLM 功能：** `session_summary_llm`（默认 `true`）会在会话结束时把脱敏/限长的会话记录发送给配置好的 Hermes 模型提供商；`llm_extraction`（默认 `false`）会把脱敏/限长的单轮文本发送给模型做结构化提取。把任一开关设为 `false` 即可避免对应调用。
+- **事件保留：** `event_retention_days` 与 `max_events` 默认都是 `0`，即永久保留事件。推荐值为 `90` 天和 `50000` 条；两者都为无界时 `doctor` 会给出提示。
 - 没有后台上传、分析或远程配置。
 - 安全策略与威胁模型：[SECURITY.md](SECURITY.md)、[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)。
 - 按 [SECURITY.md](SECURITY.md) 私下报告漏洞；不要在 issue 中包含真实密钥或记忆内容。
@@ -315,4 +319,4 @@ TUI 按键：`s` 切换作用域，`/` 搜索，`f` 事实，`e` 会话，`p` �
 
 ## 许可证
 
-MIT —— 见 [LICENSE](LICENSE)。`local-memory` 100% 免费开源，不需要账号、配额或云依赖。
+MIT —— 见 [LICENSE](LICENSE)。`local-memory` 100% 免费开源，不需要账号、配额或强制云依赖。

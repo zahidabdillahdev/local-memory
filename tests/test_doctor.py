@@ -385,6 +385,67 @@ class DoctorTests(unittest.TestCase):
         self.assertIsInstance(code, int)
 
 
+    def test_llm_feature_check_is_informational(self) -> None:
+        active = doctor._llm_feature_check(
+            {"session_summary_llm": True, "llm_extraction": False}
+        )
+        self.assertEqual(active.status, doctor.OK)
+        self.assertTrue(active.details["session_summary_llm"])
+        self.assertFalse(active.details["llm_extraction"])
+        self.assertEqual(
+            active.details["active_features"], ["session_summary_llm"]
+        )
+        self.assertIn("session_summary_llm", active.message)
+
+        disabled = doctor._llm_feature_check(
+            {
+                "session_summary_llm": False,
+                "llm_extraction": False,
+                "representation_llm_enabled": False,
+            }
+        )
+        self.assertEqual(disabled.status, doctor.OK)
+        self.assertEqual(disabled.details["active_features"], [])
+        self.assertIn("disabled", disabled.message)
+
+    def test_retention_check_advisory_without_pruning(self) -> None:
+        unbounded = doctor._retention_check(
+            self.db_path,
+            {"event_retention_days": 0, "max_events": 0},
+        )
+        self.assertEqual(unbounded.status, doctor.OK)
+        self.assertTrue(unbounded.details["unbounded"])
+        self.assertEqual(unbounded.details["event_retention_days"], 0)
+        self.assertEqual(unbounded.details["max_events"], 0)
+        self.assertEqual(
+            unbounded.details["recommended"],
+            {"event_retention_days": 90, "max_events": 50000},
+        )
+        self.assertIn("90", unbounded.message)
+        self.assertIn("50000", unbounded.message)
+
+        bounded = doctor._retention_check(
+            self.db_path,
+            {"event_retention_days": 90, "max_events": 50000},
+        )
+        self.assertEqual(bounded.status, doctor.OK)
+        self.assertFalse(bounded.details["unbounded"])
+        self.assertEqual(bounded.details["event_retention_days"], 90)
+        self.assertEqual(bounded.details["max_events"], 50000)
+
+    def test_doctor_report_includes_llm_and_retention_checks(self) -> None:
+        with mock.patch.object(
+            doctor, "_package_available", side_effect=_healthy_packages
+        ), mock.patch.object(
+            doctor, "_package_version", side_effect=_package_versions
+        ):
+            report = self._collect()
+        checks = {check.id: check for check in report.checks}
+        self.assertEqual(checks["runtime:llm-features"].status, doctor.OK)
+        self.assertEqual(checks["database:event-retention"].status, doctor.OK)
+        self.assertTrue(checks["database:event-retention"].details["unbounded"])
+        self.assertEqual(report.status, doctor.OK)
+
 @unittest.skipUnless(TEXTUAL_AVAILABLE, "textual is not installed")
 class DoctorTUITests(unittest.IsolatedAsyncioTestCase):
     async def _wait_for_doctor(self, app, pilot) -> None:

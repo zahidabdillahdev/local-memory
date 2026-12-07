@@ -366,6 +366,111 @@ def _config_check(home: Path) -> Check:
     )
 
 
+def _as_bool(value: Any, default: bool = False) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if not text:
+        return default
+    return text not in {"0", "false", "no", "off", "disabled"}
+
+
+def _llm_feature_check(config: dict[str, Any]) -> Check:
+    session_summary = _as_bool(config.get("session_summary_llm"), True)
+    extraction = _as_bool(config.get("llm_extraction"), False)
+    representation = _as_bool(config.get("representation_llm_enabled"), False)
+    active = [
+        name
+        for name, enabled in (
+            ("session_summary_llm", session_summary),
+            ("llm_extraction", extraction),
+            ("representation_llm_enabled", representation),
+        )
+        if enabled
+    ]
+    if active:
+        message = (
+            "Optional LLM features active: "
+            + ", ".join(active)
+            + "; redacted/capped context may be sent to the configured "
+            "Hermes model provider."
+        )
+    else:
+        message = "Optional LLM features are disabled."
+    return Check(
+        id="runtime:llm-features",
+        category="Runtime & Plugin",
+        name="Optional LLM features",
+        status=OK,
+        message=message,
+        details={
+            "session_summary_llm": session_summary,
+            "llm_extraction": extraction,
+            "representation_llm_enabled": representation,
+            "active_features": active,
+            "informational": True,
+        },
+    )
+
+
+def _retention_check(db_path: Path, config: dict[str, Any]) -> Check:
+    try:
+        days = max(0, int(float(config.get("event_retention_days", 0) or 0)))
+    except (TypeError, ValueError):
+        days = 0
+    try:
+        max_events = max(0, int(float(config.get("max_events", 0) or 0)))
+    except (TypeError, ValueError):
+        max_events = 0
+    event_count: int | None = None
+    if db_path.is_file():
+        try:
+            connection = sqlite3.connect(
+                f"file:{db_path}?mode=ro", uri=True, timeout=2.0
+            )
+            try:
+                row = connection.execute("SELECT COUNT(*) FROM events").fetchone()
+                event_count = int(row[0]) if row else 0
+            finally:
+                connection.close()
+        except (sqlite3.Error, OSError, TypeError, ValueError):
+            event_count = None
+    unbounded = days <= 0 and max_events <= 0
+    if unbounded:
+        message = (
+            "Event retention is unbounded (event_retention_days=0, "
+            "max_events=0); consider event_retention_days=90 and "
+            "max_events=50000. 0 means unlimited."
+        )
+    else:
+        parts = []
+        if days > 0:
+            parts.append(f"event_retention_days={days}")
+        if max_events > 0:
+            parts.append(f"max_events={max_events}")
+        message = "Event retention is bounded: " + ", ".join(parts)
+    return Check(
+        id="database:event-retention",
+        category="Database Health & Permissions",
+        name="Event retention",
+        status=OK,
+        message=message,
+        details={
+            "event_retention_days": days,
+            "max_events": max_events,
+            "events": event_count,
+            "unbounded": unbounded,
+            "recommended": {
+                "event_retention_days": 90,
+                "max_events": 50000,
+            },
+            "informational": True,
+        },
+    )
+
+
 def _dependency_checks() -> list[Check]:
     return [
         _check_package("rich", minimum=MIN_RICH, label="Rich"),
@@ -1416,6 +1521,7 @@ def collect_checks(
     checks: list[Check] = []
     checks.extend(_runtime_checks())
     checks.append(_config_check(home))
+    checks.append(_llm_feature_check(config))
     checks.extend(_dependency_checks())
     embedding_config = dict(config)
     embedding_config.setdefault("hermes_home", str(home))
@@ -1428,6 +1534,7 @@ def collect_checks(
         )
     )
     checks.extend(_db_checks(database, config))
+    checks.append(_retention_check(database, config))
     checks.append(_pipeline_check(database))
     checks.extend(_backup_checks(backups, verbose=verbose))
     return DoctorReport(checks=checks)

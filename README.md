@@ -9,7 +9,7 @@
 </p>
 <h1 align="center">local-memory</h1>
 <p align="center">
-  Local-first persistent memory for Hermes Agent · One SQLite file, zero cloud
+  Local-first persistent memory for Hermes Agent · One SQLite file, local-first storage, optional LLM features
 </p>
 <p align="center">
   <img src="https://img.shields.io/badge/RELEASE-V1.0.3-fabd2f?style=for-the-badge&labelColor=282828" alt="Release v1.0.3" />
@@ -34,8 +34,9 @@
 [Hermes Agent](https://github.com/NousResearch/hermes-agent). One SQLite file
 stores durable facts, redacted conversation turns, session summaries, optional
 embeddings, graph links, and retrieval feedback. Recall is deterministic and
-zero-LLM on the hot path. It needs no cloud account, no vector database, no
-daemon, and no model download.
+zero-LLM on the hot path. Local storage needs no cloud account, no vector
+database, no daemon, and no model download; optional cold-path LLM features use
+the configured Hermes model provider only when enabled (see the disclosure below).
 
 It is built for people who want their agent to remember without handing memory
 to a vendor: everything is a file you own, every result is traceable, and every
@@ -147,7 +148,7 @@ preserved.
 ## Architecture
 
 <p align="center">
-  <img src="assets/architecture.svg" alt="local-memory architecture: one SQLite file, scoped memory, zero cloud" width="900" />
+  <img src="assets/architecture.svg" alt="local-memory architecture: one SQLite file, scoped memory, local-first storage, optional LLM features" width="900" />
 </p>
 
 ```mermaid
@@ -300,6 +301,7 @@ JSON and human output:
 - **Single file, `0600`:** SQLite with WAL, `PRAGMA secure_delete=ON`, redaction before persistence.
 - **Zero telemetry:** no analytics, remote config, accounts, or phone-home behavior.
 - **Zero-LLM hot path:** recall makes no LLM calls and no network calls beyond an explicitly configured embedding endpoint.
+- **Optional LLM cold path:** session summaries use the configured Hermes model provider by default (`session_summary_llm: true`); LLM extraction is off by default (`llm_extraction: false`). Set both to `false` for no LLM calls.
 - **Seven default agent tools:** no new default LLM tools or context bloat; operator features stay in the CLI/TUI.
 - **Lightweight imports:** no heavy ML/TUI imports on plugin, remember, recall, or status paths; Rich is lazy-loaded only for human-rich CLI rendering.
 - **<100 ms cold start:** measured on this codebase during recent QC — ~88 ms recall, ~61 ms doctor in fresh processes; single SQLite file and no daemon.
@@ -307,9 +309,11 @@ JSON and human output:
 
 ## Privacy, Security & Disclosure
 
-- Memory data stays in `~/.hermes/local_memory.db` unless you export it or configure an embedding endpoint.
+- Memory data stays in `~/.hermes/local_memory.db` unless you export it or configure an embedding or LLM endpoint.
 - Secrets are detected and replaced before storage; API keys are never written to `local_memory.json`.
 - Optional embedding calls send only the text you query/store to the endpoint you configure.
+- **Optional LLM features:** with `session_summary_llm` (default `true`), a redacted/capped session transcript is sent to the configured Hermes model provider when a session ends. With `llm_extraction` (default `false`), redacted/capped turn text is sent for structured observation extraction. Set either flag to `false` to avoid those provider calls.
+- **Event retention:** `event_retention_days` and `max_events` default to `0`, which keeps events forever. Recommended values are `90` days and `50000` events; `doctor` prints an advisory when both are unbounded.
 - No background upload, no analytics, no remote configuration.
 - Security policy and threat model: [SECURITY.md](SECURITY.md), [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 - Report vulnerabilities privately per [SECURITY.md](SECURITY.md); do not include live secrets or memory contents in issues.
@@ -327,4 +331,4 @@ Contributor setup: [CONTRIBUTING.md](CONTRIBUTING.md). Compatibility: [docs/COMP
 ## License
 
 MIT — see [LICENSE](LICENSE). `local-memory` is 100% free and open source, with
-no account, quota, or cloud dependency.
+no account, quota, or mandatory cloud dependency.

@@ -4159,8 +4159,16 @@ class MemoryStore:
                     pass
             return size
 
+        def wal_bytes() -> int:
+            try:
+                return int(Path(str(db_path) + "-wal").stat().st_size)
+            except OSError:
+                return 0
+
         before = total_bytes()
+        wal_before = wal_bytes()
         errors: list[str] = []
+        warnings: list[str] = []
         orphan_sql = (
             "SELECT COUNT(*) AS n FROM embeddings "
             "WHERE owner_type = 'fact' AND CAST(owner_id AS INTEGER) NOT IN "
@@ -4172,11 +4180,17 @@ class MemoryStore:
             "before_bytes": before,
             "after_bytes": before,
             "saved_bytes": 0,
+            "wal_bytes_before": wal_before,
+            "wal_bytes_after": wal_before,
+            "wal_bytes": wal_before,
+            "wal_truncated": False,
+            "wal_checkpoint": {},
             "orphaned_embeddings_removed": 0,
             "fts_optimized": 0,
             "fts_rebuild_recommended": False,
             "vacuumed": False,
             "errors": errors,
+            "warnings": warnings,
         }
         orphan_count = 0
         try:
@@ -4215,8 +4229,23 @@ class MemoryStore:
                     except sqlite3.Error as exc:
                         errors.append(f"{fts} optimize failed: {exc}")
                 self._conn.commit()
+
+                def checkpoint(mode: str) -> dict[str, Any]:
+                    row = self._conn.execute(
+                        f"PRAGMA wal_checkpoint({mode})"
+                    ).fetchone()
+                    if row is None:
+                        return {"mode": mode, "busy": 0, "log": 0, "checkpointed": 0}
+                    return {
+                        "mode": mode,
+                        "busy": int(row[0] or 0),
+                        "log": int(row[1] or 0),
+                        "checkpointed": int(row[2] or 0),
+                    }
+
+                wal_blocked = False
                 try:
-                    self._conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+                    report["wal_checkpoint"] = checkpoint("PASSIVE")
                 except sqlite3.Error as exc:
                     errors.append(f"wal checkpoint failed: {exc}")
                 try:
@@ -4224,17 +4253,74 @@ class MemoryStore:
                 except sqlite3.Error as exc:
                     errors.append(f"pragma optimize failed: {exc}")
                 if vacuum:
+                    # A truncating checkpoint is best-effort: readers can make
+                    # it busy. Fall back to PASSIVE and never fail the command.
+                    try:
+                        truncate_result = checkpoint("TRUNCATE")
+                        report["wal_checkpoint"] = truncate_result
+                        wal_blocked = bool(truncate_result.get("busy"))
+                        if wal_blocked:
+                            warnings.append(
+                                "wal truncate checkpoint was blocked by a reader; "
+                                "fell back to PASSIVE"
+                            )
+                            report["wal_checkpoint"] = checkpoint("PASSIVE")
+                    except sqlite3.Error as exc:
+                        wal_blocked = True
+                        warnings.append(
+                            f"wal truncate checkpoint failed ({exc}); "
+                            "fell back to PASSIVE"
+                        )
+                        try:
+                            report["wal_checkpoint"] = checkpoint("PASSIVE")
+                        except sqlite3.Error as fallback_exc:
+                            errors.append(
+                                f"wal checkpoint fallback failed: {fallback_exc}"
+                            )
                     try:
                         self._conn.execute("VACUUM")
                         report["vacuumed"] = True
                     except sqlite3.Error as exc:
                         errors.append(f"vacuum failed: {exc}")
+                    # VACUUM can write new WAL pages; truncate again so the
+                    # final reported size reflects the post-vacuum state.
+                    try:
+                        final_result = checkpoint("TRUNCATE")
+                        report["wal_checkpoint"] = final_result
+                        if bool(final_result.get("busy")):
+                            wal_blocked = True
+                            warnings.append(
+                                "post-vacuum wal truncate was blocked by a reader; "
+                                "fell back to PASSIVE"
+                            )
+                            report["wal_checkpoint"] = checkpoint("PASSIVE")
+                        else:
+                            wal_blocked = False
+                    except sqlite3.Error as exc:
+                        wal_blocked = True
+                        warnings.append(
+                            f"post-vacuum wal truncate failed ({exc}); "
+                            "fell back to PASSIVE"
+                        )
+                        try:
+                            report["wal_checkpoint"] = checkpoint("PASSIVE")
+                        except sqlite3.Error as fallback_exc:
+                            errors.append(
+                                f"post-vacuum wal checkpoint fallback failed: "
+                                f"{fallback_exc}"
+                            )
+                report["wal_blocked"] = wal_blocked
         except sqlite3.Error as exc:
             errors.append(f"database unavailable: {exc}")
         after = total_bytes()
+        wal_after = wal_bytes()
         report["after_bytes"] = after
         report["saved_bytes"] = max(0, before - after)
-        report["ok"] = not errors
+        report["wal_bytes_before"] = wal_before
+        report["wal_bytes_after"] = wal_after
+        report["wal_bytes"] = wal_after
+        report["wal_truncated"] = bool(vacuum and wal_after == 0 and not report.get("wal_blocked"))
+        report["ok"] = not errors and not report.get("wal_blocked", False)
         return report
 
     # -- typed scope visibility & promotion -------------------------------
@@ -8140,6 +8226,10 @@ class ReadOnlyStore:
             return size
 
         before = total_bytes()
+        try:
+            wal_size = int(Path(str(self.db_path) + "-wal").stat().st_size)
+        except OSError:
+            wal_size = 0
         overview = self.database_overview()
         health = overview["health"]
         return {
@@ -8148,6 +8238,11 @@ class ReadOnlyStore:
             "before_bytes": before,
             "after_bytes": before,
             "saved_bytes": 0,
+            "wal_bytes_before": wal_size,
+            "wal_bytes_after": wal_size,
+            "wal_bytes": wal_size,
+            "wal_truncated": False,
+            "wal_checkpoint": {},
             "orphaned_embeddings": int(health["orphaned_embeddings"]),
             "orphaned_embeddings_removed": 0,
             "fts_optimized": 0,
