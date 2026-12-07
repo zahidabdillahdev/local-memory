@@ -120,7 +120,8 @@ hermes local-memory compact --dry-run # preview orphan/FTS/WAL maintenance
 hermes local-memory compact --vacuum  # compact storage + optional VACUUM
 hermes local-memory trace "some query" --json   # channels, gates, feedback modifier
 hermes local-memory list --json       # active facts without embeddings
-hermes local-memory tui               # 5-tab UI
+hermes local-memory preview "query" --json  # exact next-turn context + budget
+hermes local-memory tui               # 6-tab UI (includes Context Preview)
 hermes local-memory export --format jsonl --output ./memory-export.jsonl
 ```
 

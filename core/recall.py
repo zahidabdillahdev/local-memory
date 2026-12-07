@@ -476,6 +476,8 @@ def build_prefetch_block(
     lines = [HEADER]
     used = len(HEADER)
     included = 0
+    sections: dict[str, dict[str, Any]] = {}
+    omitted: list[dict[str, Any]] = []
 
     selected_sessions = select_sessions_for_prefetch(
         sessions,
@@ -507,23 +509,64 @@ def build_prefetch_block(
     profile_lines: list[str] = []
     if profile:
         profile_capacity = max(0, budget - used - session_reserve)
-        candidate_lines = [
+        raw_profile_lines = [
+            line.strip() for line in str(profile).splitlines() if line.strip()
+        ]
+        filtered_profile_lines = [
             line.strip()
             for line in filter_profile_for_prefetch(profile).splitlines()
             if line.strip()
         ]
+        if len(filtered_profile_lines) < len(raw_profile_lines):
+            omitted.append(
+                {
+                    "section": "profile",
+                    "reason": "stale/truncated/mirror line filtered",
+                    "count": len(raw_profile_lines) - len(filtered_profile_lines),
+                }
+            )
         profile_block, profile_used = _take_profile_lines(
-            candidate_lines, profile_capacity, "Profile:"
+            filtered_profile_lines, profile_capacity, "Profile:"
         )
         if profile_block:
             profile_lines = profile_block
             used += profile_used
             included += 1
+        sections["profile"] = {
+            "used_chars": profile_used,
+            "cap_chars": profile_capacity,
+            "included": bool(profile_block),
+            "selected_lines": max(0, len(profile_block) - 1) if profile_block else 0,
+        }
+        profile_omitted = max(
+            0,
+            len(filtered_profile_lines)
+            - (max(0, len(profile_block) - 1) if profile_block else 0),
+        )
+        if profile_omitted:
+            omitted.append(
+                {
+                    "section": "profile",
+                    "reason": "budget cap (atomic lines skipped)",
+                    "count": profile_omitted,
+                }
+            )
 
     # Profile and Facts are two renderings of the same active facts. Suppress
     # facts whose normalized text was already surfaced in the included Profile
     # block so the same preference is not injected twice.
     profile_keys = _profile_item_keys("\n".join(profile_lines))
+    duplicate_profile_facts = sum(
+        1 for row in facts if _fact_in_profile(row, profile_keys)
+    )
+    if duplicate_profile_facts:
+        omitted.append(
+            {
+                "section": "facts",
+                "reason": "already present in Profile",
+                "count": duplicate_profile_facts,
+            }
+        )
     pinned_facts = [
         row
         for row in facts
@@ -556,6 +599,12 @@ def build_prefetch_block(
     consumed_fact_lines = len(fact_block)
     fact_count = sum(1 for line in fact_block if line.startswith("- "))
     included += fact_count
+    sections["facts"] = {
+        "used_chars": fact_used,
+        "cap_chars": fact_capacity,
+        "included": bool(fact_block),
+        "selected_lines": fact_count,
+    }
 
     session_capacity = max(0, budget - used - evidence_reserve)
     session_block, session_used = _take_lines(
@@ -564,6 +613,21 @@ def build_prefetch_block(
     used += session_used
     session_count = max(0, len(session_block) - 1) if session_block else 0
     included += session_count
+    sections["sessions"] = {
+        "used_chars": session_used,
+        "cap_chars": session_capacity,
+        "included": bool(session_block),
+        "selected_lines": session_count,
+    }
+    session_omitted = max(0, len(session_lines) - session_count)
+    if session_omitted:
+        omitted.append(
+            {
+                "section": "sessions",
+                "reason": "budget/age/active-session/scope filters",
+                "count": session_omitted,
+            }
+        )
 
     # Attach compact turn evidence only after core session slots are secured.
     evidence_block: list[str] = []
@@ -607,6 +671,16 @@ def build_prefetch_block(
                 included += fact_count
                 used += extra_used
 
+    sections["facts"]["used_chars"] = max(
+        int(sections["facts"]["used_chars"]), fact_used
+    )
+    sections["facts"]["selected_lines"] = fact_count
+    sections["evidence"] = {
+        "used_chars": len("\n".join(evidence_block)) if evidence_block else 0,
+        "cap_chars": max(0, budget - used),
+        "included": bool(evidence_block),
+        "selected_lines": len(evidence_block),
+    }
     if included <= 0:
         if trace_out is not None:
             trace_out.update(
@@ -618,6 +692,8 @@ def build_prefetch_block(
                     "session_ids": [],
                     "profile_included": False,
                     "warming": "empty",
+                    "sections": sections,
+                    "omitted": omitted,
                 }
             )
         return "", 0
@@ -637,6 +713,8 @@ def build_prefetch_block(
                 "profile_included": bool(profile_lines),
                 "warming": "" if included else "empty",
                 "evidence_included": bool(evidence_block),
+                "sections": sections,
+                "omitted": omitted,
             }
         )
     lines.extend(profile_lines)

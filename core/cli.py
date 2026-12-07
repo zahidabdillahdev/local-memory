@@ -48,6 +48,7 @@ try:
         import_export,
         write_export,
     )
+    from .preview import preview_local_memory
     from .promotion import promote_fact_to_builtin
     from .recall import build_prefetch_block, is_profile_query
     from .render import (
@@ -857,6 +858,82 @@ def _trace(args: argparse.Namespace) -> int:
             sessions.close()
         if store is not None:
             store.close()
+
+
+def _preview(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    db_path = _db_path(home, config)
+    budget = getattr(args, "budget", None)
+    if budget is not None and int(budget) <= 0:
+        print("local-memory preview: --budget must be a positive integer", file=sys.stderr)
+        return 2
+    try:
+        payload = preview_local_memory(
+            home=home,
+            db_path=db_path,
+            config=config,
+            query=str(getattr(args, "query", "") or ""),
+            session_id=str(getattr(args, "session", "") or ""),
+            scope_id=getattr(args, "scope", None),
+            budget=int(budget) if budget is not None else None,
+            historical=bool(getattr(args, "historical", False)) or None,
+        )
+    except (sqlite3.Error, SchemaVersionError, OSError) as exc:
+        return _storage_error(args, "local-memory preview", exc)
+    if getattr(args, "json", False):
+        print_json(payload)
+        return 0
+
+    print("Next-turn prefetch preview (read-only)")
+    print("=" * 40)
+    print(payload.get("block") or "[empty prefetch block]")
+    print()
+    print("Budget & diagnostics")
+    budget_data = payload.get("budget") or {}
+    print(
+        f"  total        {budget_data.get('used_chars', 0)} / "
+        f"{budget_data.get('cap_chars', 0)} chars  "
+        f"(remaining {budget_data.get('remaining_chars', 0)})"
+    )
+    for name in ("profile", "facts", "sessions", "evidence"):
+        section = (payload.get("sections") or {}).get(name) or {}
+        if not section:
+            continue
+        print(
+            f"  {name:<12} {section.get('used_chars', 0)} / "
+            f"{section.get('cap_chars', 0)} chars  "
+            f"included={'yes' if section.get('included') else 'no'}  "
+            f"items={section.get('selected_lines', 0)}"
+        )
+    diag = payload.get("diagnostics") or {}
+    gate = diag.get("historical_gate") or {}
+    print(
+        "  historical   "
+        f"{gate.get('status', 'OFF')}  ({gate.get('reason', '-')})"
+    )
+    candidates = diag.get("fact_candidates") or {}
+    print(
+        "  facts        "
+        f"active={candidates.get('active', 0)} "
+        f"retired={candidates.get('retired', 0)} "
+        f"total={candidates.get('total', 0)}"
+    )
+    excluded = diag.get("excluded_session_ids") or []
+    print(
+        "  sessions     excluded="
+        + (", ".join(str(value) for value in excluded) if excluded else "none")
+    )
+    omitted = payload.get("omitted") or diag.get("omitted") or []
+    if omitted:
+        for item in omitted:
+            print(
+                f"  omitted      {item.get('section', '?')}: "
+                f"{item.get('count', 0)} ({item.get('reason', '')})"
+            )
+    if payload.get("empty"):
+        print(f"  empty        {payload.get('empty_reason') or 'no matching context'}")
+    return 0
 
 
 def _consolidate(args: argparse.Namespace) -> int:
@@ -2798,6 +2875,40 @@ def register_cli(subparser: Any) -> None:
     _add_output_args(trace)
     trace.set_defaults(func=_trace)
 
+    preview = subs.add_parser(
+        "preview",
+        help="Preview the exact next-turn prefetch block and budget diagnostics",
+    )
+    preview.add_argument(
+        "query",
+        nargs="?",
+        default="",
+        help="query to preview (defaults to a neutral profile query)",
+    )
+    preview.add_argument(
+        "--scope",
+        default=None,
+        help="exact scope to preview (omit to use the active/default scope)",
+    )
+    preview.add_argument(
+        "--budget",
+        type=int,
+        default=None,
+        help="override the prefetch character budget",
+    )
+    preview.add_argument(
+        "--session",
+        default="",
+        help="active session id to exclude from historical summaries",
+    )
+    preview.add_argument(
+        "--historical",
+        action="store_true",
+        help="force the historical/superseded gate ON for this preview",
+    )
+    preview.add_argument("--json", action="store_true")
+    preview.set_defaults(func=_preview)
+
     quality = subs.add_parser(
         "quality", help="Report recall quality and pending operator work"
     )
@@ -2896,7 +3007,7 @@ def local_memory_command(args: argparse.Namespace) -> int:
     if handler is None or handler is local_memory_command:
         print(
             "Usage: hermes local-memory "
-            "<setup|improve|trace|quality|pending|approve|reject|resolve|"
+            "<setup|improve|trace|preview|quality|pending|approve|reject|resolve|"
             "promote|profile|import-builtin|consolidate|dream|link|unlink|links|record-outcome|add|"
             "search|reindex|keywords|list|stats|restore|"
             "pin|unpin|inspect|forget|health|doctor|backup|status|"

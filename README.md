@@ -44,7 +44,7 @@ write goes through duplicate/conflict/quarantine checks.
 
 - **7 default agent tools** — search, add, update, forget, outcomes, sessions, events. No tool-schema bloat.
 - **<100 ms cold start** — measured on this codebase: ~88 ms for a recall in a fresh process, ~61 ms for `doctor`; no `torch`, `numpy`, `rich`, or `textual` on plugin/remember/recall/status paths.
-- **Inspectable by design** — `trace`, `quality`, `stats`, and the 5-tab TUI expose channels, scores, gates, and health.
+- **Inspectable by design** — `trace`, `preview`, `quality`, `stats`, and the 6-tab TUI expose channels, scores, gates, and health; `preview` shows the exact next-turn block with section budgets and exclusions.
 - **Portable** — JSONL/Markdown export and idempotent import for Git and dotfiles sync.
 
 ## Using an AI Agent?
@@ -274,16 +274,21 @@ so they reflect the real widget and rendering paths — not marketing mockups.
 | `stats [--json]` | Storage/schema sizes, memory breakdown, scopes, embedding coverage, feedback, top-recalled facts, and read-only health invariants. |
 | `compact [--dry-run] [--vacuum] [--json]` | Remove orphan embeddings, optimize FTS5, checkpoint WAL, `PRAGMA optimize`, optional `VACUUM`. |
 | `trace <query> [--json]` | Per-channel score breakdown, gate decisions, fallback/embedding status. |
+| `preview [query] [--scope SCOPE] [--budget CHARS] [--session ID] [--historical] [--json]` | Read-only preview of the exact next-turn prefetch block plus per-section budget, historical-gate, active/retired, exclusion and omission diagnostics. Empty query previews the baseline profile + pinned rules. |
 | `quality [--json]` | Recall quality metrics, feedback counts, fallback rate, conflicts. |
 | `search <query> [--json]` | Hybrid search with scopes, temporal filters, and evidence metadata. |
 | `export [--format jsonl\|markdown] [--output PATH]` | Deterministic 0600 export for Git/dotfiles sync. |
 | `import PATH [--dry-run] [--conflicts POLICY]` | Idempotent JSONL import with explicit conflict policy. |
-| `tui` | 5-tab terminal UI: Facts, Sessions, Pending, Health, Trash. |
+| `tui` | 6-tab terminal UI: Facts, Sessions, Pending, Health, Trash, Context Preview. |
 | `setup [--embedding ...] [--preset ...]` | Configure FTS5/BYOK/local embedding modes. |
 | `scopes`, `promote-scope`, `list`, `reindex`, `forget`, `restore` | Operator workflows. |
 
 The TUI keys: `s` scope switcher, `/` search, `f` facts, `e` sessions, `p`
-pending, `h` health, `t` trash, `?` help, `q` quit.
+pending, `h` health, `t` trash, `6` Context Preview, `ctrl+r` run the preview,
+`?` help, `q` quit. In the Context tab, type a query and press Enter (or
+`ctrl+r`) to render the exact next-turn prefetch block, budget bars, historical
+gate, and selection/exclusion reasons. The budget field defaults to
+`prefetch_char_limit` and can be edited per preview.
 
 ### `stats` health invariants
 
@@ -306,6 +311,7 @@ JSON and human output:
 - **Lightweight imports:** no heavy ML/TUI imports on plugin, remember, recall, or status paths; Rich is lazy-loaded only for human-rich CLI rendering.
 - **<100 ms cold start:** measured on this codebase during recent QC — ~88 ms recall, ~61 ms doctor in fresh processes; single SQLite file and no daemon.
 - **Portable:** no vendor identity, absolute paths, or benchmark data in committed files.
+- **Quiet writes:** cron runs, scheduled heartbeats, and gateway notification turns are skipped; oversized turns are split at paragraph/sentence/word boundaries instead of raw mid-word slices.
 
 ## Privacy, Security & Disclosure
 

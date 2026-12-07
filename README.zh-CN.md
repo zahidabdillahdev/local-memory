@@ -43,7 +43,7 @@
   schema，也不额外占用上下文。
 - **冷启动 <100 ms** —— 在本代码库实测：全新进程召回约 88 ms，`doctor` 约 61 ms；插件、
   记忆、召回和状态路径都不会导入 `torch`、`numpy`、`rich` 或 `textual`。
-- **默认可检查** —— `trace`、`quality`、`stats` 与 5 标签页 TUI 展示检索通道、分数、
+- **默认可检查** —— `trace`、`preview`、`quality`、`stats` 与 6 标签页 TUI 展示检索通道、分数、
   过滤条件和健康状态。
 - **可移植** —— JSONL/Markdown 导出与幂等导入，适合 Git 和 dotfiles 同步。
 
@@ -260,16 +260,18 @@ TUI 和 trace 输出由带种子数据的演示数据库通过无头方式生成
 | `stats [--json]` | 存储/schema 大小、记忆构成、作用域、向量覆盖率、反馈、最常召回事实，以及只读健康不变量。 |
 | `compact [--dry-run] [--vacuum] [--json]` | 清理孤立向量、优化 FTS5、checkpoint WAL、`PRAGMA optimize`，可选 `VACUUM`。 |
 | `trace <query> [--json]` | 各通道分数、过滤决策、回退/embedding 状态。 |
+| `preview [query] [--scope SCOPE] [--budget CHARS] [--session ID] [--historical] [--json]` | 只读预览下一轮精确 prefetch 块、分区预算、历史门、活动/退休计数、排除与省略原因。空查询预览基线 Profile + Pinned。 |
 | `quality [--json]` | 召回质量指标、反馈计数、回退率、冲突。 |
 | `search <query> [--json]` | 支持作用域、时间过滤和证据元数据的混合搜索。 |
 | `export [--format jsonl\|markdown] [--output PATH]` | 确定性的 0600 导出，适合 Git/dotfiles 同步。 |
 | `import PATH [--dry-run] [--conflicts POLICY]` | 幂等 JSONL 导入，冲突策略显式可控。 |
-| `tui` | 5 标签页终端界面：Facts、Sessions、Pending、Health、Trash。 |
+| `tui` | 6 标签页终端界面：Facts、Sessions、Pending、Health、Trash、Context Preview。 |
 | `setup [--embedding ...] [--preset ...]` | 配置 FTS5/BYOK/本地向量模式。 |
 | `scopes`、`promote-scope`、`list`、`reindex`、`forget`、`restore` | 运维工作流。 |
 
 TUI 按键：`s` 切换作用域，`/` 搜索，`f` 事实，`e` 会话，`p` 待处理，`h` 健康，`t`
-回收站，`?` 帮助，`q` 退出。
+回收站，`6` Context Preview，`ctrl+r` 运行预览，
+`?` 帮助，`q` 退出。
 
 ### `stats` 健康不变量
 

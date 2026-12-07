@@ -4,6 +4,50 @@ All notable changes to `local-memory` are documented here. The project follows
 [Semantic Versioning](https://semver.org/); the SQLite schema version is
 independent of the package version and is called out explicitly.
 
+## [Unreleased]
+
+Unreleased maintenance and live-usage polish. SQLite schema remains **v21**;
+the seven default agent tools and the zero-LLM hot path are unchanged.
+
+### Batch #3 — recall safety and profile quality
+
+- Prefetch prefers active/current facts over retired duplicates; active facts
+  are retrieved first, retired rows are capped, and historical rows must not
+  crowd out active context.
+- Historical query detection no longer treats bare "history"/"historical" as a
+  past-state cue; explicit temporal phrases still trigger the historical arm.
+- Active-session lineage exclusion tracks the current session and direct parent
+  IDs across compression/switching; no ancestor table exists in schema v21.
+- Atomic Profile rendering drops truncated cached bullets and stale
+  `MEMORY.md`/`USER.md` mirrors instead of showing mid-sentence fragments.
+- Pinned Profile items are tagged `[pinned]`; facts use compact `[F#id]` IDs in
+  prefetch so agents can update/forget without a redundant search round-trip.
+
+### Batch #4 — live context preview and plugin ergonomics
+
+- New `hermes local-memory preview` command: optional query (blank previews the
+  baseline profile + pinned rules), `--scope`, `--budget`, `--session`,
+  `--historical`, and `--json`; renders the exact next-turn block first, then
+  section budgets, historical gate, active/retired counts, excluded sessions,
+  and omission reasons.
+- New TUI **Context Preview** tab (`6`) with editable query/budget and the same
+  faithful block + budget/diagnostics (Enter or `Ctrl+R`).
+- `sync_turn()` skips cron, heartbeat and gateway-notification turns; oversized
+  turns are split on paragraph/sentence/word boundaries instead of raw slices.
+- Compression/rewind preserve active session lineage; explicit `/new`,
+  `/resume`, and `/branch` boundaries reset it cleanly.
+- Search tool descriptions now distinguish distilled active facts
+  (`search`), high-level summaries (`search_sessions`), and raw verbatim turns
+  (`search_events`); missing-query errors include actionable hints.
+- `local_memory_add` no longer advertises outcome/evidence fields; the Python
+  handler remains backward compatible and `local_memory_record_outcome` owns
+  that surface.
+
+### Verification
+
+- `ruff check .`; full unittest + pytest suites; TUI smoke; focused TUI
+  async-settle stress runs.
+
 ## [1.0.3] — 2026-12-07
 
 Release polish focused on operator trust, repository clarity, and SQLite/CLI/TUI

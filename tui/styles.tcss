@@ -471,3 +471,25 @@ ConfirmScreen {
     height: 1;
     color: $text-muted;
 }
+
+#preview-pane {
+    height: 100%;
+}
+
+#preview-query {
+    height: 3;
+}
+
+#preview-budget {
+    height: 3;
+}
+
+#preview-scroll {
+    height: 1fr;
+    border: round $surface;
+    margin-top: 1;
+}
+
+#preview-output {
+    padding: 1 2;
+}
