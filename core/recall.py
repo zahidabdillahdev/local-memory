@@ -346,6 +346,62 @@ def _fact_in_profile(row: dict[str, Any], profile_keys: list[str]) -> bool:
     )
 
 
+_PROFILE_TRUNCATED_LINE_RE = re.compile(
+    r"(?:\.\.\.|\[truncated(?:;\s*fact_id=\d+)?\])\s*$",
+    re.IGNORECASE,
+)
+
+
+def _profile_bullet_key(line: str) -> str:
+    value = str(line or "").strip()
+    if not value.startswith("- "):
+        return ""
+    value = value[2:].strip()
+    value = _PROFILE_TRUNCATION_RE.sub("", value).strip()
+    value = re.sub(r"^\[pinned\]\s+", "", value, flags=re.IGNORECASE).strip()
+    if value.endswith("..."):
+        value = value[:-3].rstrip()
+    return normalize_text(value).casefold()
+
+
+def filter_profile_for_prefetch(
+    profile: str,
+    *,
+    mirror_texts: Sequence[str] | None = None,
+) -> str:
+    """Return complete, non-mirror Profile lines only.
+
+    Cached representations may predate dedupe/atomic rendering. A line that is
+    marked as truncated (``...`` or ``[truncated...]``) is not trustworthy and
+    is dropped rather than shown mid-sentence. Lines matching a current
+    builtin-memory mirror are filtered when ``skip_builtin_mirrors`` is on.
+    """
+
+    mirrors = [
+        normalize_text(value).casefold()
+        for value in (mirror_texts or [])
+        if normalize_text(value).strip()
+    ]
+    kept: list[str] = []
+    for raw_line in str(profile or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if _PROFILE_TRUNCATED_LINE_RE.search(line):
+            continue
+        bullet = _profile_bullet_key(line)
+        if bullet and mirrors:
+            if any(
+                bullet == mirror
+                or bullet.startswith(mirror)
+                or (len(bullet) >= 24 and mirror.startswith(bullet))
+                for mirror in mirrors
+            ):
+                continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
 def _take_lines(
     lines: list[str], capacity: int, heading: str = ""
 ) -> tuple[list[str], int]:
@@ -363,6 +419,32 @@ def _take_lines(
         cost = 1 + len(line)
         if used + cost > capacity:
             break
+        selected.append(line)
+        used += cost
+    if not selected:
+        return [], 0
+    return ([heading] if heading else []) + selected, used
+
+
+def _take_profile_lines(
+    lines: list[str], capacity: int, heading: str = "Profile:"
+) -> tuple[list[str], int]:
+    """Take whole Profile lines only; never slice a bullet to fit."""
+
+    if not lines or capacity <= 0:
+        return [], 0
+    used = 0
+    selected: list[str] = []
+    if heading:
+        heading_cost = 1 + len(heading)
+        if heading_cost > capacity:
+            return [], 0
+        used += heading_cost
+    for line in lines:
+        cost = 1 + len(line)
+        if used + cost > capacity:
+            # Skip an oversized bullet and keep trying smaller atomic lines.
+            continue
         selected.append(line)
         used += cost
     if not selected:
@@ -425,11 +507,12 @@ def build_prefetch_block(
     profile_lines: list[str] = []
     if profile:
         profile_capacity = max(0, budget - used - session_reserve)
-        candidate_lines: list[str] = []
-        for line in str(profile).splitlines():
-            if line.strip():
-                candidate_lines.append(line)
-        profile_block, profile_used = _take_lines(
+        candidate_lines = [
+            line.strip()
+            for line in filter_profile_for_prefetch(profile).splitlines()
+            if line.strip()
+        ]
+        profile_block, profile_used = _take_profile_lines(
             candidate_lines, profile_capacity, "Profile:"
         )
         if profile_block:

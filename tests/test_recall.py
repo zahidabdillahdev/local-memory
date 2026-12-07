@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core.config import _coerce_config
 from core.recall import (
     build_prefetch_block,
+    filter_profile_for_prefetch,
     is_profile_query,
     select_facts,
     select_sessions_for_prefetch,
@@ -130,7 +131,7 @@ class RecallTests(unittest.TestCase):
         self.assertIn("Project Alpha uses SQLite", block)
         self.assertEqual(count, 2)  # profile + one remaining fact
 
-    def test_profile_dedupe_handles_truncated_profile_item(self) -> None:
+    def test_truncated_cached_profile_line_is_not_trusted(self) -> None:
         fact = {
             **self._fact(
                 "User prefers concise answers in every project status update"
@@ -144,10 +145,37 @@ class RecallTests(unittest.TestCase):
             profile="Preferences:\n- User prefers concise answers in every project...",
             budget=2000,
         )
-        self.assertEqual(
-            block.count("User prefers concise answers in every project"), 1
+        self.assertNotIn("...", block)
+        self.assertIn("User prefers concise answers in every project", block)
+        self.assertIn("Facts:", block)
+
+    def test_profile_filter_drops_truncated_and_mirror_bullets(self) -> None:
+        profile = (
+            "Preferences:\n"
+            "- User prefers dark mode\n"
+            "- This cached line was cut mid sentence...\n"
+            "- Local preference survives\n"
         )
-        self.assertNotIn("Facts:", block)
+        filtered = filter_profile_for_prefetch(
+            profile, mirror_texts=["User prefers dark mode"]
+        )
+        self.assertNotIn("dark mode", filtered)
+        self.assertNotIn("...", filtered)
+        self.assertIn("Local preference survives", filtered)
+
+    def test_profile_budget_never_slices_a_bullet(self) -> None:
+        long_bullet = "x" * 1400
+        profile = (
+            "Preferences:\n"
+            "- Short complete bullet\n"
+            f"- {long_bullet}...\n"
+            "- Final complete bullet\n"
+        )
+        block, _ = build_prefetch_block([], [], profile=profile, budget=1000)
+        self.assertIn("Short complete bullet", block)
+        self.assertIn("Final complete bullet", block)
+        self.assertNotIn(long_bullet[:80], block)
+        self.assertNotIn("...", block)
 
     def test_sessions_include_historical_heading_and_age_cutoff(self) -> None:
         now = datetime.now(timezone.utc)

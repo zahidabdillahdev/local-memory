@@ -9,6 +9,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -98,6 +99,16 @@ class TUITests(unittest.TestCase):
 
 @unittest.skipUnless(TEXTUAL_AVAILABLE, "textual is not installed")
 class TextualTUITests(unittest.IsolatedAsyncioTestCase):
+    async def _wait_until(self, pilot, predicate, *, timeout: float = 5.0) -> None:
+        """Boundedly pump Textual's message pump until state settles."""
+
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            await pilot.pause(0.05)
+        self.assertTrue(predicate(), "Textual state did not settle before timeout")
+
     def test_short_path_and_compact_timestamps(self) -> None:
         self.assertEqual(
             _short_path(Path.home() / ".hermes" / "local_memory.db"),
@@ -264,50 +275,42 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
 
             app = MemoryTUIApp(db_path)
             async with app.run_test(size=(120, 40)) as pilot:
-                await pilot.pause()
                 tabs = app.query_one("#tabs", TabbedContent)
-                self.assertEqual(tabs.active, "facts")
+                await self._wait_until(pilot, lambda: tabs.active == "facts")
                 self.assertTrue(app.query(Footer))
 
                 await pilot.press("2")
-                await pilot.pause()
-                self.assertEqual(tabs.active, "sessions")
+                await self._wait_until(pilot, lambda: tabs.active == "sessions")
 
                 await pilot.press("3")
-                await pilot.pause()
-                self.assertEqual(tabs.active, "pending")
+                await self._wait_until(pilot, lambda: tabs.active == "pending")
 
                 await pilot.press("1")
+                await self._wait_until(pilot, lambda: tabs.active == "facts")
                 await pilot.press("/")
                 await pilot.press("k", "o", "p", "i")
-                await pilot.pause()
-                self.assertEqual(app.model.query, "kopi")
-                self.assertEqual(len(app.model.fact_rows), 1)
+                await self._wait_until(
+                    pilot,
+                    lambda: app.model.query == "kopi"
+                    and len(app.model.fact_rows) == 1,
+                )
 
                 await pilot.press("ctrl+p")
-                for _ in range(40):
-                    if type(app.screen).__name__ == "CommandPalette":
-                        break
-                    await pilot.pause(0.05)
-                self.assertEqual(type(app.screen).__name__, "CommandPalette")
+                await self._wait_until(
+                    pilot, lambda: type(app.screen).__name__ == "CommandPalette"
+                )
 
                 await pilot.press("escape")
-                for _ in range(40):
-                    if len(app.screen_stack) == 1:
-                        break
-                    await pilot.pause(0.05)
+                await self._wait_until(pilot, lambda: len(app.screen_stack) == 1)
 
                 await pilot.press("?")
-                await pilot.pause()
-                self.assertIsInstance(app.screen, HelpScreen)
+                await self._wait_until(pilot, lambda: isinstance(app.screen, HelpScreen))
                 app.screen.dismiss(None)
-                await pilot.pause()
-                self.assertNotIsInstance(app.screen, HelpScreen)
+                await self._wait_until(
+                    pilot, lambda: not isinstance(app.screen, HelpScreen)
+                )
                 await pilot.press("ctrl+c")
-                for _ in range(40):
-                    if not app.is_running:
-                        break
-                    await pilot.pause(0.05)
+                await self._wait_until(pilot, lambda: not app.is_running)
                 self.assertFalse(app.is_running)
 
 
