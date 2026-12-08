@@ -273,6 +273,7 @@ so they reflect the real widget and rendering paths — not marketing mockups.
 | `doctor [--json] [--fix]` | Read-only diagnostics; fresh FTS5 homes report `0 fail`. Optional repairs need consent. |
 | `stats [--json]` | Storage/schema sizes, memory breakdown, scopes, embedding coverage, feedback, top-recalled facts, and read-only health invariants. |
 | `compact [--dry-run] [--vacuum] [--json]` | Remove orphan embeddings, optimize FTS5, checkpoint WAL, `PRAGMA optimize`, optional `VACUUM`. |
+| `session list\|show\|purge` | List/inspect archived sessions. `purge` is a read-only dry run by default; `--yes` performs the hard delete, `--include-facts` also removes facts sourced from the session, and `--json` reports stable counts. |
 | `trace <query> [--json]` | Per-channel score breakdown, gate decisions, fallback/embedding status. |
 | `preview [query] [--scope SCOPE] [--budget CHARS] [--session ID] [--historical] [--json] [--raw]` | Read-only, terminal-width-aware preview of the exact next-turn prefetch block plus per-section budget bars, historical-gate, active/retired, exclusion and omission diagnostics. Empty query previews the baseline profile + pinned rules. `--raw` prints the verbatim block exactly as sent to the LLM. |
 | `quality [--json]` | Recall quality metrics, feedback counts, fallback rate, conflicts. |

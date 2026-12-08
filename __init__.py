@@ -7218,7 +7218,7 @@ def _handle_session_delete(
             result = recall.purge_sessions(targets)
         finally:
             recall.close()
-        if result.get("events_deleted") or result.get("summaries_deleted"):
+        if result.get("sessions"):
             logger.info(
                 "local-memory: purged deleted session rows (%s sessions, %s events)",
                 result.get("sessions"),

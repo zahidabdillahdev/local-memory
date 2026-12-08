@@ -241,3 +241,33 @@ Round-trip guarantees: facts, temporal metadata, scopes, links, outcomes, and
 session learnings are preserved; the second import of the same file imports
 nothing (`skipped_duplicate`). Run `hermes local-memory backup` first if you are
 testing import options against a populated profile.
+
+---
+
+## 6. Inspect and Hard-Purge One Archived Session
+
+`session` commands resolve the database from `HERMES_HOME`/`local_memory.json`;
+there is deliberately no `--db` argument to point at a live profile by mistake.
+
+```bash
+# Read-only inventory and detail (no writes)
+hermes local-memory session list --json
+hermes local-memory session show <session_id> --json
+
+# Default is a read-only dry run: counts and exit 0, nothing deleted
+hermes local-memory session purge <session_id>
+hermes local-memory session purge <session_id> --json
+
+# Explicit write: hard-delete events, chunks, summaries, observations,
+# learnings, watermarks, session-linked jobs, and the trash tombstone
+hermes local-memory session purge <session_id> --yes
+
+# Opt in to deleting durable facts sourced from this session
+hermes local-memory session purge <session_id> --yes --include-facts
+```
+
+The dry-run reports counts for `events`, `summaries`, `chunks`,
+`observations`, `embeddings`, `facts`, `learnings`, and `jobs`, plus
+`session_found` and any post-transaction foreign-key `orphans`. Facts are kept
+unless `--include-facts` is passed. Existing backups still contain the data;
+rotate or purge them separately if the goal is irreversible removal.

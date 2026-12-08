@@ -207,6 +207,490 @@ def _snippet(text: Any, limit: int = MAX_EVENT_CHARS) -> str:
     return value[: max(0, limit - 3)].rstrip() + "..."
 
 
+def _normalize_session_id(session_id: Any) -> str:
+    sid = str(session_id or "").strip()
+    if not sid:
+        raise ValueError("session_id is required")
+    return sid
+
+
+def _open_readonly_connection(db_path: str | Path) -> sqlite3.Connection:
+    """Open ``db_path`` strictly read-only for previews and inspection.
+
+    The CLI's dry-run paths must never migrate, harden, or create a database.
+    ``mode=ro`` plus ``query_only`` keeps that guarantee even when a caller
+    accidentally reuses a write helper.
+    """
+
+    path = Path(db_path).expanduser()
+    if not path.is_absolute():
+        path = path.resolve()
+    uri = path.resolve().as_uri()
+    separator = "&" if "?" in uri else "?"
+    conn = sqlite3.connect(
+        f"{uri}{separator}mode=ro", uri=True, timeout=2.0
+    )
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("PRAGMA busy_timeout=2000")
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (str(table),),
+    ).fetchone()
+    return row is not None
+
+
+def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    name = _safe_sql_identifier(table, kind="table")
+    if not _table_exists(conn, name):
+        return set()
+    return {
+        str(row[1]) for row in conn.execute(f"PRAGMA table_info({name})").fetchall()
+    }
+
+
+def _count_rows(
+    conn: sqlite3.Connection,
+    table: str,
+    where: str,
+    params: Sequence[Any] = (),
+) -> int:
+    name = _safe_sql_identifier(table, kind="table")
+    if not _table_exists(conn, name):
+        return 0
+    row = conn.execute(
+        f"SELECT COUNT(*) AS n FROM {name} WHERE {where}", tuple(params)
+    ).fetchone()
+    return int(row[0] if row is not None else 0)
+
+
+def _delete_rows(
+    conn: sqlite3.Connection,
+    table: str,
+    where: str,
+    params: Sequence[Any] = (),
+) -> int:
+    name = _safe_sql_identifier(table, kind="table")
+    if not _table_exists(conn, name):
+        return 0
+    cursor = conn.execute(f"DELETE FROM {name} WHERE {where}", tuple(params))
+    return max(0, int(cursor.rowcount or 0))
+
+
+def _fact_scope_clause(
+    conn: sqlite3.Connection, session_id: str
+) -> tuple[str, tuple[Any, ...]]:
+    """Return the WHERE clause selecting facts owned by one session.
+
+    A fact can point at the session either through its source event or through
+    the newer ``source_session_id`` column (for facts promoted from session
+    learnings).  Both paths are bounded subqueries, never a materialized
+    ``IN (?, ?, ...)`` list.
+    """
+
+    columns = _table_columns(conn, "facts")
+    clauses: list[str] = []
+    params: list[Any] = []
+    if "source_event_id" in columns and _table_exists(conn, "events"):
+        clauses.append(
+            "source_event_id IN (SELECT id FROM events WHERE session_id = ?)"
+        )
+        params.append(str(session_id))
+    if "source_session_id" in columns:
+        clauses.append("source_session_id = ?")
+        params.append(str(session_id))
+    if not clauses:
+        return "0", ()
+    return "(" + " OR ".join(clauses) + ")", tuple(params)
+
+
+def _job_matches_session(
+    conn: sqlite3.Connection, payload: Any, session_id: str
+) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    if str(payload.get("session_id") or "") == session_id:
+        return True
+    raw_event_id = payload.get("event_id")
+    if raw_event_id in (None, ""):
+        return False
+    try:
+        event_id = int(raw_event_id)
+    except (TypeError, ValueError):
+        return False
+    if not _table_exists(conn, "events"):
+        return False
+    row = conn.execute(
+        "SELECT 1 FROM events WHERE id = ? AND session_id = ?",
+        (event_id, session_id),
+    ).fetchone()
+    return row is not None
+
+
+def _iter_session_job_ids(
+    conn: sqlite3.Connection, session_id: str
+) -> Iterable[int]:
+    """Yield queued/finished job ids tied to ``session_id`` in bounded pages."""
+
+    if not _table_exists(conn, "jobs"):
+        return
+    last_id = 0
+    while True:
+        rows = conn.execute(
+            "SELECT id, payload FROM jobs WHERE id > ? ORDER BY id LIMIT 500",
+            (last_id,),
+        ).fetchall()
+        if not rows:
+            return
+        for row in rows:
+            last_id = int(row[0])
+            try:
+                payload = json.loads(str(row[1] or "{}"))
+            except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+            if _job_matches_session(conn, payload, session_id):
+                yield last_id
+
+
+def _delete_session_jobs(conn: sqlite3.Connection, session_id: str) -> int:
+    deleted = 0
+    for job_id in _iter_session_job_ids(conn, session_id):
+        deleted += _delete_rows(conn, "jobs", "id = ?", (job_id,))
+    return deleted
+
+
+def _foreign_key_orphans(conn: sqlite3.Connection) -> int:
+    """Count foreign-key violations after a maintenance transaction."""
+
+    return len(conn.execute("PRAGMA foreign_key_check").fetchall())
+
+
+def _session_purge_counts(
+    conn: sqlite3.Connection,
+    session_id: str,
+    *,
+    include_facts: bool = False,
+) -> dict[str, Any]:
+    """Count exactly what :meth:`SessionRecall.purge_session` would remove.
+
+    Shared by the write path and the CLI dry-run so previews cannot drift from
+    the real deletion criteria.  Every query is bounded and uses subqueries
+    instead of building parameter lists from row ids.
+    """
+
+    sid = _normalize_session_id(session_id)
+    events_exists = _table_exists(conn, "events")
+    events = _count_rows(conn, "events", "session_id = ?", (sid,))
+    summaries = _count_rows(
+        conn, "session_summaries", "session_id = ?", (sid,)
+    )
+
+    chunk_where = "session_id = ?"
+    chunk_params: list[Any] = [sid]
+    if events_exists:
+        chunk_where += (
+            " OR event_id IN (SELECT id FROM events WHERE session_id = ?)"
+        )
+        chunk_params.append(sid)
+    chunks = _count_rows(
+        conn, "event_chunks", chunk_where, tuple(chunk_params)
+    )
+
+    observation_where = "session_id = ?"
+    observation_params: list[Any] = [sid]
+    if events_exists:
+        observation_where += (
+            " OR event_id IN (SELECT id FROM events WHERE session_id = ?)"
+        )
+        observation_params.append(sid)
+    observations = _count_rows(
+        conn, "observations", observation_where, tuple(observation_params)
+    )
+
+    learning_where = "session_id = ?"
+    learning_params: list[Any] = [sid]
+    if events_exists and "source_event_id" in _table_columns(
+        conn, "session_learnings"
+    ):
+        learning_where += (
+            " OR source_event_id IN "
+            "(SELECT id FROM events WHERE session_id = ?)"
+        )
+        learning_params.append(sid)
+    learnings = _count_rows(
+        conn, "session_learnings", learning_where, tuple(learning_params)
+    )
+    learning_watermarks = _count_rows(
+        conn, "session_learning_watermarks", "session_id = ?", (sid,)
+    )
+
+    jobs = sum(1 for _ in _iter_session_job_ids(conn, sid))
+    trash_entries = _count_rows(
+        conn, "deleted_sessions", "session_id = ?", (sid,)
+    )
+    graph_entities = _count_rows(
+        conn, "session_entities", "session_id = ?", (sid,)
+    )
+    summary_embeddings = _count_rows(
+        conn,
+        "embeddings",
+        "owner_type = 'summary' AND owner_id = ?",
+        (sid,),
+    )
+
+    fact_clause, fact_params = _fact_scope_clause(conn, sid)
+    linked_facts = _count_rows(conn, "facts", fact_clause, fact_params)
+    facts = linked_facts if include_facts else 0
+    fact_embeddings = 0
+    if include_facts and linked_facts:
+        fact_embeddings = _count_rows(
+            conn,
+            "embeddings",
+            "owner_type = 'fact' AND owner_id IN "
+            f"(SELECT CAST(id AS TEXT) FROM facts WHERE {fact_clause})",
+            fact_params,
+        )
+
+    session_found = bool(
+        events
+        or summaries
+        or chunks
+        or observations
+        or learnings
+        or learning_watermarks
+        or jobs
+        or trash_entries
+        or graph_entities
+        or summary_embeddings
+        or linked_facts
+    )
+    return {
+        "session_id": sid,
+        "session_found": session_found,
+        "events_deleted": events,
+        "summaries_deleted": summaries,
+        "turn_chunks_deleted": chunks,
+        "observations_deleted": observations,
+        "embeddings_deleted": summary_embeddings + fact_embeddings,
+        "facts_deleted": facts,
+        "learnings_deleted": learnings,
+        "learning_watermarks_deleted": learning_watermarks,
+        "jobs_deleted": jobs,
+        "trash_entries_deleted": trash_entries,
+        "graph_entities_deleted": graph_entities,
+        "linked_facts": linked_facts,
+    }
+
+
+def display_session_counts(counts: dict[str, Any]) -> dict[str, int]:
+    """Map internal deletion counters to the stable CLI count names."""
+
+    return {
+        "events": int(counts.get("events_deleted") or 0),
+        "summaries": int(counts.get("summaries_deleted") or 0),
+        "chunks": int(counts.get("turn_chunks_deleted") or 0),
+        "observations": int(counts.get("observations_deleted") or 0),
+        "embeddings": int(counts.get("embeddings_deleted") or 0),
+        "facts": int(counts.get("facts_deleted") or 0),
+        "learnings": int(counts.get("learnings_deleted") or 0),
+        "jobs": int(counts.get("jobs_deleted") or 0),
+    }
+
+
+def preview_session_purge(
+    db_path: str | Path,
+    session_id: str,
+    *,
+    include_facts: bool = False,
+) -> dict[str, Any]:
+    """Read-only dry-run for ``session purge``.
+
+    Opens the database with ``mode=ro`` so a preview can never create the file,
+    run a migration, or write a row.
+    """
+
+    sid = _normalize_session_id(session_id)
+    conn = _open_readonly_connection(db_path)
+    try:
+        counts = _session_purge_counts(
+            conn, sid, include_facts=include_facts
+        )
+        return {
+            "session_id": sid,
+            "session_found": counts["session_found"],
+            "counts": display_session_counts(counts),
+            "linked_facts": int(counts["linked_facts"]),
+            "learning_watermarks": int(
+                counts["learning_watermarks_deleted"]
+            ),
+            "orphans": _foreign_key_orphans(conn),
+        }
+    finally:
+        conn.close()
+
+
+def _blank_session_row(session_id: str) -> dict[str, Any]:
+    return {
+        "session_id": session_id,
+        "title": "",
+        "summary": "",
+        "message_count": 0,
+        "started_at": "",
+        "ended_at": "",
+        "updated_at": "",
+        "deleted_at": None,
+        "deleted": False,
+        "source": "",
+        "events": 0,
+        "chunks": 0,
+        "observations": 0,
+        "learnings": 0,
+        "last_event_at": "",
+    }
+
+
+def read_sessions(
+    db_path: str | Path, *, limit: int = 50
+) -> list[dict[str, Any]]:
+    """Return archived sessions from a read-only connection.
+
+    Sessions with events/observations but no summary are included so the CLI
+    can surface partial archives instead of hiding them.
+    """
+
+    limit = max(1, min(int(limit), 1000))
+    conn = _open_readonly_connection(db_path)
+    try:
+        sessions: dict[str, dict[str, Any]] = {}
+        if _table_exists(conn, "session_summaries"):
+            for row in conn.execute(
+                "SELECT * FROM session_summaries ORDER BY updated_at DESC"
+            ).fetchall():
+                item = dict(row)
+                sid = str(item.get("session_id") or "").strip()
+                if not sid:
+                    continue
+                summary_row = _blank_session_row(sid)
+                summary_row.update(
+                    {
+                        "title": str(item.get("title") or ""),
+                        "summary": _snippet(item.get("summary"), 300),
+                        "message_count": int(item.get("message_count") or 0),
+                        "started_at": str(item.get("started_at") or ""),
+                        "ended_at": str(item.get("ended_at") or ""),
+                        "updated_at": str(item.get("updated_at") or ""),
+                        "deleted_at": item.get("deleted_at"),
+                        "deleted": bool(item.get("deleted_at")),
+                        "source": str(item.get("source") or ""),
+                    }
+                )
+                sessions[sid] = summary_row
+
+        for table, key in (
+            ("events", "events"),
+            ("event_chunks", "chunks"),
+            ("observations", "observations"),
+            ("session_learnings", "learnings"),
+        ):
+            if not _table_exists(conn, table):
+                continue
+            name = _safe_sql_identifier(table, kind="table")
+            for row in conn.execute(
+                f"SELECT session_id, COUNT(*) AS n FROM {name} "
+                "GROUP BY session_id"
+            ).fetchall():
+                sid = str(row[0] or "").strip()
+                if not sid:
+                    continue
+                item = sessions.setdefault(sid, _blank_session_row(sid))
+                item[key] = int(row[1] or 0)
+
+        if _table_exists(conn, "events"):
+            for row in conn.execute(
+                "SELECT session_id, MAX(created_at) AS last_event_at "
+                "FROM events GROUP BY session_id"
+            ).fetchall():
+                sid = str(row[0] or "").strip()
+                if not sid:
+                    continue
+                item = sessions.setdefault(sid, _blank_session_row(sid))
+                item["last_event_at"] = str(row[1] or "")
+
+        ordered = sorted(
+            sessions.values(),
+            key=lambda item: (
+                str(item.get("updated_at") or ""),
+                str(item.get("last_event_at") or ""),
+                str(item.get("session_id") or ""),
+            ),
+            reverse=True,
+        )
+        return ordered[:limit]
+    finally:
+        conn.close()
+
+
+def read_session(
+    db_path: str | Path, session_id: str
+) -> dict[str, Any]:
+    """Return one session's summary, purge counts, and recent events."""
+
+    sid = _normalize_session_id(session_id)
+    conn = _open_readonly_connection(db_path)
+    try:
+        summary = None
+        if _table_exists(conn, "session_summaries"):
+            row = conn.execute(
+                "SELECT * FROM session_summaries WHERE session_id = ?", (sid,)
+            ).fetchone()
+            if row is not None:
+                summary = dict(row)
+        tombstone = None
+        if _table_exists(conn, "deleted_sessions"):
+            row = conn.execute(
+                "SELECT * FROM deleted_sessions WHERE session_id = ?", (sid,)
+            ).fetchone()
+            if row is not None:
+                tombstone = dict(row)
+
+        counts = _session_purge_counts(conn, sid)
+        recent_events: list[dict[str, Any]] = []
+        if _table_exists(conn, "events"):
+            for row in conn.execute(
+                "SELECT id, turn_id, role, content, created_at FROM events "
+                "WHERE session_id = ? ORDER BY id DESC LIMIT 10",
+                (sid,),
+            ).fetchall():
+                recent_events.append(
+                    {
+                        "id": int(row["id"]),
+                        "turn_id": str(row["turn_id"] or ""),
+                        "role": str(row["role"] or ""),
+                        "created_at": str(row["created_at"] or ""),
+                        "snippet": _snippet(row["content"]),
+                    }
+                )
+        return {
+            "session_id": sid,
+            "found": bool(summary or tombstone or counts["session_found"]),
+            "summary": summary,
+            "deleted_session": tombstone,
+            "linked_facts": int(counts["linked_facts"]),
+            "counts": display_session_counts(counts),
+            "recent_events": recent_events,
+        }
+    finally:
+        conn.close()
+
+
 class SessionRecall:
     """SQLite-backed event search and session summary index."""
 
@@ -1837,119 +2321,228 @@ class SessionRecall:
     def purge_session(
         self, session_id: str, *, include_facts: bool = False
     ) -> dict[str, Any]:
-        """Remove events and the summary for one session.
+        """Remove every row owned by one archived session.
 
         Facts are durable and stay by default. With ``include_facts=True``,
-        hard-delete only facts whose ``source_event_id`` points at an event
-        from this session.
+        hard-delete facts whose source event belongs to this session and facts
+        promoted from it (``source_session_id``).
+
+        Chunks are removed by ``session_id`` *and* by the events they point at
+        before the events themselves disappear, so a chunk with a mismatched
+        ``session_id`` cannot survive its event.  All lookups are subqueries;
+        no row ids are materialized into an ``IN (?, ?, ...)`` list.
         """
 
-        sid = str(session_id or "").strip()
-        if not sid:
-            raise ValueError("session_id is required")
+        sid = _normalize_session_id(session_id)
+        with self._lock:
+            preview = _session_purge_counts(
+                self._conn, sid, include_facts=include_facts
+            )
         with self._lock, self._conn:
-            event_rows = self._conn.execute(
-                "SELECT id FROM events WHERE session_id = ?", (sid,)
-            ).fetchall()
-            event_ids = [int(row["id"]) for row in event_rows]
-            facts_deleted = 0
-            fact_embeddings_deleted = 0
-            if include_facts and event_ids:
-                placeholders = ",".join("?" for _ in event_ids)
-                fact_rows = self._conn.execute(
-                    f"SELECT id FROM facts WHERE source_event_id IN ({placeholders})",
-                    tuple(event_ids),
-                ).fetchall()
-                fact_ids = [int(row["id"]) for row in fact_rows]
-                if fact_ids:
-                    fact_placeholders = ",".join("?" for _ in fact_ids)
-                    self._conn.execute(
-                        f"DELETE FROM fact_history WHERE fact_id IN ({fact_placeholders})",
-                        tuple(fact_ids),
-                    )
-                    fact_embeddings_deleted = self._conn.execute(
-                        "DELETE FROM embeddings WHERE owner_type = 'fact' "
-                        f"AND owner_id IN ({fact_placeholders})",
-                        tuple(str(fact_id) for fact_id in fact_ids),
-                    ).rowcount
-                    self._conn.execute(
-                        f"DELETE FROM facts WHERE id IN ({fact_placeholders})",
-                        tuple(fact_ids),
-                    )
-                    facts_deleted = len(fact_ids)
-            chunks_cursor = self._conn.execute(
-                "DELETE FROM event_chunks WHERE session_id = ?", (sid,)
+            chunks_deleted = _delete_rows(
+                self._conn, "event_chunks", "session_id = ?", (sid,)
             )
-            observations_cursor = self._conn.execute(
-                "DELETE FROM observations WHERE session_id = ?", (sid,)
+            if _table_exists(self._conn, "events"):
+                chunks_deleted += _delete_rows(
+                    self._conn,
+                    "event_chunks",
+                    "event_id IN (SELECT id FROM events WHERE session_id = ?)",
+                    (sid,),
+                )
+
+            observation_where = "session_id = ?"
+            observation_params: list[Any] = [sid]
+            if _table_exists(self._conn, "events"):
+                observation_where += (
+                    " OR event_id IN "
+                    "(SELECT id FROM events WHERE session_id = ?)"
+                )
+                observation_params.append(sid)
+            observations_deleted = _delete_rows(
+                self._conn,
+                "observations",
+                observation_where,
+                tuple(observation_params),
             )
-            summary_cursor = self._conn.execute(
-                "DELETE FROM session_summaries WHERE session_id = ?", (sid,)
+
+            learning_where = "session_id = ?"
+            learning_params: list[Any] = [sid]
+            if _table_exists(self._conn, "events") and (
+                "source_event_id"
+                in _table_columns(self._conn, "session_learnings")
+            ):
+                learning_where += (
+                    " OR source_event_id IN "
+                    "(SELECT id FROM events WHERE session_id = ?)"
+                )
+                learning_params.append(sid)
+            learnings_deleted = _delete_rows(
+                self._conn,
+                "session_learnings",
+                learning_where,
+                tuple(learning_params),
             )
-            embeddings_cursor = self._conn.execute(
-                "DELETE FROM embeddings WHERE owner_type = 'summary' AND owner_id = ?",
+            learning_watermarks_deleted = _delete_rows(
+                self._conn,
+                "session_learning_watermarks",
+                "session_id = ?",
                 (sid,),
             )
-            trash_cursor = self._conn.execute(
-                "DELETE FROM deleted_sessions WHERE session_id = ?", (sid,)
+
+            # Jobs can still recreate facts or reprocess events, so remove them
+            # while the events they reference are still queryable.
+            jobs_deleted = _delete_session_jobs(self._conn, sid)
+
+            embeddings_deleted = _delete_rows(
+                self._conn,
+                "embeddings",
+                "owner_type = 'summary' AND owner_id = ?",
+                (sid,),
             )
-            graph_entities_deleted = 0
-            graph_table = self._conn.execute(
-                "SELECT 1 FROM sqlite_master "
-                "WHERE type = 'table' AND name = 'session_entities'"
-            ).fetchone()
-            if graph_table is not None:
-                graph_entities_deleted = self._conn.execute(
-                    "DELETE FROM session_entities WHERE session_id = ?", (sid,)
-                ).rowcount
-            events_cursor = self._conn.execute(
-                "DELETE FROM events WHERE session_id = ?", (sid,)
+
+            facts_deleted = 0
+            if include_facts:
+                fact_clause, fact_params = _fact_scope_clause(self._conn, sid)
+                if fact_clause != "0":
+                    embeddings_deleted += _delete_rows(
+                        self._conn,
+                        "embeddings",
+                        "owner_type = 'fact' AND owner_id IN "
+                        "(SELECT CAST(id AS TEXT) FROM facts "
+                        f"WHERE {fact_clause})",
+                        fact_params,
+                    )
+                    _delete_rows(
+                        self._conn,
+                        "fact_history",
+                        f"fact_id IN (SELECT id FROM facts WHERE {fact_clause})",
+                        fact_params,
+                    )
+                    _delete_rows(
+                        self._conn,
+                        "fact_links",
+                        "source_fact_id IN "
+                        f"(SELECT id FROM facts WHERE {fact_clause}) "
+                        "OR target_fact_id IN "
+                        f"(SELECT id FROM facts WHERE {fact_clause})",
+                        fact_params + fact_params,
+                    )
+                    _delete_rows(
+                        self._conn,
+                        "fact_outcomes",
+                        f"fact_id IN (SELECT id FROM facts WHERE {fact_clause})",
+                        fact_params,
+                    )
+                    facts_deleted = _delete_rows(
+                        self._conn, "facts", fact_clause, fact_params
+                    )
+
+            summaries_deleted = _delete_rows(
+                self._conn, "session_summaries", "session_id = ?", (sid,)
             )
+            trash_entries_deleted = _delete_rows(
+                self._conn, "deleted_sessions", "session_id = ?", (sid,)
+            )
+            graph_entities_deleted = _delete_rows(
+                self._conn, "session_entities", "session_id = ?", (sid,)
+            )
+            events_deleted = _delete_rows(
+                self._conn, "events", "session_id = ?", (sid,)
+            )
+
+        # Outside the transaction: report database-wide FK violations (the
+        # only declared FK is event_chunks.event_id -> events.id).
+        with self._lock:
+            orphans = _foreign_key_orphans(self._conn)
+
         return {
             "session_id": sid,
-            "events_deleted": max(0, int(events_cursor.rowcount)),
-            "summaries_deleted": max(0, int(summary_cursor.rowcount)),
+            "session_found": bool(preview["session_found"]),
+            "events_deleted": events_deleted,
+            "summaries_deleted": summaries_deleted,
             "facts_deleted": facts_deleted,
-            "turn_chunks_deleted": max(0, int(chunks_cursor.rowcount)),
-            "observations_deleted": max(0, int(observations_cursor.rowcount)),
-            "embeddings_deleted": max(0, int(embeddings_cursor.rowcount))
-            + max(0, int(fact_embeddings_deleted)),
-            "trash_entries_deleted": max(0, int(trash_cursor.rowcount)),
-            "graph_entities_deleted": max(0, int(graph_entities_deleted)),
+            "turn_chunks_deleted": chunks_deleted,
+            "observations_deleted": observations_deleted,
+            "embeddings_deleted": embeddings_deleted,
+            "learnings_deleted": learnings_deleted,
+            "learning_watermarks_deleted": learning_watermarks_deleted,
+            "jobs_deleted": jobs_deleted,
+            "trash_entries_deleted": trash_entries_deleted,
+            "graph_entities_deleted": graph_entities_deleted,
+            "linked_facts": int(preview.get("linked_facts") or 0),
+            "orphans": orphans,
         }
 
     def purge_sessions(
         self, session_ids: Iterable[str], *, include_facts: bool = False
     ) -> dict[str, Any]:
-        result = {
+        result: dict[str, Any] = {
             "sessions": 0,
+            "sessions_found": 0,
             "events_deleted": 0,
             "summaries_deleted": 0,
             "facts_deleted": 0,
             "turn_chunks_deleted": 0,
             "observations_deleted": 0,
             "embeddings_deleted": 0,
+            "learnings_deleted": 0,
+            "learning_watermarks_deleted": 0,
+            "jobs_deleted": 0,
             "trash_entries_deleted": 0,
             "graph_entities_deleted": 0,
+            "linked_facts": 0,
+            "orphans": 0,
         }
+        counter_keys = (
+            "events_deleted",
+            "summaries_deleted",
+            "facts_deleted",
+            "turn_chunks_deleted",
+            "observations_deleted",
+            "embeddings_deleted",
+            "learnings_deleted",
+            "learning_watermarks_deleted",
+            "jobs_deleted",
+            "trash_entries_deleted",
+            "graph_entities_deleted",
+        )
         for session_id in sorted(
             {str(item).strip() for item in session_ids if str(item).strip()}
         ):
             row = self.purge_session(session_id, include_facts=include_facts)
-            if row["events_deleted"] or row["summaries_deleted"]:
+            if row.get("session_found"):
+                result["sessions_found"] += 1
+            # A session can own only chunks, observations, learnings, or a
+            # queued job; count it whenever *any* deletion counter moved.
+            if any(int(row.get(key) or 0) > 0 for key in counter_keys):
                 result["sessions"] += 1
-            for key in (
-                "events_deleted",
-                "summaries_deleted",
-                "facts_deleted",
-                "turn_chunks_deleted",
-                "observations_deleted",
-                "embeddings_deleted",
-                "trash_entries_deleted",
-                "graph_entities_deleted",
-            ):
+            for key in counter_keys:
                 result[key] += int(row.get(key, 0))
+            result["linked_facts"] += int(row.get("linked_facts") or 0)
+            result["orphans"] = int(row.get("orphans") or 0)
         return result
+
+    def cleanup_orphan_chunks(self) -> dict[str, Any]:
+        """Explicit maintenance: drop chunks whose event no longer exists.
+
+        This is deliberately never called from reads, searches, or schema
+        opening; an operator (or a test) must ask for it.
+        """
+
+        with self._lock, self._conn:
+            deleted = _delete_rows(
+                self._conn,
+                "event_chunks",
+                "event_id NOT IN (SELECT id FROM events)",
+            )
+        with self._lock:
+            orphans = _foreign_key_orphans(self._conn)
+        return {"orphan_chunks_deleted": deleted, "orphans": orphans}
+
+    def purge_orphan_chunks(self) -> dict[str, Any]:
+        """Backward-friendly alias for :meth:`cleanup_orphan_chunks`."""
+
+        return self.cleanup_orphan_chunks()
 
     def prune_events(
         self, *, older_than_days: int = 0, max_events: int = 0

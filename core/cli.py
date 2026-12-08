@@ -75,7 +75,13 @@ try:
         scope_kind,
         scope_label,
     )
-    from .sessions import SessionRecall
+    from .sessions import (
+        SessionRecall,
+        display_session_counts,
+        preview_session_purge,
+        read_session,
+        read_sessions,
+    )
     from .stages import (
         record_stage,
         stage_from_consolidation,
@@ -150,7 +156,13 @@ except ImportError:  # direct import from the plugin directory
         scope_kind,
         scope_label,
     )
-    from core.sessions import SessionRecall
+    from core.sessions import (
+        SessionRecall,
+        display_session_counts,
+        preview_session_purge,
+        read_session,
+        read_sessions,
+    )
     from core.stages import (
         record_stage,
         stage_from_consolidation,
@@ -2160,6 +2172,269 @@ def _compact(args: argparse.Namespace) -> int:
     return 0 if report.get("ok", True) else 1
 
 
+def _session_usage(args: argparse.Namespace) -> int:
+    print(
+        "Usage: hermes local-memory session <list|show|purge> [options]",
+        file=sys.stderr,
+    )
+    return 2
+
+
+_SESSION_COUNT_KEYS = (
+    "events",
+    "summaries",
+    "chunks",
+    "observations",
+    "embeddings",
+    "facts",
+    "learnings",
+    "jobs",
+)
+
+
+def _print_session_counts(counts: dict[str, int]) -> None:
+    for key in _SESSION_COUNT_KEYS:
+        print(f"  {key:<13} {int(counts.get(key) or 0):>6}")
+
+
+def _empty_session_counts() -> dict[str, int]:
+    return {key: 0 for key in _SESSION_COUNT_KEYS}
+
+
+def _session_list(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    db_path = _db_path(home, config)
+    if not db_path.exists():
+        rows = []
+    else:
+        try:
+            rows = read_sessions(db_path, limit=int(args.limit))
+        except (sqlite3.Error, OSError) as exc:
+            return _storage_error(
+                args, "local-memory session list", exc
+            )
+    payload = {"ok": True, "sessions": rows, "count": len(rows)}
+    if getattr(args, "json", False):
+        print_json(payload)
+        return 0
+    print(f"Sessions ({len(rows)})")
+    print("-" * 78)
+    if not rows:
+        print("  No archived sessions.")
+        return 0
+    for row in rows:
+        title = str(row.get("title") or "(untitled)")
+        deleted = " [trashed]" if row.get("deleted") else ""
+        print(
+            f"  {row['session_id']:<24} {title[:38]:<38} "
+            f"events {int(row.get('events') or 0):>4} "
+            f"chunks {int(row.get('chunks') or 0):>4} "
+            f"obs {int(row.get('observations') or 0):>3} "
+            f"learn {int(row.get('learnings') or 0):>3}{deleted}"
+        )
+    print("\nInspect with: hermes local-memory session show <session_id>")
+    return 0
+
+
+def _session_show(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    db_path = _db_path(home, config)
+    try:
+        detail = read_session(db_path, str(args.session_id))
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        return _storage_error(args, "local-memory session show", exc)
+    payload = {"ok": True, **detail}
+    if getattr(args, "json", False):
+        print_json(payload)
+        return 0 if detail["found"] else 1
+    if not detail["found"]:
+        print(
+            f"Session {detail['session_id']} was not found.",
+            file=sys.stderr,
+        )
+        return 1
+    summary = detail.get("summary") or {}
+    print(f"Session {detail['session_id']}")
+    print(f"  title        {summary.get('title') or '(untitled)'}")
+    if summary:
+        print(f"  messages     {int(summary.get('message_count') or 0)}")
+        print(f"  updated      {summary.get('updated_at') or '-'}")
+        print(f"  started      {summary.get('started_at') or '-'}")
+        print(f"  ended        {summary.get('ended_at') or '-'}")
+        print(
+            "  trashed      "
+            + ("yes" if summary.get("deleted_at") else "no")
+        )
+        if summary.get("summary"):
+            print(f"  summary      {_snippet_text(summary.get('summary'), 400)}")
+    elif detail.get("deleted_session"):
+        print("  title        (trashed, no summary)")
+    print("  purge scope (dry-run counts):")
+    _print_session_counts(detail["counts"])
+    linked = int(detail.get("linked_facts") or 0)
+    if linked:
+        print(
+            f"  linked facts {linked:>6}  "
+            "(not deleted unless --include-facts is passed)"
+        )
+    for event in detail.get("recent_events") or []:
+        print(
+            f"  event #{event['id']:<6} {event['role']:<9} "
+            f"{event['created_at']}  {event['snippet']}"
+        )
+    print("\nPurge with: hermes local-memory session purge <session_id>")
+    return 0
+
+
+def _snippet_text(value: Any, limit: int) -> str:
+    text = " ".join(str(value or "").replace("\n", " ").split())
+    if len(text) <= limit:
+        return text
+    return text[: max(0, limit - 3)].rstrip() + "..."
+
+
+def _session_purge_payload(
+    *,
+    session_id: str,
+    dry_run: bool,
+    include_facts: bool,
+    counts: dict[str, int],
+    session_found: bool,
+    linked_facts: int,
+    learning_watermarks: int,
+    orphans: int,
+    result: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    status = "dry_run" if dry_run else "purged"
+    if not session_found:
+        status = "not_found"
+    payload: dict[str, Any] = {
+        "ok": True,
+        "session_id": session_id,
+        "dry_run": dry_run,
+        "include_facts": bool(include_facts),
+        "status": status,
+        "session_found": bool(session_found),
+        "counts": dict(counts),
+        **{key: int(counts.get(key) or 0) for key in _SESSION_COUNT_KEYS},
+        "linked_facts": int(linked_facts),
+        "learning_watermarks": int(learning_watermarks),
+        "orphans": int(orphans),
+    }
+    if result is not None:
+        payload.update(result)
+    return payload
+
+
+def _print_session_purge(payload: dict[str, Any]) -> None:
+    dry_run = bool(payload.get("dry_run"))
+    suffix = "dry-run" if dry_run else "deleted"
+    print(
+        f"local-memory session purge {payload['session_id']} ({suffix})"
+    )
+    print(
+        "  session found "
+        + ("yes" if payload.get("session_found") else "no")
+    )
+    _print_session_counts(payload["counts"])
+    linked = int(payload.get("linked_facts") or 0)
+    if linked and not payload.get("include_facts"):
+        print(
+            f"  linked facts {linked:>6}  "
+            "(not deleted; pass --include-facts to remove)"
+        )
+    print(f"  orphans       {int(payload.get('orphans') or 0):>6}")
+    if dry_run:
+        print("  no rows written; re-run with --yes to delete")
+
+
+def _session_purge(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    db_path = _db_path(home, config)
+    session_id = str(args.session_id or "").strip()
+    include_facts = bool(getattr(args, "include_facts", False))
+
+    if not db_path.exists():
+        payload = _session_purge_payload(
+            session_id=session_id,
+            dry_run=not bool(getattr(args, "yes", False)),
+            include_facts=include_facts,
+            counts=_empty_session_counts(),
+            session_found=False,
+            linked_facts=0,
+            learning_watermarks=0,
+            orphans=0,
+        )
+        if getattr(args, "json", False):
+            print_json(payload)
+        else:
+            _print_session_purge(payload)
+        return 0
+
+    if not bool(getattr(args, "yes", False)):
+        try:
+            preview = preview_session_purge(
+                db_path, session_id, include_facts=include_facts
+            )
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            return _storage_error(args, "local-memory session purge", exc)
+        payload = _session_purge_payload(
+            session_id=session_id,
+            dry_run=True,
+            include_facts=include_facts,
+            counts=preview["counts"],
+            session_found=preview["session_found"],
+            linked_facts=preview["linked_facts"],
+            learning_watermarks=preview["learning_watermarks"],
+            orphans=preview["orphans"],
+        )
+        if getattr(args, "json", False):
+            print_json(payload)
+        else:
+            _print_session_purge(payload)
+        return 0
+
+    try:
+        store = MemoryStore(db_path)
+    except (sqlite3.Error, SchemaVersionError, OSError) as exc:
+        return _storage_error(args, "local-memory session purge", exc)
+    try:
+        sessions = SessionRecall(store.db_path, store=store)
+        try:
+            result = sessions.purge_session(
+                session_id, include_facts=include_facts
+            )
+        finally:
+            sessions.close()
+    except (sqlite3.Error, SchemaVersionError, OSError, ValueError) as exc:
+        return _storage_error(args, "local-memory session purge", exc)
+    finally:
+        store.close()
+
+    counts = display_session_counts(result)
+    payload = _session_purge_payload(
+        session_id=session_id,
+        dry_run=False,
+        include_facts=include_facts,
+        counts=counts,
+        session_found=bool(result.get("session_found")),
+        linked_facts=int(result.get("linked_facts") or 0),
+        learning_watermarks=int(
+            result.get("learning_watermarks_deleted") or 0
+        ),
+        orphans=int(result.get("orphans") or 0),
+        result=result,
+    )
+    if getattr(args, "json", False):
+        print_json(payload)
+    else:
+        _print_session_purge(payload)
+    return 0
+
+
 def _load_tui_main():
     """Load the plugin-root TUI package under every supported loader.
 
@@ -2919,6 +3194,55 @@ def register_cli(subparser: Any) -> None:
     _add_output_args(status)
     status.set_defaults(func=_status)
 
+    session = subs.add_parser(
+        "session", help="List, inspect, or purge archived sessions"
+    )
+    session_subs = session.add_subparsers(dest="local_memory_session_cmd")
+    session.set_defaults(func=_session_usage)
+
+    session_list = session_subs.add_parser(
+        "list", help="List archived sessions with row counts"
+    )
+    session_list.add_argument(
+        "--limit", type=int, default=50, help="maximum sessions to show"
+    )
+    _add_output_args(session_list)
+    session_list.set_defaults(func=_session_list)
+
+    session_show = session_subs.add_parser(
+        "show", help="Show one session, its summary, and purge counts"
+    )
+    session_show.add_argument("session_id")
+    _add_output_args(session_show)
+    session_show.set_defaults(func=_session_show)
+
+    session_purge = session_subs.add_parser(
+        "purge",
+        help="Preview (default) or hard-delete one archived session",
+    )
+    session_purge.add_argument("session_id")
+    purge_mode = session_purge.add_mutually_exclusive_group()
+    purge_mode.add_argument(
+        "--yes",
+        action="store_true",
+        help="perform the deletion; omit for a read-only dry run",
+    )
+    purge_mode.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="explicitly request the default read-only preview",
+    )
+    session_purge.add_argument(
+        "--include-facts",
+        action="store_true",
+        help=(
+            "also hard-delete facts sourced from this session "
+            "(durable facts are kept by default)"
+        ),
+    )
+    session_purge.add_argument("--json", action="store_true")
+    session_purge.set_defaults(func=_session_purge)
+
     tui = subs.add_parser(
         "tui", help="Open the keyboard-driven terminal UI"
     )
@@ -3006,7 +3330,7 @@ def local_memory_command(args: argparse.Namespace) -> int:
             "promote|profile|import-builtin|consolidate|dream|link|unlink|links|record-outcome|add|"
             "search|reindex|keywords|list|stats|restore|"
             "pin|unpin|inspect|forget|health|doctor|backup|status|"
-            "scopes|promote-scope|export|import|feedback|tui>"
+            "session|scopes|promote-scope|export|import|feedback|tui>"
         )
         return 2
     return int(handler(args) or 0)

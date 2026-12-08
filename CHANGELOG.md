@@ -6,7 +6,23 @@ independent of the package version and is called out explicitly.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Session CLI and defensive purge
+
+- New `hermes local-memory session list|show|purge` commands. `session purge`
+  is a read-only dry run by default, prints counts for events, summaries,
+  chunks, observations, embeddings, facts, learnings, and jobs, and requires
+  `--yes` before writing; `--include-facts` opts into deleting durable facts.
+  The CLI resolves the database from the Hermes home/config and never accepts
+  a database path argument.
+- `purge_session()` now deletes turn chunks by both `session_id` and their
+  owning event before removing events, uses bounded subqueries instead of
+  materialized `IN (?, ?, ...)` lists, removes session learnings, learning
+  watermarks, and session-linked jobs, and returns `session_found` plus the
+  post-transaction `foreign_key_check` orphan count. `purge_sessions()` counts
+  sessions cleaned by any deletion counter, not only events/summaries.
+- Add an explicit `cleanup_orphan_chunks()` maintenance helper for chunks
+  whose event no longer exists; normal reads never run it implicitly.
+  SQLite schema remains **v21**; package version remains **1.0.4**.
 
 ## [1.0.4] — 2026-12-08
 
