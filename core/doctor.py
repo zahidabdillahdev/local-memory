@@ -13,6 +13,7 @@ import http.client
 import importlib.util
 import json
 import os
+import re
 import sqlite3
 import stat
 import sys
@@ -49,6 +50,7 @@ MIN_TEXTUAL = "0.86"
 
 OK = "ok"
 WARN = "warn"
+DEGRADED = "degraded"
 FAIL = "fail"
 
 
@@ -81,7 +83,7 @@ class DoctorReport:
 
     @property
     def summary(self) -> dict[str, int]:
-        counts = {OK: 0, WARN: 0, FAIL: 0}
+        counts = {OK: 0, WARN: 0, DEGRADED: 0, FAIL: 0}
         for check in self.checks:
             counts[check.status] = counts.get(check.status, 0) + 1
         return counts
@@ -91,6 +93,8 @@ class DoctorReport:
         counts = self.summary
         if counts[FAIL]:
             return FAIL
+        if counts.get(DEGRADED):
+            return DEGRADED
         if counts[WARN]:
             return WARN
         return OK
@@ -266,6 +270,74 @@ def _plugin_file_version(path: Path) -> str:
     return ""
 
 
+def _plugin_root() -> Path:
+    module_dir = Path(__file__).resolve().parent
+    return module_dir.parent if module_dir.name == "core" else module_dir
+
+
+def _init_version(path: Path) -> str:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    match = re.search(
+        r"^_PLUGIN_VERSION\s*=\s*[\"']([^\"']+)[\"']",
+        text,
+        flags=re.MULTILINE,
+    )
+    return match.group(1) if match else ""
+
+
+def _changelog_version(path: Path) -> str:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    for line in lines:
+        match = re.match(r"^##\s+\[(\d+\.\d+\.\d+)\]", line.strip())
+        if match:
+            return match.group(1)
+    return ""
+
+
+def _release_metadata_check() -> Check:
+    root = _plugin_root()
+    versions = {
+        "plugin.yaml": _plugin_file_version(root / "plugin.yaml"),
+        "pyproject.toml": _plugin_file_version(root / "pyproject.toml"),
+        "__init__.py": _init_version(root / "__init__.py"),
+        "CHANGELOG.md": _changelog_version(root / "CHANGELOG.md"),
+    }
+    mismatches = [
+        name
+        for name, value in versions.items()
+        if value != EXPECTED_PLUGIN_VERSION
+    ]
+    status = OK if not mismatches else FAIL
+    if status == OK:
+        message = f"release metadata aligned at {EXPECTED_PLUGIN_VERSION}"
+    else:
+        rendered = ", ".join(
+            f"{name}={value or 'missing'}" for name, value in versions.items()
+        )
+        message = (
+            "version drift: "
+            f"expected {EXPECTED_PLUGIN_VERSION}; {rendered}"
+        )
+    return Check(
+        id="release:metadata",
+        category="Runtime & Plugin",
+        name="Release metadata",
+        status=status,
+        message=message,
+        details={
+            "expected": EXPECTED_PLUGIN_VERSION,
+            "versions": versions,
+            "mismatches": mismatches,
+        },
+    )
+
+
 def _hermes_version() -> str:
     try:
         from hermes_cli.version_info import get_version_info
@@ -298,7 +370,7 @@ def _runtime_checks() -> list[Check]:
         )
     ]
     module_dir = Path(__file__).resolve().parent
-    plugin_root = module_dir.parent if module_dir.name == "core" else module_dir
+    plugin_root = _plugin_root()
     plugin_version = _plugin_file_version(plugin_root / "plugin.yaml")
     pyproject_version = _plugin_file_version(plugin_root / "pyproject.toml")
     aligned = plugin_version == EXPECTED_PLUGIN_VERSION
@@ -322,6 +394,7 @@ def _runtime_checks() -> list[Check]:
             },
         )
     )
+    checks.append(_release_metadata_check())
     hermes_version = _hermes_version()
     checks.append(
         Check(
@@ -783,6 +856,86 @@ def _active_embedding_backend(config: dict[str, Any]) -> str:
     return "unknown"
 
 
+def _import_embedding_backend_module(name: str) -> Any:
+    """Import one local embedding backend module; kept patchable for tests."""
+
+    return importlib.import_module(name)
+
+
+def _embedding_backend_check(
+    config: dict[str, Any],
+    *,
+    cache_dir: str | Path | None = None,
+) -> Check:
+    """Verify the local embedding backend can actually import when needed."""
+
+    provider = str(config.get("embedding_provider") or "none").strip().lower()
+    backend = _active_embedding_backend(config)
+    model = str(config.get("embedding_model") or "text-embedding-3-small")
+    cache = _hf_cache_dir(config, cache_dir)
+    cache_exists, model_dir = _model_cache_exists(cache, model)
+    required = backend == "local_hf" or cache_exists
+    details: dict[str, Any] = {
+        "provider": provider or "none",
+        "backend": backend,
+        "cache_dir": str(cache),
+        "model_dir": str(model_dir),
+        "cache_exists": cache_exists,
+        "required": required,
+        "imports": {},
+    }
+    if not required:
+        return Check(
+            id="runtime:embedding-backend",
+            category="Runtime & Plugin",
+            name="Embedding backend",
+            status=OK,
+            message=(
+                f"{backend} backend does not require torch or "
+                "sentence-transformers"
+            ),
+            details=details,
+        )
+
+    errors: dict[str, str] = {}
+    imports: dict[str, str] = {}
+    for module in ("torch", "sentence_transformers"):
+        try:
+            _import_embedding_backend_module(module)
+            imports[module] = "ok"
+        except Exception as exc:
+            imports[module] = "failed"
+            errors[module] = f"{type(exc).__name__}: {exc}"[:300]
+    details["imports"] = imports
+    details["errors"] = errors
+    details["hint"] = (
+        "Run 'hermes plugins enable local-memory' and restart Hermes so the "
+        "plugin runs in its managed environment. If local HF embeddings are "
+        "not wanted, switch to FTS5 or a BYOK/Ollama preset with "
+        "'hermes local-memory setup --embedding=... --yes'."
+    )
+    if errors:
+        return Check(
+            id="runtime:embedding-backend",
+            category="Runtime & Plugin",
+            name="Embedding backend",
+            status=DEGRADED,
+            message=(
+                "degraded: local embedding backend cannot import "
+                + ", ".join(sorted(errors))
+            ),
+            details=details,
+        )
+    return Check(
+        id="runtime:embedding-backend",
+        category="Runtime & Plugin",
+        name="Embedding backend",
+        status=OK,
+        message="local embedding backend imports successfully",
+        details=details,
+    )
+
+
 def _optional_local_dependency_check(
     config: dict[str, Any],
 ) -> Check | None:
@@ -1037,6 +1190,46 @@ def _db_checks(
             except sqlite3.Error:
                 existing_tables = set()
             missing_tables = sorted(side_tables - existing_tables)
+            fk_violations: list[dict[str, Any]] = []
+            orphan_chunks: list[dict[str, Any]] = []
+            orphan_chunks_count = 0
+            fk_error = ""
+            if {"event_chunks", "events"}.issubset(existing_tables):
+                try:
+                    fk_violations = [
+                        {
+                            "table": str(row[0]),
+                            "rowid": int(row[1]),
+                            "parent": str(row[2]),
+                            "fk_index": int(row[3]),
+                        }
+                        for row in connection.execute(
+                            "PRAGMA foreign_key_check"
+                        ).fetchall()
+                    ]
+                    orphan_chunks_count = int(
+                        connection.execute(
+                            "SELECT COUNT(*) FROM event_chunks c "
+                            "WHERE NOT EXISTS (SELECT 1 FROM events e "
+                            "WHERE e.id = c.event_id)"
+                        ).fetchone()[0]
+                    )
+                    orphan_chunks = [
+                        {
+                            "id": int(row[0]),
+                            "event_id": int(row[1]),
+                            "session_id": str(row[2] or ""),
+                        }
+                        for row in connection.execute(
+                            "SELECT c.id, c.event_id, c.session_id "
+                            "FROM event_chunks c "
+                            "WHERE NOT EXISTS (SELECT 1 FROM events e "
+                            "WHERE e.id = c.event_id) "
+                            "ORDER BY c.id LIMIT 100"
+                        ).fetchall()
+                    ]
+                except sqlite3.Error as exc:
+                    fk_error = str(exc)
             try:
                 active_index = connection.execute(
                     "SELECT 1 FROM sqlite_master WHERE type = 'index' "
@@ -1205,6 +1398,53 @@ def _db_checks(
                     "fact_outcomes": orphan_outcomes,
                 },
                 repairable=bool(orphans),
+            )
+        )
+    if {"event_chunks", "events"}.issubset(existing_tables):
+        orphan_total = orphan_chunks_count
+        foreign_key_total = len(fk_violations)
+        status = (
+            FAIL
+            if fk_error or orphan_total or foreign_key_total
+            else OK
+        )
+        if fk_error:
+            message = f"foreign_key_check failed: {fk_error}"
+        elif orphan_total or foreign_key_total:
+            message = (
+                f"{foreign_key_total} foreign-key violation(s), "
+                f"{orphan_total} orphan event_chunk(s)"
+            )
+        else:
+            message = "foreign_key_check clean; no orphan event_chunks"
+        details: dict[str, Any] = {
+            "db_path": str(db_path),
+            "foreign_key_violations": fk_violations,
+            "orphan_chunks": orphan_chunks,
+            "orphan_chunks_count": orphan_total,
+            "foreign_key_violations_count": foreign_key_total,
+            "error": fk_error,
+            "fix_hint": (
+                "Run 'hermes local-memory doctor --fix-orphans' to remove "
+                "orphan event_chunks; read-only doctor never repairs them."
+            ),
+        }
+        if fk_violations:
+            details.update(fk_violations[0])
+        elif orphan_chunks:
+            details["table"] = "event_chunks"
+            details["rowid"] = orphan_chunks[0]["id"]
+            details["parent"] = "events"
+            details["fk_index"] = 0
+        checks.append(
+            Check(
+                id="database:foreign-keys",
+                category="Database Health & Permissions",
+                name="Foreign keys and orphan chunks",
+                status=status,
+                message=message,
+                details=details,
+                repairable=False,
             )
         )
     if stale_jobs >= 0:
@@ -1541,6 +1781,9 @@ def collect_checks(
     checks.extend(_dependency_checks())
     embedding_config = dict(config)
     embedding_config.setdefault("hermes_home", str(home))
+    checks.append(
+        _embedding_backend_check(embedding_config, cache_dir=cache_dir)
+    )
     checks.extend(
         _embedding_checks(
             embedding_config,
@@ -1678,6 +1921,116 @@ def _cleanup_orphans(db_path: str) -> dict[str, Any]:
     }
 
 
+def _orphan_chunk_count(db_path: str | Path) -> int:
+    path = Path(db_path).expanduser()
+    if not path.is_file():
+        return 0
+    try:
+        connection = sqlite3.connect(
+            f"file:{path}?mode=ro", uri=True, timeout=2.0
+        )
+        try:
+            return int(
+                connection.execute(
+                    "SELECT COUNT(*) FROM event_chunks c "
+                    "WHERE NOT EXISTS (SELECT 1 FROM events e "
+                    "WHERE e.id = c.event_id)"
+                ).fetchone()[0]
+            )
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        return 0
+
+
+def fix_orphan_rows(
+    db_path: str | Path, *, dry_run: bool = False
+) -> list[dict[str, Any]]:
+    """Explicit orphan repair for ``doctor --fix-orphans``.
+
+    Never called from normal diagnostics.  Removes orphan ``event_chunks``
+    through :meth:`SessionRecall.cleanup_orphan_chunks`, then removes orphan
+    v18/v19 side rows and reports any remaining foreign-key violations.
+    """
+
+    path = Path(db_path).expanduser()
+    if not path.is_file():
+        return [
+            {
+                "action": "cleanup_orphan_chunks",
+                "status": "skipped",
+                "reason": "database not found",
+                "db_path": str(path),
+            }
+        ]
+    if dry_run:
+        count = _orphan_chunk_count(path)
+        return [
+            {
+                "action": "cleanup_orphan_chunks",
+                "status": "planned",
+                "dry_run": True,
+                "orphan_chunks": count,
+                "db_path": str(path),
+            }
+        ]
+
+    from .sessions import SessionRecall
+
+    recall = SessionRecall(path)
+    try:
+        chunk_result = recall.cleanup_orphan_chunks()
+    finally:
+        recall.close()
+    results: list[dict[str, Any]] = [
+        {
+            "action": "cleanup_orphan_chunks",
+            "status": "ok",
+            **chunk_result,
+            "db_path": str(path),
+        }
+    ]
+    try:
+        results.append(_cleanup_orphans(str(path)))
+    except Exception as exc:
+        results.append(
+            {
+                "action": "cleanup_orphans",
+                "status": "skipped",
+                "error": str(exc),
+                "db_path": str(path),
+            }
+        )
+    try:
+        connection = sqlite3.connect(
+            f"file:{path}?mode=ro", uri=True, timeout=2.0
+        )
+        try:
+            violations = len(
+                connection.execute("PRAGMA foreign_key_check").fetchall()
+            )
+        finally:
+            connection.close()
+        results.append(
+            {
+                "action": "verify_foreign_keys",
+                "status": "ok" if violations == 0 else "failed",
+                "violations": violations,
+                "db_path": str(path),
+            }
+        )
+    except sqlite3.Error as exc:
+        results.append(
+            {
+                "action": "verify_foreign_keys",
+                "status": "failed",
+                "error": str(exc),
+                "db_path": str(path),
+            }
+        )
+    return results
+
+
 def apply_repairs(plan: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Apply a repair plan; side-table orphans are the only memory-row repair.
 
@@ -1727,6 +2080,14 @@ def next_steps(report: DoctorReport) -> list[str]:
             "Investigate checksum mismatches manually; doctor never overwrites "
             "an existing .sha256 file."
         )
+    if any(
+        check.id == "database:foreign-keys" and check.status == FAIL
+        for check in report.checks
+    ):
+        hints.append(
+            "Run 'hermes local-memory doctor --fix-orphans' to remove orphan "
+            "event_chunks; normal doctor runs are read-only."
+        )
     missing_packages = [
         check
         for check in report.checks
@@ -1749,6 +2110,7 @@ def next_steps(report: DoctorReport) -> list[str]:
 
 __all__ = [
     "Check",
+    "DEGRADED",
     "DoctorReport",
     "EXPECTED_PLUGIN_VERSION",
     "EXPECTED_SCHEMA_VERSION",
@@ -1756,5 +2118,6 @@ __all__ = [
     "apply_repairs",
     "build_repair_plan",
     "collect_checks",
+    "fix_orphan_rows",
     "next_steps",
 ]

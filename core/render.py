@@ -412,6 +412,7 @@ def _doctor_status_style(status: str) -> str:
     return {
         "ok": "bold green",
         "warn": "bold yellow",
+        "degraded": "bold yellow",
         "fail": "bold red",
     }.get(status, "bold")
 
@@ -429,6 +430,7 @@ def print_doctor(
         lines = [
             f"local-memory doctor: {str(payload.get('status', 'unknown')).upper()} "
             f"({counts.get('ok', 0)} ok, {counts.get('warn', 0)} warn, "
+            f"{counts.get('degraded', 0)} degraded, "
             f"{counts.get('fail', 0)} fail)"
         ]
         for check in payload.get("checks", []):
@@ -466,6 +468,7 @@ def print_doctor(
     summary.add_row("Status", str(payload.get("status", "unknown")).upper())
     summary.add_row("OK", str(counts.get("ok", 0)))
     summary.add_row("Warnings", str(counts.get("warn", 0)))
+    summary.add_row("Degraded", str(counts.get("degraded", 0)))
     summary.add_row("Failures", str(counts.get("fail", 0)))
     console.print(
         Panel(
@@ -475,7 +478,7 @@ def print_doctor(
                 "green"
                 if payload.get("status") == "ok"
                 else "yellow"
-                if payload.get("status") == "warn"
+                if payload.get("status") in {"warn", "degraded"}
                 else "red"
             ),
             expand=False,

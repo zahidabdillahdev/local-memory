@@ -285,8 +285,17 @@ hermes local-memory consolidate --dry-run
 hermes local-memory tui
 ```
 
+`doctor` is read-only by default. It checks `PRAGMA foreign_key_check` plus
+orphan `event_chunks`, verifies the configured local embedding backend can
+import, and compares the release version in `plugin.yaml`, `pyproject.toml`,
+`__init__.py`, and `CHANGELOG.md`.
+
 `doctor --fix` repairs file permissions, missing backup checksums, and orphaned
 v18/v19 side rows only. It never installs Python packages and never runs pip in
 Hermes's environment. Hermes installs the plugin's declared
 `python_dependencies` (`textual`, `rich`) when the plugin is enabled; optional
 local-HF packages remain a separate, explicit install.
+
+`doctor --fix-orphans` is the explicit repair for orphan `event_chunks` and
+side rows. Normal `doctor` runs never remove them. Add `--dry-run` to preview
+the orphan count without writing.

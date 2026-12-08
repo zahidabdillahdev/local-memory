@@ -179,6 +179,7 @@ hermes local-memory promote-scope <fact_id> --to global --reason "..."
 hermes local-memory feedback <fact_id> --signal helpful|unhelpful|harmful|stale
 hermes local-memory import <path> [--conflict-policy stage] [--dry-run]
 hermes local-memory doctor --fix                      # permissions/checksums only; never pip
+hermes local-memory doctor --fix-orphans              # explicit orphan event_chunks repair
 ```
 
 Full docs: `README.md`, `docs/RECIPES.md`, `docs/configuration.md`,

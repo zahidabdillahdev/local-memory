@@ -60,6 +60,12 @@ class SessionCLITests(unittest.TestCase):
                 watermark="wm-1",
             )
             store.set_session_learning_watermark("s1", "wm-1")
+            store._conn.execute(
+                "INSERT INTO session_scopes "
+                "(session_id, scope_id, workspace_id, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                ("s1", "git:cli", "hermes", "2026-01-01T00:00:00+00:00"),
+            )
             store.enqueue_job(
                 "extract_turn",
                 {
@@ -181,6 +187,11 @@ class SessionCLITests(unittest.TestCase):
         self.assertEqual(data["counts"]["learnings"], 1)
         self.assertEqual(data["counts"]["jobs"], 1)
         self.assertEqual(data["counts"]["facts"], 0)
+        self.assertEqual(data["counts"]["session_scopes"], 1)
+        self.assertEqual(data["counts"]["learning_watermarks"], 1)
+        self.assertEqual(data["counts"]["events_fts"], 2)
+        self.assertGreaterEqual(data["counts"]["event_chunks_fts"], 1)
+        self.assertEqual(data["counts"]["session_summaries_fts"], 1)
         self.assertEqual(data["events"], 2)
 
         after = {

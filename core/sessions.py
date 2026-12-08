@@ -285,15 +285,33 @@ def _delete_rows(
     return max(0, int(cursor.rowcount or 0))
 
 
+def _learning_session_clause(
+    conn: sqlite3.Connection, session_id: str
+) -> tuple[str, tuple[Any, ...]]:
+    """Rows in ``session_learnings`` owned by one session."""
+
+    if not _table_exists(conn, "session_learnings"):
+        return "0", ()
+    columns = _table_columns(conn, "session_learnings")
+    clauses = ["session_id = ?"]
+    params: list[Any] = [str(session_id)]
+    if "source_event_id" in columns and _table_exists(conn, "events"):
+        clauses.append(
+            "source_event_id IN (SELECT id FROM events WHERE session_id = ?)"
+        )
+        params.append(str(session_id))
+    return "(" + " OR ".join(clauses) + ")", tuple(params)
+
+
 def _fact_scope_clause(
     conn: sqlite3.Connection, session_id: str
 ) -> tuple[str, tuple[Any, ...]]:
     """Return the WHERE clause selecting facts owned by one session.
 
-    A fact can point at the session either through its source event or through
-    the newer ``source_session_id`` column (for facts promoted from session
-    learnings).  Both paths are bounded subqueries, never a materialized
-    ``IN (?, ?, ...)`` list.
+    A fact can point at the session through its source event, through the newer
+    ``source_session_id`` column, or through a session learning that references
+    ``session_learnings.fact_id``.  All paths are bounded subqueries, never a
+    materialized ``IN (?, ?, ...)`` list.
     """
 
     columns = _table_columns(conn, "facts")
@@ -307,64 +325,52 @@ def _fact_scope_clause(
     if "source_session_id" in columns:
         clauses.append("source_session_id = ?")
         params.append(str(session_id))
+    if "fact_id" in _table_columns(conn, "session_learnings"):
+        learning_where, learning_params = _learning_session_clause(
+            conn, session_id
+        )
+        if learning_where != "0":
+            clauses.append(
+                "id IN (SELECT fact_id FROM session_learnings "
+                f"WHERE fact_id IS NOT NULL AND {learning_where})"
+            )
+            params.extend(learning_params)
     if not clauses:
         return "0", ()
     return "(" + " OR ".join(clauses) + ")", tuple(params)
 
 
-def _job_matches_session(
-    conn: sqlite3.Connection, payload: Any, session_id: str
-) -> bool:
-    if not isinstance(payload, dict):
-        return False
-    if str(payload.get("session_id") or "") == session_id:
-        return True
-    raw_event_id = payload.get("event_id")
-    if raw_event_id in (None, ""):
-        return False
-    try:
-        event_id = int(raw_event_id)
-    except (TypeError, ValueError):
-        return False
-    if not _table_exists(conn, "events"):
-        return False
-    row = conn.execute(
-        "SELECT 1 FROM events WHERE id = ? AND session_id = ?",
-        (event_id, session_id),
-    ).fetchone()
-    return row is not None
-
-
-def _iter_session_job_ids(
+def _job_session_clause(
     conn: sqlite3.Connection, session_id: str
-) -> Iterable[int]:
-    """Yield queued/finished job ids tied to ``session_id`` in bounded pages."""
+) -> tuple[str, tuple[Any, ...]]:
+    """Jobs whose JSON payload names this session or one of its events.
 
-    if not _table_exists(conn, "jobs"):
-        return
-    last_id = 0
-    while True:
-        rows = conn.execute(
-            "SELECT id, payload FROM jobs WHERE id > ? ORDER BY id LIMIT 500",
-            (last_id,),
-        ).fetchall()
-        if not rows:
-            return
-        for row in rows:
-            last_id = int(row[0])
-            try:
-                payload = json.loads(str(row[1] or "{}"))
-            except (TypeError, ValueError, json.JSONDecodeError):
-                continue
-            if _job_matches_session(conn, payload, session_id):
-                yield last_id
+    ``json_valid`` guards malformed legacy payloads.  Both the snake_case and
+    camelCase session keys are checked, and event references are bounded
+    subqueries.
+    """
 
-
-def _delete_session_jobs(conn: sqlite3.Connection, session_id: str) -> int:
-    deleted = 0
-    for job_id in _iter_session_job_ids(conn, session_id):
-        deleted += _delete_rows(conn, "jobs", "id = ?", (job_id,))
-    return deleted
+    sid = str(session_id)
+    clauses = [
+        "CASE WHEN json_valid(payload) THEN "
+        "CAST(json_extract(payload, '$.session_id') AS TEXT) END = ?",
+        "CASE WHEN json_valid(payload) THEN "
+        "CAST(json_extract(payload, '$.sessionId') AS TEXT) END = ?",
+    ]
+    params: list[Any] = [sid, sid]
+    if _table_exists(conn, "events"):
+        clauses.extend(
+            [
+                "CASE WHEN json_valid(payload) THEN "
+                "CAST(json_extract(payload, '$.event_id') AS INTEGER) END "
+                "IN (SELECT id FROM events WHERE session_id = ?)",
+                "CASE WHEN json_valid(payload) THEN "
+                "CAST(json_extract(payload, '$.eventId') AS INTEGER) END "
+                "IN (SELECT id FROM events WHERE session_id = ?)",
+            ]
+        )
+        params.extend([sid, sid])
+    return "(" + " OR ".join(clauses) + ")", tuple(params)
 
 
 def _foreign_key_orphans(conn: sqlite3.Connection) -> int:
@@ -415,24 +421,20 @@ def _session_purge_counts(
         conn, "observations", observation_where, tuple(observation_params)
     )
 
-    learning_where = "session_id = ?"
-    learning_params: list[Any] = [sid]
-    if events_exists and "source_event_id" in _table_columns(
-        conn, "session_learnings"
-    ):
-        learning_where += (
-            " OR source_event_id IN "
-            "(SELECT id FROM events WHERE session_id = ?)"
-        )
-        learning_params.append(sid)
+    learning_where, learning_params = _learning_session_clause(conn, sid)
     learnings = _count_rows(
-        conn, "session_learnings", learning_where, tuple(learning_params)
+        conn, "session_learnings", learning_where, learning_params
     )
     learning_watermarks = _count_rows(
         conn, "session_learning_watermarks", "session_id = ?", (sid,)
     )
+    session_scopes = _count_rows(
+        conn, "session_scopes", "session_id = ?", (sid,)
+    )
 
-    jobs = sum(1 for _ in _iter_session_job_ids(conn, sid))
+    job_where, job_params = _job_session_clause(conn, sid)
+    jobs = _count_rows(conn, "jobs", job_where, job_params)
+
     trash_entries = _count_rows(
         conn, "deleted_sessions", "session_id = ?", (sid,)
     )
@@ -450,6 +452,11 @@ def _session_purge_counts(
     linked_facts = _count_rows(conn, "facts", fact_clause, fact_params)
     facts = linked_facts if include_facts else 0
     fact_embeddings = 0
+    fact_history = 0
+    fact_links = 0
+    fact_outcomes = 0
+    retrieval_feedback = 0
+    facts_fts = 0
     if include_facts and linked_facts:
         fact_embeddings = _count_rows(
             conn,
@@ -458,6 +465,63 @@ def _session_purge_counts(
             f"(SELECT CAST(id AS TEXT) FROM facts WHERE {fact_clause})",
             fact_params,
         )
+        fact_history = _count_rows(
+            conn,
+            "fact_history",
+            f"fact_id IN (SELECT id FROM facts WHERE {fact_clause})",
+            fact_params,
+        )
+        fact_links = _count_rows(
+            conn,
+            "fact_links",
+            "source_fact_id IN "
+            f"(SELECT id FROM facts WHERE {fact_clause}) "
+            "OR target_fact_id IN "
+            f"(SELECT id FROM facts WHERE {fact_clause})",
+            fact_params + fact_params,
+        )
+        fact_outcomes = _count_rows(
+            conn,
+            "fact_outcomes",
+            f"fact_id IN (SELECT id FROM facts WHERE {fact_clause})",
+            fact_params,
+        )
+        retrieval_feedback = _count_rows(
+            conn,
+            "retrieval_feedback",
+            f"fact_id IN (SELECT id FROM facts WHERE {fact_clause})",
+            fact_params,
+        )
+        facts_fts = _count_rows(
+            conn,
+            "facts_fts",
+            f"rowid IN (SELECT id FROM facts WHERE {fact_clause})",
+            fact_params,
+        )
+
+    events_fts = _count_rows(
+        conn, "events_fts", "session_id = ?", (sid,)
+    )
+    event_chunks_fts_where = "session_id = ?"
+    event_chunks_fts_params: list[Any] = [sid]
+    if events_exists:
+        event_chunks_fts_where += (
+            " OR rowid IN (SELECT id FROM event_chunks WHERE event_id IN "
+            "(SELECT id FROM events WHERE session_id = ?))"
+        )
+        event_chunks_fts_params.append(sid)
+    event_chunks_fts = _count_rows(
+        conn,
+        "event_chunks_fts",
+        event_chunks_fts_where,
+        tuple(event_chunks_fts_params),
+    )
+    session_summaries_fts = _count_rows(
+        conn,
+        "session_summaries_fts",
+        "rowid IN (SELECT id FROM session_summaries WHERE session_id = ?)",
+        (sid,),
+    )
 
     session_found = bool(
         events
@@ -466,6 +530,7 @@ def _session_purge_counts(
         or observations
         or learnings
         or learning_watermarks
+        or session_scopes
         or jobs
         or trash_entries
         or graph_entities
@@ -483,9 +548,18 @@ def _session_purge_counts(
         "facts_deleted": facts,
         "learnings_deleted": learnings,
         "learning_watermarks_deleted": learning_watermarks,
+        "session_scopes_deleted": session_scopes,
         "jobs_deleted": jobs,
         "trash_entries_deleted": trash_entries,
         "graph_entities_deleted": graph_entities,
+        "events_fts_deleted": events_fts,
+        "event_chunks_fts_deleted": event_chunks_fts,
+        "session_summaries_fts_deleted": session_summaries_fts,
+        "facts_fts_deleted": facts_fts,
+        "fact_history_deleted": fact_history,
+        "fact_links_deleted": fact_links,
+        "fact_outcomes_deleted": fact_outcomes,
+        "retrieval_feedback_deleted": retrieval_feedback,
         "linked_facts": linked_facts,
     }
 
@@ -493,16 +567,49 @@ def _session_purge_counts(
 def display_session_counts(counts: dict[str, Any]) -> dict[str, int]:
     """Map internal deletion counters to the stable CLI count names."""
 
-    return {
+    display = {
         "events": int(counts.get("events_deleted") or 0),
         "summaries": int(counts.get("summaries_deleted") or 0),
         "chunks": int(counts.get("turn_chunks_deleted") or 0),
         "observations": int(counts.get("observations_deleted") or 0),
+        "session_scopes": int(counts.get("session_scopes_deleted") or 0),
+        "learnings": int(counts.get("learnings_deleted") or 0),
+        "learning_watermarks": int(
+            counts.get("learning_watermarks_deleted") or 0
+        ),
+        "jobs": int(counts.get("jobs_deleted") or 0),
         "embeddings": int(counts.get("embeddings_deleted") or 0),
         "facts": int(counts.get("facts_deleted") or 0),
-        "learnings": int(counts.get("learnings_deleted") or 0),
-        "jobs": int(counts.get("jobs_deleted") or 0),
+        "fact_history": int(counts.get("fact_history_deleted") or 0),
+        "fact_links": int(counts.get("fact_links_deleted") or 0),
+        "fact_outcomes": int(counts.get("fact_outcomes_deleted") or 0),
+        "retrieval_feedback": int(
+            counts.get("retrieval_feedback_deleted") or 0
+        ),
+        "events_fts": int(counts.get("events_fts_deleted") or 0),
+        "event_chunks_fts": int(
+            counts.get("event_chunks_fts_deleted") or 0
+        ),
+        "session_summaries_fts": int(
+            counts.get("session_summaries_fts_deleted") or 0
+        ),
+        "facts_fts": int(counts.get("facts_fts_deleted") or 0),
+        "trash_entries": int(counts.get("trash_entries_deleted") or 0),
+        "graph_entities": int(counts.get("graph_entities_deleted") or 0),
     }
+    # Also expose table-shaped aliases for JSON consumers that enumerate the
+    # actual schema names rather than the human-friendly short labels.
+    display.update(
+        {
+            "event_chunks": display["chunks"],
+            "session_summaries": display["summaries"],
+            "session_learning_watermarks": display["learning_watermarks"],
+            "session_learnings": display["learnings"],
+            "deleted_sessions": display["trash_entries"],
+            "session_entities": display["graph_entities"],
+        }
+    )
+    return display
 
 
 def preview_session_purge(
@@ -2324,13 +2431,16 @@ class SessionRecall:
         """Remove every row owned by one archived session.
 
         Facts are durable and stay by default. With ``include_facts=True``,
-        hard-delete facts whose source event belongs to this session and facts
-        promoted from it (``source_session_id``).
+        hard-delete facts whose source event belongs to this session, facts
+        promoted from it (``source_session_id``), and facts referenced by a
+        session learning (``session_learnings.fact_id``).
 
         Chunks are removed by ``session_id`` *and* by the events they point at
         before the events themselves disappear, so a chunk with a mismatched
-        ``session_id`` cannot survive its event.  All lookups are subqueries;
-        no row ids are materialized into an ``IN (?, ?, ...)`` list.
+        ``session_id`` cannot survive its event.  Jobs are matched through
+        ``json_extract`` for both snake_case and camelCase session/event keys.
+        All lookups are subqueries; no row ids are materialized into an
+        ``IN (?, ?, ...)`` list.
         """
 
         sid = _normalize_session_id(session_id)
@@ -2365,33 +2475,16 @@ class SessionRecall:
                 tuple(observation_params),
             )
 
-            learning_where = "session_id = ?"
-            learning_params: list[Any] = [sid]
-            if _table_exists(self._conn, "events") and (
-                "source_event_id"
-                in _table_columns(self._conn, "session_learnings")
-            ):
-                learning_where += (
-                    " OR source_event_id IN "
-                    "(SELECT id FROM events WHERE session_id = ?)"
-                )
-                learning_params.append(sid)
-            learnings_deleted = _delete_rows(
-                self._conn,
-                "session_learnings",
-                learning_where,
-                tuple(learning_params),
-            )
-            learning_watermarks_deleted = _delete_rows(
-                self._conn,
-                "session_learning_watermarks",
-                "session_id = ?",
-                (sid,),
+            session_scopes_deleted = _delete_rows(
+                self._conn, "session_scopes", "session_id = ?", (sid,)
             )
 
             # Jobs can still recreate facts or reprocess events, so remove them
             # while the events they reference are still queryable.
-            jobs_deleted = _delete_session_jobs(self._conn, sid)
+            job_where, job_params = _job_session_clause(self._conn, sid)
+            jobs_deleted = _delete_rows(
+                self._conn, "jobs", job_where, job_params
+            )
 
             embeddings_deleted = _delete_rows(
                 self._conn,
@@ -2400,7 +2493,13 @@ class SessionRecall:
                 (sid,),
             )
 
+            # Facts must be resolved before session_learnings is deleted,
+            # because a learning's fact_id is part of the ownership path.
             facts_deleted = 0
+            fact_history_deleted = 0
+            fact_links_deleted = 0
+            fact_outcomes_deleted = 0
+            retrieval_feedback_deleted = 0
             if include_facts:
                 fact_clause, fact_params = _fact_scope_clause(self._conn, sid)
                 if fact_clause != "0":
@@ -2412,13 +2511,13 @@ class SessionRecall:
                         f"WHERE {fact_clause})",
                         fact_params,
                     )
-                    _delete_rows(
+                    fact_history_deleted = _delete_rows(
                         self._conn,
                         "fact_history",
                         f"fact_id IN (SELECT id FROM facts WHERE {fact_clause})",
                         fact_params,
                     )
-                    _delete_rows(
+                    fact_links_deleted = _delete_rows(
                         self._conn,
                         "fact_links",
                         "source_fact_id IN "
@@ -2427,15 +2526,37 @@ class SessionRecall:
                         f"(SELECT id FROM facts WHERE {fact_clause})",
                         fact_params + fact_params,
                     )
-                    _delete_rows(
+                    fact_outcomes_deleted = _delete_rows(
                         self._conn,
                         "fact_outcomes",
+                        f"fact_id IN (SELECT id FROM facts WHERE {fact_clause})",
+                        fact_params,
+                    )
+                    retrieval_feedback_deleted = _delete_rows(
+                        self._conn,
+                        "retrieval_feedback",
                         f"fact_id IN (SELECT id FROM facts WHERE {fact_clause})",
                         fact_params,
                     )
                     facts_deleted = _delete_rows(
                         self._conn, "facts", fact_clause, fact_params
                     )
+
+            learning_where, learning_params = _learning_session_clause(
+                self._conn, sid
+            )
+            learnings_deleted = _delete_rows(
+                self._conn,
+                "session_learnings",
+                learning_where,
+                learning_params,
+            )
+            learning_watermarks_deleted = _delete_rows(
+                self._conn,
+                "session_learning_watermarks",
+                "session_id = ?",
+                (sid,),
+            )
 
             summaries_deleted = _delete_rows(
                 self._conn, "session_summaries", "session_id = ?", (sid,)
@@ -2446,6 +2567,8 @@ class SessionRecall:
             graph_entities_deleted = _delete_rows(
                 self._conn, "session_entities", "session_id = ?", (sid,)
             )
+            # Deleting the base rows fires the FTS5 delete triggers for
+            # events, chunks, summaries, and facts.
             events_deleted = _delete_rows(
                 self._conn, "events", "session_id = ?", (sid,)
             )
@@ -2466,9 +2589,22 @@ class SessionRecall:
             "embeddings_deleted": embeddings_deleted,
             "learnings_deleted": learnings_deleted,
             "learning_watermarks_deleted": learning_watermarks_deleted,
+            "session_scopes_deleted": session_scopes_deleted,
             "jobs_deleted": jobs_deleted,
             "trash_entries_deleted": trash_entries_deleted,
             "graph_entities_deleted": graph_entities_deleted,
+            "events_fts_deleted": int(preview["events_fts_deleted"]),
+            "event_chunks_fts_deleted": int(
+                preview["event_chunks_fts_deleted"]
+            ),
+            "session_summaries_fts_deleted": int(
+                preview["session_summaries_fts_deleted"]
+            ),
+            "facts_fts_deleted": int(preview["facts_fts_deleted"]),
+            "fact_history_deleted": fact_history_deleted,
+            "fact_links_deleted": fact_links_deleted,
+            "fact_outcomes_deleted": fact_outcomes_deleted,
+            "retrieval_feedback_deleted": retrieval_feedback_deleted,
             "linked_facts": int(preview.get("linked_facts") or 0),
             "orphans": orphans,
         }
@@ -2476,23 +2612,6 @@ class SessionRecall:
     def purge_sessions(
         self, session_ids: Iterable[str], *, include_facts: bool = False
     ) -> dict[str, Any]:
-        result: dict[str, Any] = {
-            "sessions": 0,
-            "sessions_found": 0,
-            "events_deleted": 0,
-            "summaries_deleted": 0,
-            "facts_deleted": 0,
-            "turn_chunks_deleted": 0,
-            "observations_deleted": 0,
-            "embeddings_deleted": 0,
-            "learnings_deleted": 0,
-            "learning_watermarks_deleted": 0,
-            "jobs_deleted": 0,
-            "trash_entries_deleted": 0,
-            "graph_entities_deleted": 0,
-            "linked_facts": 0,
-            "orphans": 0,
-        }
         counter_keys = (
             "events_deleted",
             "summaries_deleted",
@@ -2502,10 +2621,26 @@ class SessionRecall:
             "embeddings_deleted",
             "learnings_deleted",
             "learning_watermarks_deleted",
+            "session_scopes_deleted",
             "jobs_deleted",
             "trash_entries_deleted",
             "graph_entities_deleted",
+            "events_fts_deleted",
+            "event_chunks_fts_deleted",
+            "session_summaries_fts_deleted",
+            "facts_fts_deleted",
+            "fact_history_deleted",
+            "fact_links_deleted",
+            "fact_outcomes_deleted",
+            "retrieval_feedback_deleted",
         )
+        result: dict[str, Any] = {
+            "sessions": 0,
+            "sessions_found": 0,
+            **{key: 0 for key in counter_keys},
+            "linked_facts": 0,
+            "orphans": 0,
+        }
         for session_id in sorted(
             {str(item).strip() for item in session_ids if str(item).strip()}
         ):

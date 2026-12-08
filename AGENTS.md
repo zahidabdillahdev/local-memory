@@ -44,6 +44,11 @@ dependencies.
 8. **Keep the repo public-safe.** No personal absolute paths (user-home or
    machine-specific directories), no internal benchmark/audit files, no live
    profile databases, no `local_memory.json` from a real profile, no secrets.
+9. **Destructive operations are explicit.** Every destructive data operation
+   must expose a CLI surface, default to dry-run (`--dry-run`) and require
+   explicit confirmation (`--yes`) before mutating stored memory. Scoped repair
+   commands may use their own named opt-in flag, such as `--fix-orphans`, but no
+   destructive cleanup may run implicitly from reads or diagnostics.
 
 ## Layout
 

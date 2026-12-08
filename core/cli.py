@@ -35,6 +35,7 @@ try:
         build_repair_plan,
         collect_checks,
         embedding_fallback_reason,
+        fix_orphan_rows,
     )
     from .dream import Dreamer
     from .embeddings import (
@@ -117,6 +118,7 @@ except ImportError:  # direct import from the plugin directory
         build_repair_plan,
         collect_checks,
         embedding_fallback_reason,
+        fix_orphan_rows,
     )
     from core.dream import Dreamer
     from core.embeddings import (
@@ -1593,7 +1595,18 @@ def _doctor(args: argparse.Namespace) -> int:
     )
     fix = bool(getattr(args, "fix", False))
     dry_run = bool(getattr(args, "dry_run", False))
-    if fix or dry_run:
+    fix_orphans = bool(getattr(args, "fix_orphans", False))
+    if fix_orphans:
+        repairs = fix_orphan_rows(db_path, dry_run=dry_run)
+        report = collect_checks(
+            home,
+            config,
+            db_path=db_path,
+            backup_dir=backup_dir,
+            verbose=bool(getattr(args, "verbose", False)),
+        )
+        report.repairs = repairs
+    elif fix or dry_run:
         plan = build_repair_plan(report)
         if fix and not dry_run:
             repairs = apply_repairs(plan)
@@ -2186,20 +2199,43 @@ _SESSION_COUNT_KEYS = (
     "summaries",
     "chunks",
     "observations",
+    "session_scopes",
+    "learnings",
+    "learning_watermarks",
+    "jobs",
     "embeddings",
     "facts",
-    "learnings",
-    "jobs",
+    "fact_history",
+    "fact_links",
+    "fact_outcomes",
+    "retrieval_feedback",
+    "events_fts",
+    "event_chunks_fts",
+    "session_summaries_fts",
+    "facts_fts",
+    "trash_entries",
+    "graph_entities",
 )
 
 
 def _print_session_counts(counts: dict[str, int]) -> None:
     for key in _SESSION_COUNT_KEYS:
-        print(f"  {key:<13} {int(counts.get(key) or 0):>6}")
+        print(f"  {key:<22} {int(counts.get(key) or 0):>6}")
 
 
 def _empty_session_counts() -> dict[str, int]:
-    return {key: 0 for key in _SESSION_COUNT_KEYS}
+    counts = {key: 0 for key in _SESSION_COUNT_KEYS}
+    counts.update(
+        {
+            "event_chunks": 0,
+            "session_summaries": 0,
+            "session_learning_watermarks": 0,
+            "session_learnings": 0,
+            "deleted_sessions": 0,
+            "session_entities": 0,
+        }
+    )
+    return counts
 
 
 def _session_list(args: argparse.Namespace) -> int:
@@ -2319,7 +2355,7 @@ def _session_purge_payload(
         "status": status,
         "session_found": bool(session_found),
         "counts": dict(counts),
-        **{key: int(counts.get(key) or 0) for key in _SESSION_COUNT_KEYS},
+        **{key: int(value or 0) for key, value in counts.items()},
         "linked_facts": int(linked_facts),
         "learning_watermarks": int(learning_watermarks),
         "orphans": int(orphans),
@@ -3021,7 +3057,18 @@ def register_cli(subparser: Any) -> None:
     doctor.add_argument(
         "--fix",
         action="store_true",
-        help="install missing packages, fix permissions, and backfill legacy checksums",
+        help=(
+            "fix permissions, backfill legacy checksums, and remove orphaned "
+            "v18/v19 side rows"
+        ),
+    )
+    doctor.add_argument(
+        "--fix-orphans",
+        action="store_true",
+        help=(
+            "explicitly remove orphan event_chunks and side rows; never runs "
+            "without this flag"
+        ),
     )
     doctor.add_argument(
         "--dry-run",
@@ -3237,7 +3284,8 @@ def register_cli(subparser: Any) -> None:
         "--include-facts",
         action="store_true",
         help=(
-            "also hard-delete facts sourced from this session "
+            "also hard-delete facts sourced from or referenced by this "
+            "session, including learning-linked facts and their metadata "
             "(durable facts are kept by default)"
         ),
     )

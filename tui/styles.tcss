@@ -288,6 +288,10 @@ DataTable > .datatable--odd-row {
     color: $warning;
 }
 
+.doctor-degraded {
+    color: $warning;
+}
+
 .doctor-fail {
     color: $error;
 }

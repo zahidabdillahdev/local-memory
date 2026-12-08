@@ -25,6 +25,7 @@
   <a href="#architecture">Architecture</a> ·
   <a href="#pipeline">Pipeline</a> ·
   <a href="#cli--tui-reference">CLI &amp; TUI</a> ·
+  <a href="#removing-a-session">Session Removal</a> ·
   <a href="#privacy-security--disclosure">Security</a>
 </p>
 
@@ -81,8 +82,9 @@ hermes local-memory stats --json
 hermes local-memory status --json
 ```
 
-`doctor --json` should report `status: ok` (or `warn` on a brand-new home where
-the first-run database does not exist yet) with **0 failures**. A mode switch
+`doctor --json` should report `status: ok` (or `warn`/`degraded` on a brand-new
+home where the first-run database does not exist yet, or when a configured local
+embedding cache has no importable backend) with **0 failures**. A mode switch
 never rewrites your facts; only new embeddings use a new backend.
 
 ### Optional: semantic recall with your own key (BYOK)
@@ -257,8 +259,8 @@ provenance stays in `fact_history`.
 
 ## Inspectable by Design
 
-The TUI and trace output are generated headlessly from a seeded demo database,
-so they reflect the real widget and rendering paths — not marketing mockups.
+The TUI and trace output are generated headlessly from a seeded demo database
+using the real widgets and rendering paths.
 
 <p align="center">
   <img src="assets/tui-preview.svg" alt="local-memory TUI: facts, sessions, pending, health, trash" width="900" />
@@ -272,10 +274,10 @@ so they reflect the real widget and rendering paths — not marketing mockups.
 
 | Command | What it does |
 |---|---|
-| `doctor [--json] [--fix]` | Read-only diagnostics; fresh FTS5 homes report `0 fail`. Optional repairs need consent. |
+| `doctor [--json] [--fix] [--fix-orphans]` | Read-only diagnostics for runtime, release metadata, foreign keys, embedding backend, and database health. `--fix` repairs permissions/checksums/side rows; `--fix-orphans` explicitly removes orphan `event_chunks`. |
 | `stats [--json]` | Storage/schema sizes, memory breakdown, scopes, embedding coverage, feedback, top-recalled facts, and read-only health invariants. |
 | `compact [--dry-run] [--vacuum] [--json]` | Remove orphan embeddings, optimize FTS5, checkpoint WAL, `PRAGMA optimize`, optional `VACUUM`. |
-| `session list\|show\|purge` | List/inspect archived sessions. `purge` is a read-only dry run by default; `--yes` performs the hard delete, `--include-facts` also removes facts sourced from the session, and `--json` reports stable counts. |
+| `session list\|show\|purge` | List/inspect archived sessions. `purge` is a read-only dry run by default; `--yes` performs the hard delete, `--include-facts` also removes facts sourced from or referenced by the session, and `--json` reports counts for every affected table. |
 | `trace <query> [--json]` | Per-channel score breakdown, gate decisions, fallback/embedding status. |
 | `preview [query] [--scope SCOPE] [--budget CHARS] [--session ID] [--historical] [--json] [--raw]` | Read-only, terminal-width-aware preview of the exact next-turn prefetch block plus per-section budget bars, historical-gate, active/retired, exclusion and omission diagnostics. Empty query previews the baseline profile + pinned rules. `--raw` prints the verbatim block exactly as sent to the LLM. |
 | `quality [--json]` | Recall quality metrics, feedback counts, fallback rate, conflicts. |
@@ -292,6 +294,53 @@ pending, `h` health, `t` trash, `6` Context Preview, `ctrl+r` run the preview,
 `ctrl+r`) to render the exact next-turn prefetch block, budget bars, historical
 gate, and selection/exclusion reasons. The budget field defaults to
 `prefetch_char_limit` and can be edited per preview.
+
+## Removing a session
+
+Inspect the archive before deleting anything:
+
+```bash
+hermes local-memory session list
+hermes local-memory session show <session_id>
+```
+
+`session purge` is a read-only dry run by default. It reports counts for every
+affected table and exits without writing:
+
+```bash
+hermes local-memory session purge <session_id>
+hermes local-memory session purge <session_id> --json
+```
+
+Add `--yes` to perform the deletion. This removes the session's events, event
+chunks, summary, observations, session scopes, learnings, learning watermarks,
+session-linked jobs, embeddings, and matching FTS entries:
+
+```bash
+hermes local-memory session purge <session_id> --yes
+```
+
+Durable facts are kept by default. `--include-facts` also removes facts sourced
+from the session or linked through `session_learnings.fact_id`, together with
+their history, links, outcomes, embeddings, FTS rows, and retrieval feedback:
+
+```bash
+hermes local-memory session purge <session_id> --yes --include-facts
+```
+
+`recall_metrics` rows are retained. They contain query hashes, query lengths,
+timings, counts, and modes, with no raw query text or session identifier.
+`retrieval_feedback` has no session identifier; it is removed only for facts
+deleted with `--include-facts`. After a large purge, run
+`hermes local-memory compact` to reclaim disk space.
+
+### Troubleshooting session removal
+
+Some hosts, including Hermes Desktop's lifecycle guard, scan commands and
+referenced scripts for direct database paths. Use the official
+`hermes local-memory session ...` commands rather than ad-hoc Python heredocs or
+one-off scripts that open `local_memory.db` directly. The CLI resolves the
+active profile, defaults to dry-run, and keeps the operation auditable.
 
 ### `stats` health invariants
 

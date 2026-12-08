@@ -157,22 +157,10 @@ logger = logging.getLogger(__name__)
 PROVIDER_NAME = "local-memory"
 
 
-def _plugin_version() -> str:
-    """Read plugin version from plugin.yaml at import time."""
-    try:
-        text = (Path(__file__).resolve().parent / "plugin.yaml").read_text(
-            encoding="utf-8"
-        )
-        for line in text.splitlines():
-            stripped = line.strip()
-            if stripped.startswith("version:"):
-                return stripped.split(":", 1)[1].strip().strip('"').strip("'")
-    except (OSError, IndexError):
-        pass
-    return "unknown"
-
-
-_PLUGIN_VERSION = _plugin_version()
+# Release metadata source of truth for the loaded plugin. doctor's
+# release:metadata check compares this literal against plugin.yaml,
+# pyproject.toml, and CHANGELOG.md so drift is caught before release.
+_PLUGIN_VERSION = "1.0.4"
 
 
 def _is_compressed_summary_message(message: Any) -> bool:

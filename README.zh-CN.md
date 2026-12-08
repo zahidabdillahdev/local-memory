@@ -25,6 +25,7 @@
   <a href="#架构">架构</a> ·
   <a href="#检索流水线">流水线</a> ·
   <a href="#cli-与-tui-参考">CLI 与 TUI</a> ·
+  <a href="#删除会话">删除会话</a> ·
   <a href="#隐私安全与披露">安全</a>
 </p>
 
@@ -79,7 +80,8 @@ hermes local-memory stats --json
 hermes local-memory status --json
 ```
 
-`doctor --json` 应报告 `status: ok`（全新的 home 中首次数据库尚不存在时可能为 `warn`），
+`doctor --json` 应报告 `status: ok`（全新的 home 中首次数据库尚不存在时可能为
+`warn`；本地向量缓存存在但后端不可导入时可能为 `degraded`），
 且 **0 个失败项**。切换模式不会重写已有事实；只有新向量会使用新后端。
 
 ### 可选：使用自己的密钥进行语义召回（BYOK）
@@ -244,8 +246,7 @@ BytePlus ModelArk 路径仍可通过同一套 setup/config 接口使用，但不
 
 ## 默认可检查
 
-TUI 和 trace 输出由带种子数据的演示数据库通过无头方式生成，反映真实组件和渲染路径，
-而不是营销截图。
+TUI 和 trace 输出由带种子数据的演示数据库通过无头方式生成，使用真实组件与渲染路径。
 
 <p align="center">
   <img src="assets/tui-preview.svg" alt="local-memory TUI：事实、会话、待处理、健康、回收站" width="900" />
@@ -259,7 +260,7 @@ TUI 和 trace 输出由带种子数据的演示数据库通过无头方式生成
 
 | 命令 | 功能 |
 |---|---|
-| `doctor [--json] [--fix]` | 只读诊断；全新 FTS5 home 报告 `0 fail`。可选修复需明确同意。 |
+| `doctor [--json] [--fix] [--fix-orphans]` | 只读诊断；检查外键/孤立 chunk、向量后端与发布元数据。`--fix` 修复权限/校验和/侧表；`--fix-orphans` 显式清理孤立 `event_chunks`。 |
 | `stats [--json]` | 存储/schema 大小、记忆构成、作用域、向量覆盖率、反馈、最常召回事实，以及只读健康不变量。 |
 | `compact [--dry-run] [--vacuum] [--json]` | 清理孤立向量、优化 FTS5、checkpoint WAL、`PRAGMA optimize`，可选 `VACUUM`。 |
 | `trace <query> [--json]` | 各通道分数、过滤决策、回退/embedding 状态。 |
@@ -275,6 +276,47 @@ TUI 和 trace 输出由带种子数据的演示数据库通过无头方式生成
 TUI 按键：`s` 切换作用域，`/` 搜索，`f` 事实，`e` 会话，`p` 待处理，`h` 健康，`t`
 回收站，`6` Context Preview，`ctrl+r` 运行预览，
 `?` 帮助，`q` 退出。
+
+## 删除会话
+
+删除前先检查归档内容：
+
+```bash
+hermes local-memory session list
+hermes local-memory session show <session_id>
+```
+
+`session purge` 默认是只读 dry-run，会报告所有受影响表的行数并直接退出，不写入数据库：
+
+```bash
+hermes local-memory session purge <session_id>
+hermes local-memory session purge <session_id> --json
+```
+
+添加 `--yes` 才会执行删除，移除该会话的 events、event chunks、summary、observations、
+session scopes、learnings、learning watermarks、会话关联 jobs、embeddings 及匹配的 FTS 行：
+
+```bash
+hermes local-memory session purge <session_id> --yes
+```
+
+默认保留持久事实。`--include-facts` 还会删除来自该会话、或通过
+`session_learnings.fact_id` 关联的事实，以及它们的历史、链接、结果、向量、FTS 行和
+retrieval feedback：
+
+```bash
+hermes local-memory session purge <session_id> --yes --include-facts
+```
+
+`recall_metrics` 行会保留：它们只包含查询哈希、长度、耗时、计数和模式，不包含原始查询文本
+或会话标识。`retrieval_feedback` 没有会话标识，只会在 `--include-facts` 删除相关事实时
+一并清理。大量删除后运行 `hermes local-memory compact` 回收磁盘空间。
+
+### 删除会话故障排查
+
+Hermes Desktop 生命周期守卫等宿主会扫描命令和引用脚本中的数据库路径。请使用官方
+`hermes local-memory session ...` 命令，不要在临时 Python heredoc 或一次性脚本中直接
+打开 `local_memory.db`。官方 CLI 会解析当前 profile、默认 dry-run，并保留可审计的操作记录。
 
 ### `stats` 健康不变量
 

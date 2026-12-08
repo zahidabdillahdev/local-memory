@@ -6,6 +6,41 @@ independent of the package version and is called out explicitly.
 
 ## [Unreleased]
 
+### Phase 3: documentation and invariants polish
+
+- README and README.zh-CN now document session inspection and hard deletion,
+  including dry-run defaults, `--yes`, `--include-facts`, retained aggregate
+  tables, and `compact` after large purges. Added the script-scanning host
+  troubleshooting note for Hermes Desktop's lifecycle guard.
+- Polished README visual copy so the headless demo database and real rendering
+  paths are stated directly.
+- AGENTS.md now requires destructive data operations to expose a CLI surface,
+  default to dry-run, and require explicit `--yes` confirmation. Scoped repair
+  flags remain explicit. Version stays **1.0.4** and schema stays **v21**.
+
+### Phase 2: full session deletion contract and stronger doctor checks
+
+- `purge_session()` and `session purge` now cover every session-bound table:
+  events, event chunks, summaries, observations, session scopes, learning
+  watermarks, learnings, jobs (matched through `json_extract` for
+  `$.session_id`/`$.sessionId` and event ids), summary/fact embeddings, and the
+  matching FTS rows. Facts linked through `session_learnings.fact_id` are
+  included with `--include-facts`, together with their history, links, outcomes,
+  FTS rows, embeddings, and `retrieval_feedback` rows. Dry-run counts expose
+  each table.
+- Documented schema `v21` retention policy: `retrieval_feedback` stores no
+  session id and is cleaned only for facts deleted with `--include-facts`;
+  aggregate `recall_metrics` rows contain no raw query text or session id and
+  are retained for quality reporting.
+- Doctor adds `database:foreign-keys` (`PRAGMA foreign_key_check` plus orphan
+  event chunks), `runtime:embedding-backend` (imports torch and
+  sentence-transformers when local cache/backend requires them, with a
+  `degraded` status and a Hermes plugin-enable hint), and `release:metadata`
+  (plugin.yaml, pyproject.toml, `__init__.py`, and CHANGELOG agreement).
+- New explicit `hermes local-memory doctor --fix-orphans` repair, including
+  `--json` and `--dry-run`; ordinary doctor runs remain read-only. SQLite schema
+  remains **v21** and the package remains **1.0.4**.
+
 ### Catalog review fixes
 
 - Embedding credentials now resolve only through Hermes's profile-aware

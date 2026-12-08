@@ -263,15 +263,33 @@ hermes local-memory session purge <session_id>
 hermes local-memory session purge <session_id> --json
 
 # Explicit write: hard-delete events, chunks, summaries, observations,
-# learnings, watermarks, session-linked jobs, and the trash tombstone
+# session scopes, learnings, watermarks, session-linked jobs, and the trash
+# tombstone. Base-row triggers also clear the matching FTS entries.
 hermes local-memory session purge <session_id> --yes
 
-# Opt in to deleting durable facts sourced from this session
+# Opt in to deleting durable facts sourced from this session, referenced by
+# session_learnings.fact_id, or carrying source_session_id = <session_id>.
+# Their history, links, outcomes, embeddings, FTS rows, and retrieval_feedback
+# rows are removed too.
 hermes local-memory session purge <session_id> --yes --include-facts
 ```
 
-The dry-run reports counts for `events`, `summaries`, `chunks`,
-`observations`, `embeddings`, `facts`, `learnings`, and `jobs`, plus
-`session_found` and any post-transaction foreign-key `orphans`. Facts are kept
-unless `--include-facts` is passed. Existing backups still contain the data;
-rotate or purge them separately if the goal is irreversible removal.
+The dry-run reports counts for every affected table: `events`, `summaries`,
+`chunks`, `observations`, `session_scopes`, `learnings`,
+`learning_watermarks`, `jobs`, `embeddings`, `facts`, `fact_history`,
+`fact_links`, `fact_outcomes`, `retrieval_feedback`, `events_fts`,
+`event_chunks_fts`, `session_summaries_fts`, `facts_fts`, `trash_entries`, and
+`graph_entities`. It also reports `session_found` and any post-transaction
+foreign-key `orphans`.
+
+Policy notes for schema `v21`:
+
+- `retrieval_feedback` stores redacted query text keyed by `fact_id` but has no
+  `session_id`, so it cannot be enumerated per session. With `--include-facts`,
+  feedback rows for the facts being deleted are removed. Without that flag,
+  feedback for retained facts remains.
+- `recall_metrics` stores only `query_hash`, query length, timings, counts, and
+  mode. It has no raw query text or session reference, and its aggregate rows
+  are intentionally retained for quality reporting.
+- Facts are kept unless `--include-facts` is passed. Existing backups still
+  contain the data; rotate or purge them separately for irreversible removal.
