@@ -14,7 +14,6 @@ import json
 import os
 import sqlite3
 import stat
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -191,10 +190,10 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(checks["package:torch"].status, doctor.FAIL)
         self.assertEqual(checks["embedding:status"].status, doctor.FAIL)
         self.assertNotIn("embedding:local-deps", checks)
-        self.assertTrue(report.repairable)
+        self.assertFalse(report.repairable)
         self.assertEqual(report.exit_code, 1)
 
-    def test_missing_tui_and_embedding_packages_are_repairable(self) -> None:
+    def test_missing_tui_and_embedding_packages_are_not_pip_repairs(self) -> None:
         config = {
             **self.config,
             "semantic_recall": True,
@@ -211,10 +210,14 @@ class DoctorTests(unittest.TestCase):
         self.assertIn("package:torch", ids)
         self.assertIn("package:sentence_transformers", ids)
         self.assertIn("embedding:model-cache", ids)
-        self.assertTrue(report.repairable)
+        self.assertFalse(report.repairable)
         self.assertEqual(report.exit_code, 1)
+        hints = doctor.next_steps(report)
+        self.assertTrue(
+            any("hermes plugins enable" in hint for hint in hints), hints
+        )
 
-    def test_fix_installs_missing_packages_with_active_python(self) -> None:
+    def test_fix_never_installs_missing_packages(self) -> None:
         config = {
             **self.config,
             "semantic_recall": True,
@@ -225,31 +228,21 @@ class DoctorTests(unittest.TestCase):
         ), mock.patch.object(doctor, "_package_version", return_value=""):
             report = self._collect(config)
         plan = doctor.build_repair_plan(report)
-        install = next(
-            item for item in plan if item["action"] == "install_packages"
+        self.assertFalse(
+            any(item.get("action") == "install_packages" for item in plan)
         )
-        self.assertIn("textual", install["packages"])
-        self.assertIn("torch", install["packages"])
-        calls = []
-
-        def fake_runner(command, **kwargs):
-            calls.append((command, kwargs))
-            return subprocess.CompletedProcess(command, 0, "installed", "")
-
-        results = doctor.apply_repairs(plan, runner=fake_runner)
-        self.assertEqual(len(calls), 1)
-        command = calls[0][0]
-        self.assertIn("install", command)
-        if "--python" in command:
-            # uv-managed environment: uv pip install --python <active python>
-            self.assertIn(sys.executable, command)
-        else:
-            # plain pip fallback: <active python> -m pip install <packages>
-            self.assertEqual(command[0], sys.executable)
-            self.assertIn("pip", command)
-        self.assertIn("torch", command)
+        with mock.patch("subprocess.run") as run:
+            results = doctor.apply_repairs(plan)
+            run.assert_not_called()
+        self.assertFalse(
+            any(item.get("action") == "install_packages" for item in results)
+        )
+        hints = doctor.next_steps(report)
         self.assertTrue(
-            any(item.get("status") == "ok" for item in results)
+            any("hermes plugins enable" in hint for hint in hints), hints
+        )
+        self.assertFalse(
+            any("restore missing packages" in hint for hint in hints), hints
         )
 
     def test_fix_dry_run_writes_nothing(self) -> None:

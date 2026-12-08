@@ -85,7 +85,9 @@ hermes local-memory status --json
 ### 可选：使用自己的密钥进行语义召回（BYOK）
 
 BYOK 支持任何 OpenAI 兼容的 `/v1/embeddings` 端点。预设会填充 base URL、建议模型和
-密钥环境变量名；密钥从环境变量或 `$HERMES_HOME/.env` 读取，绝不会写入配置文件。
+密钥环境变量名；密钥由 Hermes 的 profile 感知 secret scope
+（`agent.secret_scope.get_secret`）解析。插件本身不读取 `.env` 文件或裸环境变量，
+密钥绝不会写入配置文件。
 
 ```bash
 export OPENROUTER_API_KEY="..."   # 或你所用服务商的环境变量
@@ -209,7 +211,8 @@ flowchart TD
 ## BYOK 向量预设
 
 `hermes local-memory setup --embedding=openai-compatible --preset=<名称>` 会填充已知端点、
-建议模型和密钥变量名。显式传入的值始终优先；密钥保留在环境变量或 `$HERMES_HOME/.env` 中。
+建议模型和密钥变量名。显式传入的值始终优先；密钥由 Hermes 的 profile 感知 secret
+scope 解析，不会写入配置文件。
 
 | 预设 | 端点 | 建议模型 | 密钥环境变量 |
 |---|---|---|---|

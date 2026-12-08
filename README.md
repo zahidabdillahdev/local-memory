@@ -88,8 +88,10 @@ never rewrites your facts; only new embeddings use a new backend.
 ### Optional: semantic recall with your own key (BYOK)
 
 BYOK uses any OpenAI-compatible `/v1/embeddings` endpoint. A preset fills the
-base URL, a suggested model, and the key variable name; keys are read from the
-environment or `$HERMES_HOME/.env`, never stored in config.
+base URL, a suggested model, and the key variable name. Hermes resolves that
+key through its profile-aware secret scope (`agent.secret_scope.get_secret`);
+the plugin never reads `.env` files or bare environment variables for
+credentials, and the key is never stored in config.
 
 ```bash
 export OPENROUTER_API_KEY="..."   # or your provider's variable
@@ -220,7 +222,7 @@ aggregates empty, gate-drop, fallback, and latency rates.
 
 `hermes local-memory setup --embedding=openai-compatible --preset=<name>` fills a
 known endpoint, a suggested model, and the key variable. Explicit values always
-win; keys stay in the environment or `$HERMES_HOME/.env`.
+win; Hermes resolves the named secret through its profile-aware secret scope.
 
 | Preset | Endpoint | Suggested model | Key env |
 |---|---|---|---|

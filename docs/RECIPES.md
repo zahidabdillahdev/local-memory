@@ -83,9 +83,11 @@ hermes local-memory reindex --force
 
 ## 3. BYOK Cloud OpenAI-Compatible (`/v1/embeddings`)
 
-Bring your own key; the secret lives only in the environment (or the profile's
-`$HERMES_HOME/.env`), never in `local_memory.json` or logs. Config stores only
-the *variable name* and is written `0600`.
+Bring your own key; the secret is resolved by Hermes's profile-aware secret
+scope (`agent.secret_scope.get_secret`). Hermes may load it from the active
+profile's `.env`, but the plugin never reads `.env` files or bare environment
+variables itself, and the key is never in `local_memory.json` or logs. Config
+stores only the *variable name* and is written `0600`.
 
 ```bash
 # Example: OpenRouter (use $OPENAI_API_KEY / $ARK_API_KEY for other presets)
@@ -150,7 +152,9 @@ Expected results:
   `"embedding_preset": "<preset>"`, `"embedding_api_key_env":
   "OPENROUTER_API_KEY"` (name only), and the preset's base URL/model.
 - `doctor --json`: `embedding:status` = ready; if the variable is missing,
-  `embedding:status` = missing API key (`fail`) — export it and re-run `doctor`.
+  `embedding:status` = missing API key (`fail`). Configure it in Hermes's
+  secret scope (for example the active profile's `.env`, which Hermes loads)
+  and re-run `doctor`.
 - Never paste keys into `local_memory.json` or commits; rotate the key if it is
   ever exposed.
 

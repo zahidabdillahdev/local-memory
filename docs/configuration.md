@@ -167,7 +167,10 @@ Presets fill `embedding_base_url`, a suggested model, and
 `embedding_api_key_env`: `openrouter`, `openai`, `gemini`, `voyage`, `cohere`,
 `jina`, `mistral`, `together`, `fireworks`, `ollama`, `lmstudio`, and `custom`.
 The legacy `modelark`/`byteplus` multimodal path remains supported. Explicit
-values always win. `embedding_dimensions: 0` lets the endpoint decide.
+values always win. The plugin reads the named secret through Hermes's
+profile-aware secret scope (`agent.secret_scope.get_secret`); it never reads
+`.env` files or bare environment variables for credentials.
+`embedding_dimensions: 0` lets the endpoint decide.
 Ollama/LM Studio are keyless. A 4xx/5xx/network failure, an unset key, or the
 interactive deadline falls back to FTS5 + temporal + graph without crashing;
 the reason is visible in `trace` and `quality`.
@@ -281,3 +284,9 @@ hermes local-memory backup --force
 hermes local-memory consolidate --dry-run
 hermes local-memory tui
 ```
+
+`doctor --fix` repairs file permissions, missing backup checksums, and orphaned
+v18/v19 side rows only. It never installs Python packages and never runs pip in
+Hermes's environment. Hermes installs the plugin's declared
+`python_dependencies` (`textual`, `rich`) when the plugin is enabled; optional
+local-HF packages remain a separate, explicit install.

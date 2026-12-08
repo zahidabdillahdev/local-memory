@@ -6,7 +6,6 @@ import argparse
 import contextlib
 import io
 import json
-import os
 import sys
 import tempfile
 import threading
@@ -17,6 +16,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from secret_scope_helpers import fake_secret_scope
 from test_prefetch import _load_provider_module
 
 import core.cli as cli
@@ -149,7 +149,7 @@ class ProviderPresetTests(unittest.TestCase):
                 payload_home = home / f"home-{index}"
                 payload_home.mkdir()
                 env = {key_env: "placeholder-not-a-real-key"} if key_env else {}
-                with mock.patch.dict(os.environ, env, clear=False):
+                with fake_secret_scope(env):
                     report = doctor.collect_checks(
                         payload_home,
                         config,
@@ -288,11 +288,7 @@ class FallbackTests(unittest.TestCase):
                 def close(self):
                     pass
 
-            with mock.patch.dict(
-                os.environ,
-                {"OPENROUTER_API_KEY": "placeholder-not-a-real-key"},
-                clear=False,
-            ), mock.patch.object(
+            with mock.patch.object(
                 cli, "_embedder", return_value=TimeoutEmbedder()
             ), mock.patch.object(cli, "EmbeddingIndex", return_value=FakeIndex()):
                 code, out, err = run_cli(
@@ -330,12 +326,7 @@ class FallbackTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            env_without_key = {
-                key: value
-                for key, value in os.environ.items()
-                if key != "LM_TEST_UNSET_GEMINI_KEY"
-            }
-            with mock.patch.dict(os.environ, env_without_key, clear=True):
+            with fake_secret_scope({}):
                 code, out, err = run_cli(
                     home, "trace", "deploy rollback", "--all-scopes", "--json"
                 )
@@ -372,12 +363,7 @@ class FallbackTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            env_without_key = {
-                key: value
-                for key, value in os.environ.items()
-                if key != "LM_TEST_UNSET_KEY_2"
-            }
-            with mock.patch.dict(os.environ, env_without_key, clear=True):
+            with fake_secret_scope({}):
                 code, out, err = run_cli(home, "quality")
             self.assertEqual(code, 0, err)
             self.assertIn("fallback=missing_api_key", out)
@@ -413,10 +399,8 @@ class DimensionMismatchTests(unittest.TestCase):
                 "embedding_dimensions": 64,
                 "embedding_api_key_env": "OPENAI_API_KEY",
             }
-            with mock.patch.dict(
-                os.environ,
-                {"OPENAI_API_KEY": "placeholder-not-a-real-key"},
-                clear=False,
+            with fake_secret_scope(
+                {"OPENAI_API_KEY": "placeholder-not-a-real-key"}
             ):
                 report = doctor.collect_checks(
                     home,
@@ -451,10 +435,8 @@ class DimensionMismatchTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            with mock.patch.dict(
-                os.environ,
-                {"OPENAI_API_KEY": "placeholder-not-a-real-key"},
-                clear=False,
+            with fake_secret_scope(
+                {"OPENAI_API_KEY": "placeholder-not-a-real-key"}
             ), mock.patch.object(cli, "_embedder", return_value=None):
                 code, out, err = run_cli(
                     home, "trace", "durable fact", "--all-scopes", "--json"

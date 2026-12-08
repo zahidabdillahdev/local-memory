@@ -16,8 +16,9 @@ inspectable via CLI/TUI.
 1. **Never run raw SQL writes** against `~/.hermes/local_memory.db`. Use the
    supported commands (`hermes local-memory ...`). Read-only `sqlite3` queries
    are acceptable only for diagnosis when CLI output is insufficient.
-2. **Never echo, log, or commit API keys, tokens, or `.env` values.** Store
-   secrets only in the process environment or `$HERMES_HOME/.env`; config
+2. **Never echo, log, or commit API keys, tokens, or `.env` values.** Read
+   credentials only through Hermes's `agent.secret_scope.get_secret`; never
+   read `.env` files or bare environment variables yourself; config
    stores only the *name* of the key variable.
 3. **Never auto-install PyTorch / Transformers / Sentence-Transformers /
    NumPy** (~2 GB, `.[embeddings]` extra) unless the user explicitly requests
@@ -76,7 +77,7 @@ Expected fresh-install doctor: `status` is `ok` or `warn`, **`0 fail`**, with
 ## Non-interactive configuration
 
 Named presets fill the endpoint, a suggested model, and the key-variable name;
-the key itself is read from the environment or `$HERMES_HOME/.env` and never
+the key itself is read through Hermes's profile-aware secret scope and never
 stored in config or logs.
 
 ```bash
@@ -143,9 +144,10 @@ hermes local-memory import ./local-memory.jsonl   # idempotent; conflicts stage
   `hermes local-memory setup --embedding=fts-only --yes` (or a BYOK/Ollama
   preset). Only install `pip install 'hermes-local-memory[embeddings]'` if the
   user explicitly asks for local embeddings.
-- `embedding:status` = `missing_api_key` → export the variable named in
-  `embedding_api_key_env` (e.g. `OPENROUTER_API_KEY`) or add it to
-  `$HERMES_HOME/.env`, then re-run `setup` and `doctor`. Never print the value.
+- `embedding:status` = `missing_api_key` → configure the variable named in
+  `embedding_api_key_env` (e.g. `OPENROUTER_API_KEY`) in Hermes's secret scope
+  (the active profile's `.env` is loaded by Hermes), then re-run `setup` and
+  `doctor`. Never print the value; the plugin never reads `.env` directly.
 - `embedding:status` = `dimension_mismatch` → the stored vectors were built
   with a different model/dimension. Run
   `hermes local-memory reindex --force`; facts, history, and links are
@@ -176,7 +178,7 @@ hermes local-memory scopes --json
 hermes local-memory promote-scope <fact_id> --to global --reason "..."
 hermes local-memory feedback <fact_id> --signal helpful|unhelpful|harmful|stale
 hermes local-memory import <path> [--conflict-policy stage] [--dry-run]
-hermes local-memory doctor --fix                      # only with user consent
+hermes local-memory doctor --fix                      # permissions/checksums only; never pip
 ```
 
 Full docs: `README.md`, `docs/RECIPES.md`, `docs/configuration.md`,

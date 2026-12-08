@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
 import sys
 import tempfile
 import threading
@@ -14,7 +13,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from core.embeddings import (
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+
+from secret_scope_helpers import fake_secret_scope  # noqa: E402
+
+from core.embeddings import (  # noqa: E402
     _HF_QUERY_CACHE,
     BytePlusEmbeddingProvider,
     EmbeddingConfig,
@@ -26,8 +31,8 @@ from core.embeddings import (
     cosine,
     pack_vector,
     unpack_vector,
-)
-from core.store import MemoryStore
+)  # noqa: E402
+from core.store import MemoryStore  # noqa: E402
 
 
 class _FakeResponse:
@@ -80,8 +85,8 @@ class EmbeddingTests(unittest.TestCase):
             "data": {"object": "embedding", "embedding": [0.1] * 1024},
             "usage": {"prompt_tokens": 3, "total_tokens": 3},
         }
-        with patch.dict(os.environ, {"TEST_ARK_KEY": "test-key"}), patch(
-            "core.embeddings.urllib.request.urlopen", return_value=_FakeResponse(payload)
+        with fake_secret_scope({"TEST_ARK_KEY": "test-key"}), patch(
+            "core.embeddings._open_embedding_request", return_value=_FakeResponse(payload)
         ) as mocked:
             vectors = provider.embed(["The sky is blue"])
             self.assertTrue(provider.is_available())
@@ -107,8 +112,8 @@ class EmbeddingTests(unittest.TestCase):
         )
         provider = BytePlusEmbeddingProvider(config)
         payload = {"data": {"embedding": [0.1] * 1024}}
-        with patch.dict(os.environ, {"TEST_ARK_KEY": "test-key"}), patch(
-            "core.embeddings.urllib.request.urlopen", return_value=_FakeResponse(payload)
+        with fake_secret_scope({"TEST_ARK_KEY": "test-key"}), patch(
+            "core.embeddings._open_embedding_request", return_value=_FakeResponse(payload)
         ) as mocked:
             provider.embed_query("what tone do I like?", timeout=2.0)
             provider.embed(["User likes a friendly tone."], timeout=20.0)

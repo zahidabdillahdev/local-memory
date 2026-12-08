@@ -908,17 +908,24 @@ def _resolve_db_path(hermes_home: str | Path, config: dict[str, Any]) -> Path:
 
 
 def resolve_hermes_home(explicit: str | Path | None = None) -> Path:
-    """Resolve the active Hermes home consistently across entrypoints."""
+    """Resolve the active Hermes home consistently across entrypoints.
+
+    An injected home always wins.  Otherwise this asks Hermes
+    (``hermes_constants.get_hermes_home``), which honours the active profile and
+    multiplexing overrides.  There is deliberately no bare ``HERMES_HOME`` or
+    ``~/.hermes`` fallback: a standalone process must pass ``hermes_home``.
+    """
 
     if explicit not in (None, ""):
         return Path(explicit).expanduser()
     try:
         from hermes_constants import get_hermes_home
-
-        return Path(get_hermes_home()).expanduser()
-    except Exception:
-        raw = os.environ.get("HERMES_HOME")
-        return Path(raw).expanduser() if raw else Path.home() / ".hermes"
+    except ImportError as exc:
+        raise RuntimeError(
+            "Hermes home is unavailable in this standalone process; pass "
+            "hermes_home explicitly or run through Hermes"
+        ) from exc
+    return Path(get_hermes_home()).expanduser()
 
 
 def load_raw_config(hermes_home: str | Path | None = None) -> dict[str, Any]:

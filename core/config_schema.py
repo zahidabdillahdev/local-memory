@@ -161,7 +161,7 @@ CONFIG_SCHEMA = ProviderConfigSchema(
             kind=KIND_TEXT,
             default="",
             placeholder="OPENAI_API_KEY",
-            description="Name only; the secret stays in the environment/.env.",
+            description="Name only; Hermes resolves the secret through its profile-aware secret scope.",
             group="Embeddings",
         ),
         ProviderField(

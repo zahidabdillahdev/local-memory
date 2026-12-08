@@ -10,7 +10,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import logging
-import os
 import re
 import sqlite3
 import threading
@@ -530,12 +529,12 @@ class LocalMemoryProvider(MemoryProvider):
             with self._lifecycle_lock:
                 self._close_resources()
 
-            raw_home = (
-                kwargs.get("hermes_home")
-                or os.environ.get("HERMES_HOME")
-                or (Path.home() / ".hermes")
+            injected_home = kwargs.get("hermes_home")
+            self._home = (
+                Path(injected_home).expanduser()
+                if injected_home
+                else resolve_hermes_home()
             )
-            self._home = Path(raw_home).expanduser()
             self._session_id = str(session_id or "")
             self._active_session_ids = {
                 value
@@ -7159,10 +7158,7 @@ class LocalMemoryProvider(MemoryProvider):
     def backup_paths(self) -> list[str]:
         if self._store is not None:
             return [str(self._store.db_path)]
-        home = self._home
-        if home is None:
-            raw_home = os.environ.get("HERMES_HOME")
-            home = Path(raw_home).expanduser() if raw_home else Path.home() / ".hermes"
+        home = self._home or resolve_hermes_home()
         return [str(_resolve_db_path(home, _load_config(home)))]
 
 
@@ -7194,11 +7190,9 @@ def _handle_session_delete(
             try:
                 from hermes_constants import get_hermes_home
             except ImportError:
-                def get_hermes_home() -> Path:
-                    raw = os.environ.get("HERMES_HOME")
-                    return Path(raw).expanduser() if raw else Path.home() / ".hermes"
-
-            home = Path(get_hermes_home()).expanduser()
+                home = resolve_hermes_home()
+            else:
+                home = Path(get_hermes_home()).expanduser()
         config = _load_config(home)
         if not config.get("purge_on_session_delete", False):
             return

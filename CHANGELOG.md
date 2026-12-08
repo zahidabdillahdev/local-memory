@@ -6,6 +6,22 @@ independent of the package version and is called out explicitly.
 
 ## [Unreleased]
 
+### Catalog review fixes
+
+- Embedding credentials now resolve only through Hermes's profile-aware
+  `agent.secret_scope.get_secret`; the plugin no longer reads dotenv files or
+  bare `os.environ` values for API keys. Standalone tests inject a fake secret
+  scope instead of mutating the process environment.
+- Authenticated embedding requests use a redirect-safe urllib opener that
+  refuses cross-origin and HTTPS-downgrade redirects, so a Bearer key cannot
+  follow a redirect to another host.
+- `doctor --fix` no longer runs pip inside Hermes's Python environment. The
+  manifest continues to declare `textual` and `rich` in `python_dependencies`;
+  package checks now direct operators to Hermes plugin enablement instead.
+- Hermes-home resolution uses injected `hermes_home` or
+  `hermes_constants.get_hermes_home()` rather than bare `HERMES_HOME` or
+  `~/.hermes` fallbacks. SQLite schema remains **v21**; version remains **1.0.4**.
+
 ### Session CLI and defensive purge
 
 - New `hermes local-memory session list|show|purge` commands. `session purge`

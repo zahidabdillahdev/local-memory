@@ -1,8 +1,10 @@
 """Read-only diagnostics and safe repairs for local-memory.
 
-Checks are read-only.  Explicit ``--fix`` repairs are limited to Python
-packages, file permissions, missing checksum sidecars, and removing orphaned
-``fact_links`` / ``fact_outcomes`` rows that point to nonexistent facts.
+Checks are read-only.  Explicit ``--fix`` repairs are limited to file
+permissions, missing checksum sidecars, and removing orphaned ``fact_links`` /
+``fact_outcomes`` rows that point to nonexistent facts.  It never invokes pip:
+Hermes installs the plugin's declared ``python_dependencies`` when the plugin
+is enabled.
 """
 
 from __future__ import annotations
@@ -11,15 +13,13 @@ import http.client
 import importlib.util
 import json
 import os
-import shutil
 import sqlite3
 import stat
-import subprocess
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 from urllib.parse import urlparse
 
 try:
@@ -201,8 +201,15 @@ def _check_package(
             name=name,
             status=FAIL,
             message=f"{name} is not installed",
-            details={"package": pip_name, "import_name": import_name},
-            repairable=True,
+            details={
+                "package": pip_name,
+                "import_name": import_name,
+                "install_via": (
+                    "Hermes installs python_dependencies when the plugin is "
+                    "enabled; re-enable the plugin and restart Hermes"
+                ),
+            },
+            repairable=False,
         )
     installed = _package_version(import_name)
     if minimum and installed and not _version_at_least(installed, minimum):
@@ -217,8 +224,12 @@ def _check_package(
                 "import_name": import_name,
                 "installed": installed,
                 "minimum": minimum,
+                "install_via": (
+                    "Hermes installs python_dependencies when the plugin is "
+                    "enabled; re-enable the plugin and restart Hermes"
+                ),
             },
-            repairable=True,
+            repairable=False,
         )
     return Check(
         id=f"package:{import_name}",
@@ -281,7 +292,7 @@ def _runtime_checks() -> list[Check]:
             details={
                 "version": version,
                 "executable": sys.executable,
-                "active_python": _active_python(),
+                "active_python": sys.executable,
                 "minimum": ".".join(str(part) for part in MIN_PYTHON),
             },
         )
@@ -923,7 +934,12 @@ def _embedding_detail_checks(
         except ImportError:
             from core.embeddings import embedding_requires_key
         requires_key = embedding_requires_key(config)
-        has_key = bool(key_env and os.environ.get(key_env))
+        has_key = bool(
+            key_env
+            and resolve_secret_value(
+                key_env, str(config.get("hermes_home") or "")
+            )
+        )
         checks = [
             Check(
                 id="embedding:config",
@@ -1543,7 +1559,6 @@ def collect_checks(
 def build_repair_plan(report: DoctorReport) -> list[dict[str, Any]]:
     """Return the exact safe repair actions implied by a report."""
 
-    packages: list[str] = []
     chmod_paths: list[str] = []
     missing_checksums: list[str] = []
     cleanup_db_path = ""
@@ -1557,13 +1572,6 @@ def build_repair_plan(report: DoctorReport) -> list[dict[str, Any]]:
                 "fact_links": int(check.details.get("fact_links") or 0),
                 "fact_outcomes": int(check.details.get("fact_outcomes") or 0),
             }
-        for package in check.details.get("repair_packages", []):
-            if package not in packages:
-                packages.append(str(package))
-        if "package" in check.details and check.status in {FAIL, WARN}:
-            package = str(check.details.get("package") or "")
-            if package and package not in packages:
-                packages.append(package)
         for path in check.details.get("chmod_paths", []):
             if path not in chmod_paths:
                 chmod_paths.append(str(path))
@@ -1571,8 +1579,6 @@ def build_repair_plan(report: DoctorReport) -> list[dict[str, Any]]:
             if path not in missing_checksums:
                 missing_checksums.append(str(path))
     plan: list[dict[str, Any]] = []
-    if packages:
-        plan.append({"action": "install_packages", "packages": packages})
     for path in chmod_paths:
         plan.append({"action": "chmod", "path": path, "mode": "0600"})
     for path in missing_checksums:
@@ -1593,99 +1599,6 @@ def build_repair_plan(report: DoctorReport) -> list[dict[str, Any]]:
             }
         )
     return plan
-
-
-def _active_python() -> str:
-    """Return the interpreter for the environment active on ``sys.path``.
-
-    Hermes launches its CLI with the base tool interpreter and injects the
-    managed environment's ``site-packages`` into ``sys.path``. Installing into
-    ``sys.executable`` there would miss the active environment, so prefer the
-    venv that owns the injected site-packages when present.
-    """
-
-    for entry in sys.path:
-        try:
-            path = Path(entry)
-        except TypeError:
-            continue
-        if path.name != "site-packages" or not path.parent.name.startswith(
-            "python"
-        ):
-            continue
-        venv = path.parent.parent.parent
-        try:
-            if Path(sys.prefix).resolve() == venv.resolve():
-                return sys.executable
-        except OSError:
-            pass
-        if not (venv / "pyvenv.cfg").is_file():
-            continue
-        for name in (
-            f"python{sys.version_info.major}.{sys.version_info.minor}",
-            "python3",
-            "python",
-        ):
-            candidate = venv / "bin" / name
-            if candidate.exists():
-                return str(candidate)
-    return sys.executable
-
-
-def _install_packages(
-    packages: Iterable[str], *, runner: Any = None
-) -> dict[str, Any]:
-    package_list = [str(package) for package in packages if str(package).strip()]
-    if not package_list:
-        return {"action": "install_packages", "status": "skipped", "packages": []}
-    runner = runner or subprocess.run
-    uv = shutil.which("uv")
-    python = _active_python()
-    no_deps = all(
-        package.split(">=")[0] in {"rich", "textual"}
-        for package in package_list
-    )
-    if uv:
-        command = [
-            uv,
-            "pip",
-            "install",
-            "--python",
-            python,
-        ]
-        if no_deps:
-            command.append("--no-deps")
-        command.extend(package_list)
-    else:
-        command = [python, "-m", "pip", "install"]
-        if no_deps:
-            command.append("--no-deps")
-        command.extend(package_list)
-    try:
-        completed = runner(
-            command,
-            capture_output=True,
-            text=True,
-            timeout=600,
-            check=False,
-        )
-    except Exception as exc:
-        return {
-            "action": "install_packages",
-            "status": "failed",
-            "packages": package_list,
-            "command": command,
-            "error": str(exc),
-        }
-    return {
-        "action": "install_packages",
-        "status": "ok" if completed.returncode == 0 else "failed",
-        "packages": package_list,
-        "command": command,
-        "returncode": completed.returncode,
-        "stdout": (completed.stdout or "")[-2000:],
-        "stderr": (completed.stderr or "")[-2000:],
-    }
 
 
 def _write_checksum_exclusive(path: str | Path) -> dict[str, Any]:
@@ -1765,20 +1678,14 @@ def _cleanup_orphans(db_path: str) -> dict[str, Any]:
     }
 
 
-def apply_repairs(
-    plan: list[dict[str, Any]], *, runner: Any = None
-) -> list[dict[str, Any]]:
-    """Apply a repair plan; side-table orphans are the only memory-row repair."""
+def apply_repairs(plan: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Apply a repair plan; side-table orphans are the only memory-row repair.
+
+    Package installation is intentionally absent: Hermes owns the plugin
+    environment and installs ``python_dependencies`` when a plugin is enabled.
+    """
 
     results: list[dict[str, Any]] = []
-    package_action = next(
-        (item for item in plan if item.get("action") == "install_packages"),
-        None,
-    )
-    if package_action is not None:
-        results.append(
-            _install_packages(package_action.get("packages", []), runner=runner)
-        )
     for item in plan:
         if item.get("action") == "chmod":
             path = Path(str(item.get("path") or ""))
@@ -1820,11 +1727,22 @@ def next_steps(report: DoctorReport) -> list[str]:
             "Investigate checksum mismatches manually; doctor never overwrites "
             "an existing .sha256 file."
         )
+    missing_packages = [
+        check
+        for check in report.checks
+        if check.id.startswith("package:") and check.status in {FAIL, WARN}
+    ]
+    if missing_packages:
+        hints.append(
+            "Install missing Python packages through Hermes, not pip from "
+            "doctor: re-enable the plugin so Hermes installs its declared "
+            "python_dependencies (hermes plugins enable local-memory), then "
+            "restart Hermes."
+        )
     if report.repairable:
         hints.append(
-            "Run 'hermes local-memory doctor --fix' to restore missing "
-            "packages, fix permissions, backfill legacy checksums, and remove "
-            "orphaned v18/v19 side rows."
+            "Run 'hermes local-memory doctor --fix' to fix permissions, "
+            "backfill legacy checksums, and remove orphaned v18/v19 side rows."
         )
     return hints
 

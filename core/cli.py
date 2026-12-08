@@ -1405,8 +1405,9 @@ def _setup(args: argparse.Namespace) -> int:
         if not keyless and not has_key and not args.yes:
             print(
                 "local-memory setup: the API-key environment variable for "
-                "this provider is not set. Export it (or add it to the active "
-                "profile's .env), or re-run with --yes to save the "
+                "this provider is not set in Hermes's secret scope. Configure it "
+                "through Hermes (for example the active profile's .env, which "
+                "Hermes loads), or re-run with --yes to save the "
                 "configuration anyway.",
                 file=sys.stderr,
             )

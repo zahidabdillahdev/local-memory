@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
 from unittest import mock
 
-from core.embeddings import (
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+
+from secret_scope_helpers import fake_secret_scope  # noqa: E402
+
+from core.embeddings import (  # noqa: E402
     EMBEDDING_PRESETS,
     EmbeddingConfig,
     EmbeddingIndex,
@@ -19,8 +26,8 @@ from core.embeddings import (
     OpenAIEmbeddingProvider,
     build_embedder,
     resolve_secret_value,
-)
-from core.store import MemoryStore
+)  # noqa: E402
+from core.store import MemoryStore  # noqa: E402
 
 
 class _Response:
@@ -106,10 +113,11 @@ class BYOKEmbeddingTests(unittest.TestCase):
                 base_url="https://example.test/v1",
                 api_key_env="TEST_BYOK_KEY",
             )
-            with mock.patch.dict(os.environ, {"TEST_BYOK_KEY": "secret-value"}):
+            with fake_secret_scope({"TEST_BYOK_KEY": "secret-value"}):
                 provider = OpenAIEmbeddingProvider(config)
                 with mock.patch(
-                    "core.embeddings.urllib.request.urlopen", return_value=_Response(payload)
+                    "core.embeddings._open_embedding_request",
+                    return_value=_Response(payload),
                 ) as mocked:
                     vectors = provider.embed(["hello"], timeout=5.0)
             body = json.loads(mocked.call_args.args[0].data.decode("utf-8"))
@@ -130,22 +138,46 @@ class BYOKEmbeddingTests(unittest.TestCase):
             self.assertTrue(provider.is_available())
             self.assertFalse(config.require_key)
 
-    def test_dotenv_fallback_and_environment_precedence(self) -> None:
+    def test_secret_scope_is_the_only_credential_route(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)
             (home / ".env").write_text(
                 "export MY_EMBED_KEY='from-dotenv'\nOTHER=value\n",
                 encoding="utf-8",
             )
-            self.assertEqual(
-                resolve_secret_value("MY_EMBED_KEY", str(home)), "from-dotenv"
-            )
+            # Neither a profile dotenv file nor a bare process env value may
+            # become an API key; only the Hermes secret scope is authoritative.
             with mock.patch.dict(
                 os.environ, {"MY_EMBED_KEY": "from-env"}, clear=False
-            ):
+            ), mock.patch(
+                "core.embeddings._hermes_get_secret", return_value=""
+            ) as lookup:
                 self.assertEqual(
-                    resolve_secret_value("MY_EMBED_KEY", str(home)), "from-env"
+                    resolve_secret_value("MY_EMBED_KEY", str(home)), ""
                 )
+                lookup.assert_called_once_with("MY_EMBED_KEY")
+            with fake_secret_scope({"MY_EMBED_KEY": "from-scope"}):
+                self.assertEqual(
+                    resolve_secret_value("MY_EMBED_KEY", str(home)),
+                    "from-scope",
+                )
+
+    def test_secret_scope_can_be_injected_without_hermes(self) -> None:
+        self.assertEqual(
+            resolve_secret_value(
+                "MY_EMBED_KEY", secret_scope={"MY_EMBED_KEY": " mapping "}
+            ),
+            "mapping",
+        )
+
+        class Scope:
+            def get_secret(self, name: str, default: str = "") -> str:
+                return "object" if name == "MY_EMBED_KEY" else default
+
+        self.assertEqual(
+            resolve_secret_value("MY_EMBED_KEY", secret_scope=Scope()),
+            "object",
+        )
 
     def test_http_error_is_classified_without_leaking_key_or_userinfo(self) -> None:
         secret = "unit-test-secret-123"
@@ -164,10 +196,10 @@ class BYOKEmbeddingTests(unittest.TestCase):
             "https://example.test/v1/embeddings", 401, "Unauthorized", {}, None
         )
         error.read = lambda: body  # type: ignore[method-assign]
-        with mock.patch.dict(os.environ, {"TEST_BYOK_KEY": secret}):
+        with fake_secret_scope({"TEST_BYOK_KEY": secret}):
             provider = OpenAIEmbeddingProvider(config)
             with mock.patch(
-                "core.embeddings.urllib.request.urlopen", side_effect=error
+                "core.embeddings._open_embedding_request", side_effect=error
             ):
                 with self.assertRaises(EmbeddingUnavailable) as raised:
                     provider.embed(["hello"])
@@ -178,7 +210,7 @@ class BYOKEmbeddingTests(unittest.TestCase):
         self.assertNotIn("user:pw", message)
 
     def test_timeout_is_an_endpoint_error_and_returns_unavailable(self) -> None:
-        with mock.patch.dict(os.environ, {"TEST_BYOK_KEY": "x"}):
+        with fake_secret_scope({"TEST_BYOK_KEY": "x"}):
             provider = OpenAIEmbeddingProvider(
                 EmbeddingConfig(
                     enabled=True,
@@ -189,7 +221,7 @@ class BYOKEmbeddingTests(unittest.TestCase):
                 )
             )
             with mock.patch(
-                "core.embeddings.urllib.request.urlopen",
+                "core.embeddings._open_embedding_request",
                 side_effect=TimeoutError("timed out"),
             ):
                 with self.assertRaises(EmbeddingUnavailable):
@@ -270,7 +302,7 @@ class BYOKEmbeddingTests(unittest.TestCase):
                 store.close()
 
     def test_build_embedder_accepts_preset_provider(self) -> None:
-        with mock.patch.dict(os.environ, {"JINA_API_KEY": "test-key"}):
+        with fake_secret_scope({"JINA_API_KEY": "test-key"}):
             embedder = build_embedder(
                 {
                     "semantic_recall": True,

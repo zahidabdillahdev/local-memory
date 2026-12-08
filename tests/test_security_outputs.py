@@ -11,7 +11,6 @@ import argparse
 import contextlib
 import io
 import json
-import os
 import sys
 import tempfile
 import unittest
@@ -19,6 +18,9 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from secret_scope_helpers import fake_secret_scope
 
 import core.cli as cli
 import core.doctor as doctor
@@ -63,7 +65,7 @@ class SetupOutputSecurityTests(unittest.TestCase):
     def test_missing_key_message_never_echoes_env_name(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lm-sec-setup-") as tmp:
             home = Path(tmp)
-            with mock.patch.dict(os.environ, {}, clear=True):
+            with fake_secret_scope({}):
                 code, out, err = run_cli(
                     home,
                     "setup",
@@ -81,9 +83,7 @@ class SetupOutputSecurityTests(unittest.TestCase):
     def test_json_setup_never_echoes_key_name_or_value(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lm-sec-setup-json-") as tmp:
             home = Path(tmp)
-            with mock.patch.dict(
-                os.environ, {"OPENAI_API_KEY": FAKE_SECRET}, clear=False
-            ):
+            with fake_secret_scope({"OPENAI_API_KEY": FAKE_SECRET}):
                 code, out, err = run_cli(
                     home,
                     "setup",
@@ -109,8 +109,8 @@ class ReadOnlyCommandOutputSecurityTests(unittest.TestCase):
             home = Path(tmp)
             _write_byok_config(home)
             # Keep doctor's network probe offline-deterministic.
-            with mock.patch.dict(
-                os.environ, {FAKE_ENV_NAME: FAKE_SECRET}, clear=False
+            with fake_secret_scope(
+                {FAKE_ENV_NAME: FAKE_SECRET}
             ), mock.patch.object(
                 doctor, "_reachability", return_value=(True, "test")
             ):
@@ -141,7 +141,7 @@ class LogAndErrorOutputSecurityTests(unittest.TestCase):
                 "embedding_api_key_env": FAKE_ENV_NAME,
                 "hermes_home": str(home),
             }
-            with mock.patch.dict(os.environ, {}, clear=True), self.assertLogs(
+            with fake_secret_scope({}), self.assertLogs(
                 "core.embeddings", level="WARNING"
             ) as captured:
                 result = build_embedder(config, hermes_home=home)
@@ -165,7 +165,7 @@ class LogAndErrorOutputSecurityTests(unittest.TestCase):
                 hermes_home=tmp,
             )
             provider = OpenAIEmbeddingProvider(config)
-            with mock.patch.dict(os.environ, {}, clear=True), self.assertRaises(
+            with fake_secret_scope({}), self.assertRaises(
                 Exception
             ) as raised:
                 provider.embed(["hello"])

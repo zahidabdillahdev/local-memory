@@ -7,7 +7,6 @@ import contextlib
 import importlib.util
 import io
 import json
-import os
 import stat
 import sys
 import tempfile
@@ -17,6 +16,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+
+from secret_scope_helpers import fake_secret_scope  # noqa: E402
 
 import core.cli as cli  # noqa: E402
 import core.config as config  # noqa: E402
@@ -99,7 +100,7 @@ class SetupCLITests(unittest.TestCase):
     def test_missing_key_requires_yes_and_never_writes_secret(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)
-            with mock.patch.dict(os.environ, {}, clear=True):
+            with fake_secret_scope({}):
                 code, _, stderr = run_cli(
                     home,
                     "setup",
@@ -112,7 +113,7 @@ class SetupCLITests(unittest.TestCase):
             self.assertIn("API-key environment variable", stderr)
             self.assertNotIn("OPENAI_API_KEY", stderr)
             self.assertFalse((home / "local_memory.json").exists())
-            with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "sk-not-written"}):
+            with fake_secret_scope({"OPENAI_API_KEY": "sk-not-written"}):
                 code, _, _ = run_cli(
                     home,
                     "setup",
@@ -360,7 +361,7 @@ class SecurityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)
             secret = "doctor-test-secret"
-            with mock.patch.dict(os.environ, {"MY_EMBED_KEY": secret}, clear=False):
+            with fake_secret_scope({"MY_EMBED_KEY": secret}):
                 config.save_user_config_keys(
                     home / "local_memory.json",
                     {

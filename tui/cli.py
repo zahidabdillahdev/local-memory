@@ -94,14 +94,20 @@ def resolve_runtime(args: argparse.Namespace) -> dict[str, Any]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.smoke_test and not args.home:
+        # Standalone smoke runs must not need a hosted Hermes home or read the
+        # live profile: use a throwaway home for both config and the database.
+        with tempfile.TemporaryDirectory(prefix="local-memory-tui-home-") as tmp:
+            args.home = tmp
+            runtime = resolve_runtime(args)
+            db_path = Path(args.db).expanduser() if args.db else Path(tmp) / "smoke.db"
+            result = smoke_test(db_path)
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            return 0 if result.get("status") == "ok" else 1
     runtime = resolve_runtime(args)
     try:
         if args.smoke_test:
-            if args.db:
-                result = smoke_test(runtime["db_path"])
-            else:
-                with tempfile.TemporaryDirectory(prefix="local-memory-tui-") as tmp:
-                    result = smoke_test(Path(tmp) / "smoke.db")
+            result = smoke_test(runtime["db_path"])
             print(json.dumps(result, indent=2, ensure_ascii=False))
             return 0 if result.get("status") == "ok" else 1
 

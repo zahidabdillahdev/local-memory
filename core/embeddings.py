@@ -209,74 +209,59 @@ def embedding_requires_key(config: Mapping[str, Any]) -> bool:
     return provider not in _KEYLESS_PROVIDERS
 
 
-def _read_dotenv_value(path: str | Path, key: str) -> str:
-    """Read one key from a dotenv file without mutating ``os.environ``.
+def _hermes_get_secret(name: str, default: str = "") -> str:
+    """Read a secret through Hermes's profile-aware secret scope.
 
-    This is a fallback for Hermes hosts that do not export a custom embedding
-    key into the process environment.  Values are never logged or returned to
-    config files.
+    Catalog rule 11 requires credentials to come through Hermes.  The plugin
+    must not read ``.env`` files or bare ``os.environ`` values for API keys:
+    under a multiplexed gateway those reads can expose another profile's key.
+    ``agent.secret_scope.get_secret`` is the single supported route.
+
+    Standalone test/import contexts do not ship Hermes; returning ``default``
+    there is deliberate, and callers/tests can inject a secret scope instead.
     """
 
-    if not key:
-        return ""
-    env_path = Path(path).expanduser()
     try:
-        if not env_path.is_file():
-            return ""
-        for line in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            if stripped.startswith("export "):
-                stripped = stripped[7:].lstrip()
-            if "=" not in stripped:
-                continue
-            name, value = stripped.split("=", 1)
-            if name.strip() != key:
-                continue
-            value = value.strip()
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
-                value = value[1:-1]
-            return value.strip()
-    except OSError:
-        return ""
-    return ""
+        from agent.secret_scope import get_secret
+    except ImportError:
+        return default
+    try:
+        value = get_secret(name)
+    except Exception as exc:  # fail closed: never crash a recall turn
+        logger.debug("local-memory: secret lookup failed: %s", exc)
+        return default
+    return default if value is None else str(value)
 
 
 def resolve_secret_value(
     key: str,
     hermes_home: str | Path | None = None,
+    *,
+    secret_scope: Any = None,
 ) -> str:
-    """Resolve a credential from the environment, then ``$HERMES_HOME/.env``.
+    """Resolve an embedding credential through Hermes's secret scope.
 
-    The environment is authoritative.  Only the active profile's dotenv is
-    consulted as a fallback, never a global file outside the profile.
+    ``hermes_home`` is accepted for backward-compatible call sites but is no
+    longer used to read files: profile selection belongs to
+    ``agent.secret_scope``.  Tests may pass an object with ``get_secret``, a
+    mapping, or a one-argument callable as ``secret_scope``.
     """
 
     name = str(key or "").strip()
     if not name:
         return ""
-    value = os.environ.get(name, "")
-    if value:
-        return value.strip()
-    homes: list[Path] = []
-    if hermes_home not in (None, ""):
-        homes.append(Path(hermes_home).expanduser())
-    env_home = os.environ.get("HERMES_HOME", "")
-    if env_home:
-        homes.append(Path(env_home).expanduser())
-    if not homes:
-        homes.append(Path.home() / ".hermes")
-    seen: set[str] = set()
-    for home in homes:
-        key_path = str(home)
-        if key_path in seen:
-            continue
-        seen.add(key_path)
-        found = _read_dotenv_value(home / ".env", name)
-        if found:
-            return found
-    return ""
+    scope = secret_scope
+    if scope is None:
+        return _hermes_get_secret(name).strip()
+    if isinstance(scope, Mapping):
+        raw = scope.get(name, "")
+    else:
+        lookup = getattr(scope, "get_secret", scope)
+        try:
+            raw = lookup(name)
+        except TypeError:
+            raw = lookup(name, "")
+    return str(raw or "").strip()
 
 
 def _safe_url(value: str) -> str:
@@ -307,6 +292,49 @@ def _redact_error_text(
     text = re.sub(r"(?i)(api[_-]?key|token|secret)\s*[:=]\s*[^\s,;]+", "[redacted]", text)
     text = re.sub(r"https?://[^\s\"']+", lambda m: _safe_url(m.group(0)), text)
     return text[:limit]
+
+
+class _CrossHostRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects that would carry a Bearer token to another origin.
+
+    ``urllib`` follows redirects by default, and its default handler copies the
+    request headers, including ``Authorization``.  An embedding endpoint that
+    returns a redirect to an attacker-controlled host would then receive the
+    API key.  Authenticated requests may follow a same-origin redirect (with no
+    HTTPS downgrade); anything else returns ``None`` and surfaces as an
+    ``HTTPError`` instead of a leaked credential.
+    """
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        if req.get_header("Authorization"):
+            current = urllib.parse.urlsplit(req.full_url)
+            target = urllib.parse.urlsplit(newurl)
+            if (current.netloc or "").lower() != (target.netloc or "").lower():
+                return None
+            if current.scheme == "https" and target.scheme != "https":
+                return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_EMBEDDING_OPENER = urllib.request.build_opener(_CrossHostRedirectHandler())
+
+
+def _open_embedding_request(
+    request: urllib.request.Request,
+    *,
+    timeout: float,
+) -> Any:
+    """Open an embedding request with the redirect-safe Bearer opener."""
+
+    return _EMBEDDING_OPENER.open(request, timeout=timeout)
 
 
 _HF_MODEL_CACHE: dict[tuple[Any, ...], tuple[Any, threading.RLock]] = {}
@@ -637,7 +665,7 @@ class OpenAIEmbeddingProvider(EmbeddingProvider):
             self._endpoint, data=body, headers=headers, method="POST"
         )
         try:
-            with urllib.request.urlopen(
+            with _open_embedding_request(
                 request, timeout=float(timeout or self._config.timeout)
             ) as response:
                 raw = response.read().decode("utf-8", "replace")
@@ -1167,7 +1195,7 @@ class BytePlusEmbeddingProvider(EmbeddingProvider):
             method="POST",
         )
         try:
-            with urllib.request.urlopen(
+            with _open_embedding_request(
                 request, timeout=float(timeout or self._timeout)
             ) as response:
                 body = response.read().decode("utf-8", "replace")

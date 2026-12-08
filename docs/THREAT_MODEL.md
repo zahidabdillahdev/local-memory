@@ -11,7 +11,7 @@ does not create an account, and does not send telemetry.
 | WAL/SHM sidecars | Beside the database | Same content while writes are in flight |
 | Configuration | `$HERMES_HOME/local_memory.json` | Paths, scopes, model names; **never raw secrets** |
 | Backups | `$HERMES_HOME/backups/local-memory/` | Full database snapshots plus SHA-256 sidecars |
-| Credentials | Process environment or `$HERMES_HOME/.env` | Write-only by the plugin; never serialized |
+| Credentials | Hermes profile secret scope | Read through `agent.secret_scope.get_secret`; the plugin never reads `.env` files or bare env vars; never serialized |
 
 ## Threats and controls
 
@@ -24,7 +24,7 @@ does not create an account, and does not send telemetry.
 | A secret leaks through `doctor --json` or logs | Key values are never read into output; URL userinfo is stripped; provider errors redact the active key |
 | A remote embedding provider sees more than intended | Only redacted text is sent; the DB stays local; provider is opt-in |
 | An optional LLM feature sends context to the configured provider | `session_summary_llm` (default `true`) sends a redacted/capped session transcript at session end; `llm_extraction` (default `false`) sends a redacted/capped turn for structured extraction; set either flag to `false` to disable those calls |
-| A malicious endpoint redirects credentials | Base URLs with userinfo are rejected; only `embedding_api_key_env` names are stored |
+| A malicious endpoint redirects credentials | Base URLs with userinfo are rejected; authenticated requests use a redirect handler that refuses cross-origin and HTTPS-downgrade redirects; only `embedding_api_key_env` names are stored |
 | A deleted session remains on disk | `purge_on_session_delete` is opt-in and uses the hard-delete path |
 | A crashed process leaves a stale job | Leases, heartbeats, stale-job recovery, and dead-letter handling |
 

@@ -40,8 +40,9 @@ def load_builtin_entries() -> dict[str, list[str]]:
         from hermes_constants import get_hermes_home
 
         memories = Path(get_hermes_home()) / "memories"
-    except Exception:
-        memories = Path.home() / ".hermes" / "memories"
+    except Exception as exc:
+        logger.debug("local-memory: Hermes home unavailable for built-ins: %s", exc)
+        return {"memory": [], "user": []}
     return {
         "memory": _split_file(memories / "MEMORY.md"),
         "user": _split_file(memories / "USER.md"),
