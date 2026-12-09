@@ -9,9 +9,11 @@ import json
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -32,6 +34,7 @@ try:
         SessionPurgeScreen,
         ThemePickerScreen,
     )
+    from tui.screens.splash import SplashScreen, StartupErrorScreen
     from tui.theme import LOCAL_MEMORY_THEME, THEME_NAME
     from tui.widgets import BrandBanner, ReviewTable
     from tui.widgets.banner import BANNER_TEXT
@@ -792,6 +795,297 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertIn("approved", app.model.message)
                 self.assertIsNone(app.model.selected_review())
+                await pilot.press("ctrl+c")
+                await self._wait_until(pilot, lambda: not app.is_running)
+
+
+@unittest.skipUnless(TEXTUAL_AVAILABLE, "textual is not installed")
+class TUIStartupAndNavigationTests(unittest.IsolatedAsyncioTestCase):
+    """Regressions for the v1.0.4-style fast startup and instant navigation."""
+
+    async def _wait_until(self, pilot, predicate, *, timeout: float = 5.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            await pilot.pause(0.05)
+        self.assertTrue(predicate(), "TUI state did not settle before timeout")
+
+    async def _wait_ready(self, pilot, app, *, timeout: float = 5.0) -> None:
+        await self._wait_until(pilot, lambda: app._snapshot_ready, timeout=timeout)
+
+    def _seed(self, db_path: Path) -> None:
+        store = MemoryStore(db_path)
+        try:
+            store.add_fact("User suka kopi", category="user_pref")
+            store.add_observation(
+                "s1",
+                "User prefers tea",
+                type="preference",
+                confidence=0.9,
+            )
+        finally:
+            store.close()
+
+    def test_constructor_defers_database_work(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-tui-defer-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            with mock.patch("tui.data.MemoryStore") as memory_store:
+                app = MemoryTUIApp(db_path)
+                self.assertFalse(memory_store.called)
+                self.assertIsNone(app.model.store)
+                self.assertFalse(app._load_started)
+                self.assertFalse(db_path.exists())
+            app.model.close()
+
+    async def test_splash_mounts_before_initial_load_completes(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-tui-splash-load-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            self._seed(db_path)
+            app = MemoryTUIApp(db_path, show_splash=True)
+            started = threading.Event()
+            release = threading.Event()
+            original_load = app._load_initial_model
+
+            def slow_load():
+                started.set()
+                release.wait(10.0)
+                return original_load()
+
+            app._load_initial_model = slow_load
+            with mock.patch.object(
+                SplashScreen, "_auto_dismiss", lambda self: None
+            ):
+                async with app.run_test(size=(120, 40)) as pilot:
+                    await self._wait_until(pilot, started.is_set)
+                    self.assertIsInstance(app.screen, SplashScreen)
+                    self.assertFalse(app._snapshot_ready)
+                    self.assertIsNone(app.model.store)
+                    release.set()
+                    await self._wait_ready(pilot, app)
+                    self.assertIsInstance(app.screen, SplashScreen)
+                    await pilot.press("enter")
+                    await self._wait_until(
+                        pilot,
+                        lambda: not isinstance(app.screen, SplashScreen),
+                    )
+                    await pilot.pause()
+                    self.assertEqual(len(app.model.fact_rows), 1)
+                    await pilot.press("ctrl+c")
+                    await self._wait_until(
+                        pilot, lambda: not app.is_running
+                    )
+
+    async def test_slow_loader_keeps_splash_timers_and_keys_live(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-tui-slow-load-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            self._seed(db_path)
+            app = MemoryTUIApp(db_path, show_splash=True)
+            started = threading.Event()
+            release = threading.Event()
+            original_load = app._load_initial_model
+
+            def slow_load():
+                started.set()
+                release.wait(10.0)
+                return original_load()
+
+            app._load_initial_model = slow_load
+            with mock.patch.object(
+                SplashScreen, "_auto_dismiss", lambda self: None
+            ):
+                async with app.run_test(size=(120, 40)) as pilot:
+                    await self._wait_until(pilot, started.is_set)
+                    splash = app.screen
+                    self.assertIsInstance(splash, SplashScreen)
+                    frame = splash._frame
+                    await pilot.pause(0.4)
+                    self.assertIsInstance(app.screen, SplashScreen)
+                    self.assertGreater(splash._frame, frame)
+                    # A key must skip the splash while the loader is paused.
+                    await pilot.press("enter")
+                    await self._wait_until(
+                        pilot,
+                        lambda: not isinstance(app.screen, SplashScreen),
+                    )
+                    self.assertTrue(app.is_running)
+                    release.set()
+                    await self._wait_ready(pilot, app)
+                    await pilot.press("ctrl+c")
+                    await self._wait_until(
+                        pilot, lambda: not app.is_running
+                    )
+
+    async def test_database_failure_shows_error_and_exits_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-tui-fail-") as tmp:
+            db_path = Path(tmp) / "not-a-database"
+            db_path.mkdir()
+            app = MemoryTUIApp(db_path)
+            async with app.run_test(size=(120, 40)) as pilot:
+                await self._wait_until(
+                    pilot,
+                    lambda: isinstance(app.screen, StartupErrorScreen),
+                    timeout=10.0,
+                )
+                self.assertEqual(app._exit_code, 1)
+                self.assertTrue(app._startup_error)
+                await pilot.press("q")
+                await self._wait_until(pilot, lambda: not app.is_running)
+
+    async def test_review_tab_render_uses_cached_queue(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-tui-review-cache-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            self._seed(db_path)
+            app = MemoryTUIApp(db_path)
+            async with app.run_test(size=(120, 40)) as pilot:
+                await self._wait_ready(pilot, app)
+                calls: list[bool] = []
+                original = app.model.load_review
+
+                def counting(*args, **kwargs):
+                    calls.append(bool(kwargs.get("force")))
+                    return original(*args, **kwargs)
+
+                app.model.load_review = counting
+                tabs = app.query_one("#tabs", TabbedContent)
+                await pilot.press("1")
+                await self._wait_until(
+                    pilot,
+                    lambda: tabs.active == "review"
+                    and not app._review_loading
+                    and len(app.model.review_items) == 1,
+                )
+                self.assertEqual(calls, [True])
+                await pilot.press("2")
+                await self._wait_until(
+                    pilot, lambda: tabs.active == "facts"
+                )
+                await pilot.press("1")
+                await self._wait_until(
+                    pilot, lambda: tabs.active == "review"
+                )
+                await pilot.pause(0.2)
+                self.assertEqual(calls, [True])
+                self.assertIn(
+                    "1 Review (1)", str(tabs.get_tab("review").label)
+                )
+                self.assertEqual(app.focused.id, "review-table")
+                await pilot.press("ctrl+c")
+                await self._wait_until(pilot, lambda: not app.is_running)
+
+    async def test_health_tab_starts_one_background_refresh(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-tui-health-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            self._seed(db_path)
+            app = MemoryTUIApp(db_path)
+            async with app.run_test(size=(120, 40)) as pilot:
+                await self._wait_ready(pilot, app)
+                calls: list[int] = []
+                original = app.model.health_snapshot
+
+                def counting():
+                    calls.append(1)
+                    return original()
+
+                app.model.health_snapshot = counting
+                tabs = app.query_one("#tabs", TabbedContent)
+                await pilot.press("5")
+                await self._wait_until(
+                    pilot,
+                    lambda: tabs.active == "health"
+                    and not app._health_loading
+                    and len(calls) == 1,
+                )
+                self.assertEqual(len(calls), 1)
+                await pilot.press("4")
+                await self._wait_until(
+                    pilot, lambda: tabs.active == "pending"
+                )
+                await pilot.press("5")
+                await self._wait_until(
+                    pilot,
+                    lambda: tabs.active == "health"
+                    and not app._health_loading
+                    and len(calls) == 2,
+                )
+                self.assertEqual(len(calls), 2)
+                await pilot.press("ctrl+c")
+                await self._wait_until(pilot, lambda: not app.is_running)
+
+    async def test_mouse_tab_click_focuses_active_pane(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-tui-mouse-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            self._seed(db_path)
+            app = MemoryTUIApp(db_path)
+            async with app.run_test(size=(120, 40)) as pilot:
+                await self._wait_ready(pilot, app)
+                tabs = app.query_one("#tabs", TabbedContent)
+                for tab, table_id in (
+                    ("sessions", "sessions-table"),
+                    ("pending", "pending-table"),
+                    ("facts", "facts-table"),
+                ):
+                    await pilot.click(tabs.get_tab(tab))
+                    await self._wait_until(
+                        pilot, lambda t=tab: tabs.active == t
+                    )
+                    await self._wait_until(
+                        pilot,
+                        lambda widget=table_id: getattr(
+                            app.focused, "id", None
+                        )
+                        == widget,
+                    )
+                await pilot.press("ctrl+c")
+                await self._wait_until(pilot, lambda: not app.is_running)
+
+    async def test_automatic_focus_keeps_explicit_search_focus(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-tui-search-focus-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            self._seed(db_path)
+            app = MemoryTUIApp(db_path)
+            async with app.run_test(size=(120, 40)) as pilot:
+                await self._wait_ready(pilot, app)
+                await pilot.press("/")
+                await pilot.press("k", "o", "p", "i")
+                await pilot.pause(0.4)
+                self.assertEqual(app.focused.id, "search")
+                self.assertEqual(app.model.query, "kopi")
+                await pilot.press("ctrl+c")
+                await self._wait_until(pilot, lambda: not app.is_running)
+
+    async def test_navigation_does_not_reload_cached_data(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-tui-nav-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            self._seed(db_path)
+            app = MemoryTUIApp(db_path)
+            async with app.run_test(size=(120, 40)) as pilot:
+                await self._wait_ready(pilot, app)
+                version = app.model.data_version
+                tabs = app.query_one("#tabs", TabbedContent)
+                with mock.patch.object(
+                    app.model, "refresh", wraps=app.model.refresh
+                ) as refresh:
+                    for key, tab in (
+                        ("2", "facts"),
+                        ("3", "sessions"),
+                        ("4", "pending"),
+                        ("5", "health"),
+                        ("6", "trash"),
+                        ("7", "context"),
+                    ):
+                        await pilot.press(key)
+                        await self._wait_until(
+                            pilot, lambda t=tab: tabs.active == t
+                        )
+                    await self._wait_until(
+                        pilot, lambda: not app._preview_loading
+                    )
+                    await self._wait_until(
+                        pilot, lambda: not app._health_loading
+                    )
+                    self.assertEqual(refresh.call_count, 0)
+                self.assertEqual(app.model.data_version, version)
                 await pilot.press("ctrl+c")
                 await self._wait_until(pilot, lambda: not app.is_running)
 
