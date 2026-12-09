@@ -131,6 +131,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             config_path=runtime["config_path"],
             theme=str(runtime["config"].get("tui_theme") or "local-memory"),
             show_splash=bool(runtime["config"].get("tui_splash", True)),
+            config=runtime["config"],
         )
     except TUIStartupError as exc:
         print(f"local-memory tui: {exc}", file=sys.stderr)

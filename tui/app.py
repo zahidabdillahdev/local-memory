@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -21,10 +22,10 @@ from .screens import (
     FactEditorScreen,
     HelpScreen,
     SessionPurgeScreen,
-    SplashScreen,
     ThemePickerScreen,
     TraceScreen,
 )
+from .screens.splash import SplashScreen, StartupErrorScreen
 from .theme import LOCAL_MEMORY_THEME, THEME_NAME
 from .version import TUI_TITLE
 from .widgets import (
@@ -173,6 +174,7 @@ class MemoryTUIApp(App[None]):
         config_path: str | Path | None = None,
         theme: str = "local-memory",
         show_splash: bool = False,
+        config: dict[str, Any] | None = None,
     ) -> None:
         super().__init__()
         self.register_theme(LOCAL_MEMORY_THEME)
@@ -192,22 +194,69 @@ class MemoryTUIApp(App[None]):
             self._theme_fallback = self._configured_theme
         self.theme = startup_theme
         self._theme_initialized = True
+        # The constructor stays free of SQLite work: the deferred model only
+        # resolves paths and configuration until the splash has painted.
+        self._db_path = Path(db_path).expanduser()
+        self._runtime_config = dict(config) if config else {}
+        self._preview_char_limit = self._positive_int(
+            self._runtime_config.get("prefetch_char_limit", 6000), 6000
+        )
         self.model = MemoryTUI(
-            db_path,
+            self._db_path,
             peer_id=peer_id,
             workspace_id=workspace_id,
             scope_id=scope_id,
             home=home,
             backup_dir=backup_dir,
+            deferred=True,
+            load_review=False,
         )
         self._refreshing = False
+        self._snapshot_ready = False
+        self._load_started = False
+        self._load_finished = threading.Event()
+        self._closing = False
+        self._quitting = False
+        self._startup_failed = False
+        self._startup_error = ""
+        self._exit_code = 0
+        self._exit_message = ""
+        self._startup_notice = ""
+        self._splash_screen: SplashScreen | None = None
+        self._focus_generation = 0
+        self._suppress_pane_focus = False
+        self._suppress_focus_activations = 0
+        self._search_dirty = False
         self._last_non_trash_tab = "facts"
         self._doctor_report: Any = None
         self._doctor_error = ""
         self._doctor_running = False
+        self._doctor_requested = False
+        self._health_loading = False
+        self._health_report: dict[str, Any] | None = None
+        self._health_error = ""
+        self._health_requested = False
+        self._health_status_pending = False
+        self._review_loading = False
+        self._review_reload_pending = False
+        self._review_requested = False
+        self._review_table_version = -1
+        self._review_table_rendered = False
+        self._preview_loading = False
+        self._preview_request_key: tuple[str, int | None] | None = None
+        self._preview_rendered_key: tuple[str, int | None] | None = None
+        self._preview_requested = False
         self._search_timer: Any = None
         self._fact_show_links = True
         self._fact_show_outcomes = True
+
+    @staticmethod
+    def _positive_int(value: Any, default: int) -> int:
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError):
+            return default
+        return parsed if parsed > 0 else default
 
     # -- layout -----------------------------------------------------------
     def compose(self) -> ComposeResult:
@@ -265,11 +314,7 @@ class MemoryTUIApp(App[None]):
                                 id="preview-query",
                             )
                             yield Input(
-                                value=str(
-                                    self.model.config.get(
-                                        "prefetch_char_limit", 6000
-                                    )
-                                ),
+                                value=str(self._preview_char_limit),
                                 placeholder="Budget chars",
                                 id="preview-budget",
                             )
@@ -284,28 +329,197 @@ class MemoryTUIApp(App[None]):
 
     def on_mount(self) -> None:
         self.title = TUI_TITLE
-        self.sub_title = _short_path(self.model.db_path)
+        self.sub_title = _short_path(self._db_path)
         if not self.is_headless:
             _emit_terminal_title(self.title)
-        self.refresh_all(include_health=True)
-        self._start_doctor_check(reveal=False)
+        self._install_animation_guard()
         if self._theme_fallback:
-            self._set_status(
+            self._startup_notice = (
                 f"Saved theme {self._theme_fallback!r} is unavailable; "
                 f"using {THEME_NAME!r}. Saved config was not changed."
             )
+        self._set_status("Loading local memory...")
         if self._show_splash:
-            self.push_screen(SplashScreen(), self._on_splash_dismissed)
+            splash = SplashScreen(on_ready=self._on_splash_ready)
+            self._splash_screen = splash
+            self.push_screen(splash, self._on_splash_dismissed)
+        else:
+            self.call_after_refresh(self._start_initial_load)
+
+    def _install_animation_guard(self) -> None:
+        """Ignore animation requests once the app has started quitting.
+
+        Textual may invoke a queued tab-underline animation after the
+        animator has stopped during shutdown.  That animation never completes
+        and leaves ``wait_until_complete()`` waiting forever.
+        """
+
+        try:
+            animator = self.animator
+            original_animate = animator.animate
+        except Exception:
+            return
+
+        def guarded(*args: Any, **kwargs: Any) -> None:
+            if self._quitting:
+                return
+            original_animate(*args, **kwargs)
+
+        try:
+            animator.animate = guarded  # type: ignore[method-assign]
+        except Exception:
+            pass
+
+    def _on_splash_ready(self) -> None:
+        """Start the first load only after the splash has painted."""
+
+        self._start_initial_load()
 
     def _on_splash_dismissed(self, _result: Any = None) -> None:
-        if self._doctor_report is not None:
-            self._render_doctor_report()
+        self._splash_screen = None
+        if self._startup_failed:
+            return
+        self._render_doctor_report()
+        self._suppress_pane_focus = False
+        self.call_after_refresh(self._apply_pane_focus)
+
+    def _start_initial_load(self) -> None:
+        if self._load_started or self._closing:
+            return
+        self._load_started = True
+        self.run_worker(
+            self._load_initial_model,
+            name="bootstrap",
+            group="bootstrap",
+            thread=True,
+            exclusive=True,
+            exit_on_error=False,
+        )
+
+    def _load_initial_model(self) -> MemoryTUI | None:
+        """Open the store and build the first snapshot in a worker thread."""
+
+        try:
+            self.model.load()
+        except BaseException:
+            self._load_finished.set()
+            if self._closing:
+                self.model.close()
+            raise
+        self._load_finished.set()
+        if self._closing:
+            self.model.close()
+            return None
+        return self.model
+
+    def _on_model_loaded(self) -> None:
+        self._snapshot_ready = True
+        self._apply_initial_snapshot()
+
+    def _apply_initial_snapshot(self) -> None:
+        self._sync_preview_budget()
+        search = self.query_one("#search", Input)
+        if search.value != self.model.query:
+            self.model.query = search.value
+            self._search_dirty = True
+        if self._search_dirty:
+            self.model.refresh()
+            self._search_dirty = False
+        self._render_snapshot()
+        self._set_status(self._startup_notice or self.model.message)
+        active = self.query_one("#tabs", TabbedContent).active
+        if active == "review" or self._review_requested:
+            self._ensure_review_panel()
+        if active == "context" or self._preview_requested:
+            self._autostart_preview()
+        if active == "health" or self._health_requested:
+            self.refresh_health()
+            self._ensure_doctor_check()
+        splash = self._splash_screen
+        if splash is not None:
+            splash.mark_data_ready()
+        elif not self._show_splash:
+            self.call_after_refresh(self._apply_pane_focus)
+
+    def _on_model_failed(self, error: BaseException | str) -> None:
+        if self._closing or self._startup_failed:
+            return
+        self._startup_failed = True
+        self._exit_code = 1
+        message = str(error or "unknown error")
+        self._startup_error = message
+        self._exit_message = f"local-memory tui: {message}"
+        self._set_status(f"Error: {message}")
+        try:
+            self.query_one("#context-bar", Static).update(f" Error: {message}")
+        except Exception:
+            pass
+        splash = self._splash_screen
+        self._splash_screen = None
+        if splash is not None:
+            try:
+                splash.abort()
+            except Exception:
+                pass
+        try:
+            self.push_screen(StartupErrorScreen(message))
+        except Exception:
+            pass
+        self.set_timer(1.5, self._abort_startup)
+
+    def _abort_startup(self) -> None:
+        self._discard_pending_callbacks()
+        self._exit_code = 1
+        self.exit()
+
+    def _discard_pending_callbacks(self) -> None:
+        """Drop queued after-refresh UI work when the app is quitting.
+
+        A tab-underline animation scheduled for the next repaint would start
+        after the animator has been stopped, which can leave Textual waiting
+        on an animation that never completes during shutdown.
+        """
+
+        self._quitting = True
+        try:
+            screen = self.screen
+        except Exception:
+            return
+        callbacks = getattr(screen, "_callbacks", None)
+        if callbacks:
+            callbacks.clear()
+
+    def _sync_preview_budget(self) -> None:
+        try:
+            budget = self.query_one("#preview-budget", Input)
+        except Exception:
+            return
+        configured = self.model.config.get(
+            "prefetch_char_limit", self._preview_char_limit
+        )
+        try:
+            configured_value = int(configured)
+        except (TypeError, ValueError):
+            configured_value = self._preview_char_limit
+        if configured_value <= 0:
+            configured_value = self._preview_char_limit
+        current = budget.value.strip()
+        if current in {"", str(self._preview_char_limit)}:
+            if current != str(configured_value):
+                budget.value = str(configured_value)
 
     def on_unmount(self) -> None:
+        self._closing = True
         if self._search_timer is not None:
             self._search_timer.stop()
             self._search_timer = None
-        self.model.close()
+        try:
+            self.workers.cancel_all()
+        except Exception:
+            pass
+        if self._load_finished.is_set() or not self._load_started:
+            self.model.close()
+        # Otherwise the bootstrap worker closes the store when it finishes.
 
     def watch_theme(self, theme_name: str) -> None:
         if not getattr(self, "_theme_initialized", False):
@@ -353,6 +567,8 @@ class MemoryTUIApp(App[None]):
 
     # -- rendering --------------------------------------------------------
     def _context_text(self) -> str:
+        if not self._snapshot_ready:
+            return " Loading local memory..."
         mode = "trash" if self.model.trash else "facts"
         return (
             f" {self.model.scope_label}  |  {mode}  |  "
@@ -368,94 +584,159 @@ class MemoryTUIApp(App[None]):
         still report the result.
         """
 
+        self._health_status_pending = message == "Refreshing health..."
         try:
             self.query_one("#status-line", Static).update(message or "")
         except Exception:
             pass
 
     def refresh_health(self) -> None:
-        self.query_one("#health-view", DetailPane).show_health(
-            self.model.health_snapshot()
+        """Show the cached health report and request one new snapshot."""
+
+        if self._closing:
+            return
+        self._health_requested = True
+        if self._health_error:
+            self._render_health_report()
+        elif self._health_report is not None:
+            self._render_health_report()
+        self._start_health_refresh()
+
+    def _render_health_report(self) -> None:
+        try:
+            view = self.query_one("#health-view", DetailPane)
+        except Exception:
+            return
+        if self._health_error:
+            view.update(f"Health unavailable: {self._health_error}")
+        elif self._health_report is not None:
+            view.show_health(self._health_report)
+        else:
+            view.update("Refreshing health...")
+
+    def _start_health_refresh(self) -> None:
+        if self._closing or self._health_loading:
+            return
+        if not self._snapshot_ready:
+            self._health_requested = True
+            return
+        self._health_loading = True
+        self._set_status("Refreshing health...")
+        self.run_worker(
+            self._health_worker,
+            name="health",
+            group="health",
+            thread=True,
+            exclusive=True,
+            exit_on_error=False,
         )
+
+    def _health_worker(self) -> dict[str, Any]:
+        return self.model.health_snapshot()
+
+    def _render_health_success(self, report: dict[str, Any]) -> None:
+        self._health_report = report
+        self._health_error = ""
+        if not self._snapshot_ready or self._closing:
+            return
+        self._render_health_report()
+        try:
+            active = self.query_one("#tabs", TabbedContent).active
+        except Exception:
+            active = ""
+        if active == "health" and self._health_status_pending:
+            self._set_status("")
 
     def refresh_all(
         self, *, reload: bool = True, include_health: bool = False
     ) -> None:
-        if self._refreshing:
+        if self._closing or self._refreshing:
             return
         self._refreshing = True
         try:
             if reload:
                 self.model.refresh()
-            self.query_one("#context-bar", Static).update(self._context_text())
-            self.query_one(ScopeList).show_scopes(
-                self.model.scopes, self.model.scope_index
-            )
-
-            facts = self.query_one(FactTable)
-            facts.show_facts(self.model.fact_rows)
-            if self.model.fact_rows:
-                facts.move_cursor(row=min(self.model.fact_index, len(self.model.fact_rows) - 1))
-
-            self.model.load_review()
-            review = self.query_one(ReviewTable)
-            review.show_review(self.model.review_items)
-            if self.model.review_items:
-                review.move_cursor(
-                    row=min(
-                        self.model.review_index,
-                        len(self.model.review_items) - 1,
-                    )
-                )
-
-            sessions = self.query_one(SessionTable)
-            sessions.show_sessions(self.model.session_rows)
-            if self.model.session_rows:
-                sessions.move_cursor(
-                    row=min(
-                        self.model.session_index,
-                        len(self.model.session_rows) - 1,
-                    )
-                )
-
-            pending = self.query_one(PendingTable)
-            pending.show_pending(self.model.pending_rows)
-            if self.model.pending_rows:
-                pending.move_cursor(
-                    row=min(
-                        self.model.pending_index,
-                        len(self.model.pending_rows) - 1,
-                    )
-                )
-
-            trash = self.query_one(TrashTable)
-            trash.show_trash(self.model.trash_rows)
-            if self.model.trash_rows:
-                trash.move_cursor(
-                    row=min(
-                        self.model.trash_index,
-                        len(self.model.trash_rows) - 1,
-                    )
-                )
-
-            tabs = self.query_one("#tabs", TabbedContent)
-            tabs.get_tab("review").label = (
-                f"1 Review ({self.model.review_counts.get('total', 0)})"
-            )
-            tabs.get_tab("trash").label = (
-                f"6 Trash ({self.model.trash_count})"
-            )
-            self._update_details()
+            self._snapshot_ready = True
+            self._render_snapshot()
+            if self._review_requested:
+                self._ensure_review_panel()
             if include_health:
                 self.refresh_health()
             self._render_doctor_report()
             self._set_status(self.model.message)
             self.refresh_bindings()
+        except TUIStartupError as exc:
+            self._on_model_failed(exc)
         except (sqlite3.Error, OSError) as exc:
             self.model.message = f"Refresh failed: {exc}"
             self._set_status(self.model.message)
         finally:
             self._refreshing = False
+
+    def _render_snapshot(self) -> None:
+        """Repaint every cached row; used after loads and mutations only."""
+
+        self.query_one("#context-bar", Static).update(self._context_text())
+        self.query_one(ScopeList).show_scopes(
+            self.model.scopes, self.model.scope_index
+        )
+
+        facts = self.query_one(FactTable)
+        facts.show_facts(self.model.fact_rows)
+        if self.model.fact_rows:
+            facts.move_cursor(
+                row=min(self.model.fact_index, len(self.model.fact_rows) - 1)
+            )
+
+        sessions = self.query_one(SessionTable)
+        sessions.show_sessions(self.model.session_rows)
+        if self.model.session_rows:
+            sessions.move_cursor(
+                row=min(
+                    self.model.session_index,
+                    len(self.model.session_rows) - 1,
+                )
+            )
+
+        pending = self.query_one(PendingTable)
+        pending.show_pending(self.model.pending_rows)
+        if self.model.pending_rows:
+            pending.move_cursor(
+                row=min(
+                    self.model.pending_index,
+                    len(self.model.pending_rows) - 1,
+                )
+            )
+
+        trash = self.query_one(TrashTable)
+        trash.show_trash(self.model.trash_rows)
+        if self.model.trash_rows:
+            trash.move_cursor(
+                row=min(
+                    self.model.trash_index,
+                    len(self.model.trash_rows) - 1,
+                )
+            )
+
+        self._update_tab_badges()
+        self._update_details()
+
+    def _update_tab_badges(self) -> None:
+        """Update the review/trash counts only when they actually changed."""
+
+        try:
+            tabs = self.query_one("#tabs", TabbedContent)
+        except Exception:
+            return
+        review_count = int(self.model.review_counts.get("total", 0) or 0)
+        review_label = f"1 Review ({review_count})"
+        review_tab = tabs.get_tab("review")
+        if str(review_tab.label) != review_label:
+            review_tab.label = review_label
+        trash_label = f"6 Trash ({self.model.trash_count})"
+        trash_tab = tabs.get_tab("trash")
+        if str(trash_tab.label) != trash_label:
+            trash_tab.label = trash_label
 
     def _update_details(self) -> None:
         self.query_one("#review-detail", DetailPane).show_review(
@@ -475,6 +756,142 @@ class MemoryTUIApp(App[None]):
         self.query_one("#trash-detail", DetailPane).show_trash_item(
             self.model.selected_trash()
         )
+
+    # -- review center ----------------------------------------------------
+    def _ensure_review_panel(self) -> None:
+        """Render the cached review queue or start one background rebuild."""
+
+        self._review_requested = True
+        if not self._snapshot_ready or self._closing:
+            return
+        model = self.model
+        cache_valid = (
+            model.review_loaded and model.review_version == model.data_version
+        )
+        if cache_valid:
+            if (
+                not self._review_table_rendered
+                or self._review_table_version != model.review_version
+            ):
+                self._render_review_panel()
+            return
+        if not self._review_table_rendered:
+            self._render_review_panel()
+        self._request_review_load()
+
+    def _render_review_panel(self) -> None:
+        try:
+            review = self.query_one(ReviewTable)
+        except Exception:
+            return
+        review.show_review(self.model.review_items)
+        if self.model.review_items:
+            review.move_cursor(
+                row=min(
+                    self.model.review_index,
+                    len(self.model.review_items) - 1,
+                )
+            )
+        self.query_one("#review-detail", DetailPane).show_review(
+            self.model.selected_review()
+        )
+        self._update_tab_badges()
+        self._review_table_version = self.model.review_version
+        self._review_table_rendered = True
+
+    def _request_review_load(self) -> None:
+        if self._closing or not self._snapshot_ready:
+            return
+        if self._review_loading:
+            self._review_reload_pending = True
+            return
+        self._review_loading = True
+        self._review_reload_pending = False
+        self._set_status("Refreshing review queue...")
+        self.run_worker(
+            self._review_worker,
+            name="review",
+            group="review",
+            thread=True,
+            exclusive=True,
+            exit_on_error=False,
+        )
+
+    def _review_worker(self) -> tuple[int, int]:
+        model = self.model
+        start_version = model.data_version
+        model.load_review(force=True)
+        return start_version, model.data_version
+
+    def _handle_review_loaded(self, result: Any) -> None:
+        self._review_loading = False
+        stable = (
+            isinstance(result, tuple)
+            and len(result) == 2
+            and result[0] == result[1] == self.model.data_version
+        )
+        if not stable or self._review_reload_pending:
+            self._review_reload_pending = False
+            self._request_review_load()
+            return
+        if self._closing:
+            return
+        if self._snapshot_ready:
+            self._render_review_panel()
+        try:
+            active = self.query_one("#tabs", TabbedContent).active
+        except Exception:
+            active = ""
+        if active == "review":
+            self._set_status(self.model.message)
+        self.refresh_bindings()
+
+    # -- context preview --------------------------------------------------
+    def _read_preview_inputs(self) -> tuple[str, int | None] | None:
+        query = self.query_one("#preview-query", Input).value
+        raw_budget = self.query_one("#preview-budget", Input).value.strip()
+        budget: int | None = None
+        if raw_budget:
+            try:
+                budget = int(raw_budget)
+            except ValueError:
+                self._set_status("Preview budget must be an integer")
+                return None
+            if budget <= 0:
+                self._set_status("Preview budget must be positive")
+                return None
+        return query, budget
+
+    def _start_preview(self, query: str, budget: int | None) -> None:
+        self._preview_loading = True
+        self._preview_request_key = (query, budget)
+        self.query_one("#preview-output", Static).update("Building preview...")
+        self._set_status("Building context preview")
+        self.run_worker(
+            lambda: self.model.preview_snapshot(query, budget=budget),
+            name="preview",
+            group="preview",
+            thread=True,
+            exclusive=True,
+        )
+
+    def _autostart_preview(self) -> None:
+        """Start a preview only when the query or budget actually changed."""
+
+        if self._closing:
+            return
+        self._preview_requested = True
+        if not self._snapshot_ready:
+            return
+        inputs = self._read_preview_inputs()
+        if inputs is None:
+            return
+        key = inputs
+        if self._preview_request_key == key and (
+            self._preview_loading or self._preview_rendered_key == key
+        ):
+            return
+        self._start_preview(*inputs)
 
     # -- events -----------------------------------------------------------
     def on_option_list_option_selected(
@@ -499,12 +916,18 @@ class MemoryTUIApp(App[None]):
             return
         self.model.query = event.value
         self.model.message = f"Search: {event.value or '-'}"
+        self._search_dirty = True
         if self._search_timer is not None:
             self._search_timer.stop()
-        self._search_timer = self.set_timer(0.25, self._apply_search_refresh)
+            self._search_timer = None
+        if self._snapshot_ready:
+            self._search_timer = self.set_timer(
+                0.25, self._apply_search_refresh
+            )
 
     def _apply_search_refresh(self) -> None:
         self._search_timer = None
+        self._search_dirty = False
         self.refresh_all()
 
     def on_data_table_row_highlighted(
@@ -545,33 +968,86 @@ class MemoryTUIApp(App[None]):
     def on_tabbed_content_tab_activated(
         self, event: TabbedContent.TabActivated
     ) -> None:
-        if isinstance(self.screen, SplashScreen):
+        # Mouse clicks and numeric shortcuts both land here; the activation
+        # work is render-only unless the active pane needs a cache refresh.
+        if self._closing:
             return
-        active = self.query_one("#tabs", TabbedContent).active
+        if isinstance(self.screen, (SplashScreen, StartupErrorScreen)):
+            return
+        try:
+            active = self.query_one("#tabs", TabbedContent).active
+        except Exception:
+            return
+        if active not in TAB_IDS:
+            return
+        suppressed = self._suppress_focus_activations > 0
+        if suppressed:
+            self._suppress_focus_activations -= 1
+        self._activate_tab(active, focus_pane=not suppressed)
+
+    # -- tab activation ---------------------------------------------------
+    def _activate_tab(self, tab: str, *, focus_pane: bool = True) -> None:
+        if self._closing:
+            return
         self._set_status("")
-        self.model.trash = active == "trash"
-        if active != "trash":
-            self._last_non_trash_tab = active
+        self.model.trash = tab == "trash"
+        if tab != "trash":
+            self._last_non_trash_tab = tab
         self.query_one("#context-bar", Static).update(self._context_text())
-        if active == "review":
-            self.model.load_review(force=True)
-            review = self.query_one(ReviewTable)
-            review.show_review(self.model.review_items)
-            if self.model.review_items:
-                review.move_cursor(
-                    row=min(
-                        self.model.review_index,
-                        len(self.model.review_items) - 1,
-                    )
-                )
-            self.query_one("#review-detail", DetailPane).show_review(
-                self.model.selected_review()
-            )
-        if active == "health":
+        if not self._snapshot_ready:
+            if tab == "review":
+                self._review_requested = True
+            elif tab == "health":
+                self._health_requested = True
+            elif tab == "context":
+                self._preview_requested = True
+        elif tab == "review":
+            self._ensure_review_panel()
+        elif tab == "health":
+            self._health_requested = True
             self.refresh_health()
-        if active == "context":
-            self.action_preview_context()
+            self._ensure_doctor_check()
+        elif tab == "context":
+            self._preview_requested = True
+            self._autostart_preview()
         self.refresh_bindings()
+        self._focus_generation += 1
+        if not focus_pane:
+            return
+        self._suppress_pane_focus = False
+        self.call_after_refresh(
+            self._apply_pane_focus, self._focus_generation
+        )
+
+    def _focus_active_pane(self) -> None:
+        active = self.query_one("#tabs", TabbedContent).active
+        if active == "review":
+            self.query_one(ReviewTable).focus()
+        elif active == "facts":
+            self.query_one(FactTable).focus()
+        elif active == "sessions":
+            self.query_one(SessionTable).focus()
+        elif active == "pending":
+            self.query_one(PendingTable).focus()
+        elif active == "trash":
+            self.query_one(TrashTable).focus()
+        elif active == "context":
+            self.query_one("#preview-query", Input).focus()
+        else:
+            self.query_one("#tabs", TabbedContent).focus()
+
+    def _apply_pane_focus(self, generation: int | None = None) -> None:
+        """Focus the active pane unless an explicit focus target won."""
+
+        if self._closing:
+            return
+        if generation is not None and generation != self._focus_generation:
+            return
+        if len(self.screen_stack) > 1:
+            return
+        if self._suppress_pane_focus:
+            return
+        self._focus_active_pane()
 
     # -- actions ----------------------------------------------------------
     @staticmethod
@@ -644,32 +1120,18 @@ class MemoryTUIApp(App[None]):
             return True
         return self._action_allowed_for_tab(action, active)
 
-    def _focus_active_pane(self) -> None:
-        active = self.query_one("#tabs", TabbedContent).active
-        if active == "review":
-            self.query_one(ReviewTable).focus()
-        elif active == "facts":
-            self.query_one(FactTable).focus()
-        elif active == "sessions":
-            self.query_one(SessionTable).focus()
-        elif active == "pending":
-            self.query_one(PendingTable).focus()
-        elif active == "trash":
-            self.query_one(TrashTable).focus()
-        elif active == "context":
-            self.query_one("#preview-query", Input).focus()
-        else:
-            self.query_one("#tabs", TabbedContent).focus()
-
     def action_escape(self) -> None:
         if len(self.screen_stack) > 1:
             self.screen.dismiss(None)
             return
         search = self.query_one("#search", Input)
         was_search = search.has_focus
-        had_query = bool(self.model.query or search.value)
+        had_query = bool(search.value) or (
+            self._snapshot_ready and bool(self.model.query)
+        )
         if had_query:
             self.model.query = ""
+            self._search_dirty = False
             if search.value:
                 self._refreshing = True
                 try:
@@ -677,9 +1139,11 @@ class MemoryTUIApp(App[None]):
                 finally:
                     self._refreshing = False
             self.model.message = "Search cleared"
-            self.refresh_all()
+            if self._snapshot_ready:
+                self.refresh_all()
         if was_search:
             self.query_one("#tabs", TabbedContent).active = "facts"
+        self._suppress_pane_focus = False
         self._focus_active_pane()
 
     def action_change_theme(self) -> None:
@@ -691,30 +1155,15 @@ class MemoryTUIApp(App[None]):
         self.action_change_theme()
 
     def action_show_tab(self, tab: str) -> None:
-        if tab not in TAB_IDS:
+        if tab not in TAB_IDS or self._closing:
             return
-        # A tab switch ends any transient feedback/status notice.
-        self._set_status("")
-        self.query_one("#tabs", TabbedContent).active = tab
-        self.model.trash = tab == "trash"
-        if tab != "trash":
-            self._last_non_trash_tab = tab
-        if tab == "review":
-            self.query_one(ReviewTable).focus()
-        elif tab == "facts":
-            self.query_one(FactTable).focus()
-        elif tab == "sessions":
-            self.query_one(SessionTable).focus()
-        elif tab == "pending":
-            self.query_one(PendingTable).focus()
-        elif tab == "trash":
-            self.query_one(TrashTable).focus()
-        elif tab == "context":
-            self.query_one("#preview-query", Input).focus()
-        self.query_one("#context-bar", Static).update(self._context_text())
-        if tab == "health":
-            self.refresh_health()
-        self.refresh_bindings()
+        tabs = self.query_one("#tabs", TabbedContent)
+        if tabs.active == tab:
+            # No TabActivated message fires for the current tab, so run the
+            # same activation path the event handler would.
+            self._activate_tab(tab)
+            return
+        tabs.active = tab
 
     def action_next_tab(self) -> None:
         tabs = self.query_one("#tabs", TabbedContent)
@@ -727,10 +1176,18 @@ class MemoryTUIApp(App[None]):
         self.action_show_tab(TAB_IDS[(TAB_IDS.index(current) - 1) % len(TAB_IDS)])
 
     def action_focus_search(self) -> None:
-        self.action_show_tab("facts")
+        tabs = self.query_one("#tabs", TabbedContent)
+        self._suppress_pane_focus = True
+        self._focus_generation += 1
+        if tabs.active != "facts":
+            self._suppress_focus_activations += 1
+            tabs.active = "facts"
         self.query_one("#search", Input).focus()
 
     def action_refresh(self) -> None:
+        if not self._snapshot_ready:
+            self._set_status("Loading local memory...")
+            return
         self.model.message = "Refreshed"
         self.refresh_all(include_health=True)
 
@@ -744,27 +1201,14 @@ class MemoryTUIApp(App[None]):
         output.update(format_preview(payload, width=width, color=False))
 
     def action_preview_context(self) -> None:
-        query = self.query_one("#preview-query", Input).value
-        raw_budget = self.query_one("#preview-budget", Input).value.strip()
-        budget: int | None = None
-        if raw_budget:
-            try:
-                budget = int(raw_budget)
-            except ValueError:
-                self._set_status("Preview budget must be an integer")
-                return
-            if budget <= 0:
-                self._set_status("Preview budget must be positive")
-                return
-        self.query_one("#preview-output", Static).update("Building preview...")
-        self._set_status("Building context preview")
-        self.run_worker(
-            lambda: self.model.preview_snapshot(query, budget=budget),
-            name="preview",
-            group="preview",
-            thread=True,
-            exclusive=True,
-        )
+        self._preview_requested = True
+        if not self._snapshot_ready:
+            self._set_status("Loading local memory...")
+            return
+        inputs = self._read_preview_inputs()
+        if inputs is None:
+            return
+        self._start_preview(*inputs)
 
     async def on_input_submitted(self, event: Any) -> None:
         input_id = str(getattr(getattr(event, "input", None), "id", "") or "")
@@ -772,10 +1216,21 @@ class MemoryTUIApp(App[None]):
             event.stop()
             self.action_preview_context()
 
+    def _ensure_doctor_check(self) -> None:
+        if self._doctor_running or self._doctor_report is not None:
+            return
+        if self._doctor_error:
+            return
+        self._start_doctor_check(reveal=False)
+
     def _start_doctor_check(self, *, reveal: bool) -> None:
+        self._doctor_requested = True
         if reveal:
             self.action_show_tab("health")
-        if self._doctor_running:
+        if self._doctor_running or self._closing:
+            return
+        if not self._snapshot_ready:
+            self._doctor_requested = True
             return
         self._doctor_running = True
         self.query_one(DoctorPane).show_loading()
@@ -795,18 +1250,30 @@ class MemoryTUIApp(App[None]):
         self._start_doctor_check(reveal=True)
 
     def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
-        if event.worker.name == "preview":
+        name = event.worker.name
+        if name == "bootstrap":
+            self._handle_bootstrap_state(event)
+            return
+        if name == "review":
+            self._handle_review_state(event)
+            return
+        if name == "health":
+            self._handle_health_state(event)
+            return
+        if name == "preview":
             if event.state == WorkerState.SUCCESS:
                 payload = event.worker.result
                 if isinstance(payload, dict):
                     self._render_preview(payload)
+                    self._preview_rendered_key = self._preview_request_key
                     self._set_status("Context preview ready")
                 else:
                     self._set_status("Preview returned no data")
             elif event.state == WorkerState.ERROR:
                 self._set_status(f"Preview failed: {event.worker.error}")
+            self._preview_loading = False
             return
-        if event.worker.name != "doctor":
+        if name != "doctor":
             return
         if event.state == WorkerState.SUCCESS:
             self._doctor_running = False
@@ -820,13 +1287,57 @@ class MemoryTUIApp(App[None]):
         elif event.state == WorkerState.CANCELLED:
             self._doctor_running = False
 
+    def _handle_bootstrap_state(self, event: Worker.StateChanged) -> None:
+        if event.state == WorkerState.SUCCESS:
+            if self._closing:
+                return
+            self._on_model_loaded()
+        elif event.state == WorkerState.ERROR:
+            if self._closing:
+                return
+            self._on_model_failed(event.worker.error or "unknown error")
+
+    def _handle_review_state(self, event: Worker.StateChanged) -> None:
+        if event.state == WorkerState.SUCCESS:
+            self._handle_review_loaded(event.worker.result)
+        elif event.state == WorkerState.ERROR:
+            self._review_loading = False
+            self._set_status(f"Review queue failed: {event.worker.error}")
+        elif event.state == WorkerState.CANCELLED:
+            self._review_loading = False
+
+    def _handle_health_state(self, event: Worker.StateChanged) -> None:
+        if event.state == WorkerState.SUCCESS:
+            self._health_loading = False
+            result = event.worker.result
+            if isinstance(result, dict):
+                self._render_health_success(result)
+            else:
+                self._health_error = "health snapshot returned no data"
+                self._render_health_report()
+        elif event.state == WorkerState.ERROR:
+            self._health_loading = False
+            self._health_error = str(event.worker.error or "unknown error")
+            self._render_health_report()
+            self._set_status(f"Health failed: {self._health_error}")
+        elif event.state == WorkerState.CANCELLED:
+            self._health_loading = False
+
     def _render_doctor_report(self) -> None:
-        if isinstance(self.screen, SplashScreen):
+        if isinstance(self.screen, (SplashScreen, StartupErrorScreen)):
+            return
+        if not self._snapshot_ready:
+            return
+        try:
+            pane = self.query_one(DoctorPane)
+        except Exception:
             return
         if self._doctor_error:
-            self.query_one(DoctorPane).show_error(self._doctor_error)
+            pane.show_error(self._doctor_error)
         elif self._doctor_report is not None:
-            self.query_one(DoctorPane).show_report(self._doctor_report)
+            pane.show_report(self._doctor_report)
+        elif self._doctor_requested and not self._doctor_running:
+            pane.show_loading()
 
     def action_add_fact(self) -> None:
         def _done(result: dict[str, str] | None) -> None:
@@ -1180,7 +1691,7 @@ class MemoryTUIApp(App[None]):
     def action_approve_pending(self) -> None:
         active = self.query_one("#tabs", TabbedContent).active
         if active == "review":
-            self.model.review_action("approve")
+            self.model.review_action("approve", reload_review=False)
         else:
             self.model.approve_selected()
         self.refresh_all(reload=False)
@@ -1188,32 +1699,51 @@ class MemoryTUIApp(App[None]):
     def action_reject_pending(self) -> None:
         active = self.query_one("#tabs", TabbedContent).active
         if active == "review":
-            self.model.review_action("reject")
+            self.model.review_action("reject", reload_review=False)
         else:
             self.model.reject_selected()
         self.refresh_all(reload=False)
 
     def action_review_keep_left(self) -> None:
-        self.model.review_action("keep_left")
+        self.model.review_action("keep_left", reload_review=False)
         self.refresh_all(reload=False)
 
     def action_review_keep_right(self) -> None:
-        self.model.review_action("keep_right")
+        self.model.review_action("keep_right", reload_review=False)
         self.refresh_all(reload=False)
 
     def action_review_coexist(self) -> None:
-        self.model.review_action("coexist")
+        self.model.review_action("coexist", reload_review=False)
         self.refresh_all(reload=False)
 
     def action_review_archive(self) -> None:
-        self.model.review_action("archive")
+        self.model.review_action("archive", reload_review=False)
         self.refresh_all(reload=False)
 
     def action_help(self) -> None:
         self.push_screen(HelpScreen())
 
     def action_quit(self) -> None:
+        self._discard_pending_callbacks()
         self.exit()
+
+
+def _stdout_isatty() -> bool:
+    isatty = getattr(sys.stdout, "isatty", None)
+    return bool(callable(isatty) and isatty())
+
+
+def _probe_database(db_path: str | Path) -> str:
+    """Return an error message when a non-interactive run cannot open the DB."""
+
+    model = MemoryTUI(db_path, deferred=True, load_review=False)
+    try:
+        model.load()
+    except TUIStartupError as exc:
+        return str(exc)
+    finally:
+        model.close()
+    return ""
 
 
 def run_tui(
@@ -1227,7 +1757,15 @@ def run_tui(
     config_path: str | Path | None = None,
     theme: str = "local-memory",
     show_splash: bool = False,
+    config: dict[str, Any] | None = None,
 ) -> int:
+    if not _stdout_isatty():
+        # A piped/redirected stdout cannot display the TUI; fail fast with a
+        # readable message instead of painting escape sequences.
+        error = _probe_database(db_path)
+        if error:
+            print(f"local-memory tui: {error}", file=sys.stderr)
+            return 1
     try:
         app = MemoryTUIApp(
             db_path,
@@ -1239,12 +1777,15 @@ def run_tui(
             config_path=config_path,
             theme=theme,
             show_splash=show_splash,
+            config=config,
         )
     except TUIStartupError as exc:
         print(f"local-memory tui: {exc}", file=sys.stderr)
         return 1
     app.run()
-    return 0
+    if app._exit_message:
+        print(app._exit_message, file=sys.stderr)
+    return int(app._exit_code)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

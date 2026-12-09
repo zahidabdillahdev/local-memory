@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +51,28 @@ except ImportError:  # direct import from the plugin directory
 
 logger = logging.getLogger(__name__)
 
+# Attributes that must be readable before the deferred model has opened SQLite.
+# Everything else triggers :meth:`MemoryTUI.load` on first access so callers
+# never observe a half-built model.
+_LAZY_SAFE_ATTRIBUTES = frozenset(
+    {
+        "backup_dir",
+        "close",
+        "config",
+        "data_version",
+        "db_path",
+        "ensure_loaded",
+        "home",
+        "load",
+        "peer_id",
+        "review_version",
+        "scope_id",
+        "sessions",
+        "store",
+        "workspace_id",
+    }
+)
+
 
 class TUIStartupError(RuntimeError):
     """Raised when the TUI data model cannot open the database safely."""
@@ -60,7 +83,14 @@ class MemoryTUI:
 
     The name is kept for callers that imported ``MemoryTUI`` from ``tui.py``.
     It now contains only data/actions; rendering lives in :mod:`tui.app`.
+
+    Constructing with ``deferred=True`` performs no I/O.  The database is
+    opened lazily on the first data access, which lets the Textual app own the
+    terminal and paint its splash before any SQLite work starts.
     """
+
+    _loaded = True
+    _loading_thread: int | None = None
 
     def __init__(
         self,
@@ -71,6 +101,8 @@ class MemoryTUI:
         scope_id: str = "",
         home: str | Path | None = None,
         backup_dir: str | Path | None = None,
+        deferred: bool = False,
+        load_review: bool = True,
     ) -> None:
         self.db_path = Path(db_path).expanduser()
         self.peer_id = peer_id
@@ -82,25 +114,15 @@ class MemoryTUI:
             if backup_dir
             else resolve_backup_dir(self.home, None)
         )
-        self.config = self._read_config()
-        auto_scope = bool(self.config.get("auto_scope", True))
-        if scope_id:
-            self._scope_context = resolve_scope(explicit_scope=scope_id)
-        elif auto_scope:
-            self._scope_context = resolve_scope(Path.cwd())
-        else:
-            self._scope_context = ScopeContext(None, None, "global")
-        self.active_scope = str(self._scope_context.scope_id or "")
+        self.config: dict[str, Any] = {}
+        self._scope_context: ScopeContext | None = None
+        self.active_scope = ""
         self.store: MemoryStore | None = None
         self.sessions: SessionRecall | None = None
-        try:
-            self.store = MemoryStore(self.db_path)
-            self.sessions = SessionRecall(self.db_path, store=self.store)
-        except (sqlite3.Error, OSError) as exc:
-            self._close_partial()
-            raise TUIStartupError(
-                f"cannot open local-memory database {self.db_path}: {exc}"
-            ) from exc
+        self._load_lock = threading.RLock()
+        self._loading_thread: int | None = None
+        self._closed = False
+        self._load_review_default = bool(load_review)
         self.scope_index = 0
         self._scope_initialized = False
         self.session_index = 0
@@ -132,25 +154,93 @@ class MemoryTUI:
         }
         self.review_queue: dict[str, Any] = {}
         self.review_loaded = False
+        self.review_version = -1
         self.review_error = ""
+        self.data_version = 0
         self.trash_count = 0
         self.trash_fact_count = 0
         self.trash_session_count = 0
-        self.refresh()
-        self.load_review(force=True)
+        self._loaded = False
+        if not deferred:
+            self.load(load_review=load_review)
+
+    def __getattribute__(self, name: str) -> Any:
+        """Open the database on demand after a deferred construction."""
+
+        if name.startswith("_") or name in _LAZY_SAFE_ATTRIBUTES:
+            return object.__getattribute__(self, name)
+        if object.__getattribute__(self, "_loaded"):
+            return object.__getattribute__(self, name)
+        if object.__getattribute__(self, "_loading_thread") == threading.get_ident():
+            return object.__getattribute__(self, name)
+        object.__getattribute__(self, "load")()
+        return object.__getattribute__(self, name)
+
+    def load(self, *, load_review: bool | None = None) -> None:
+        """Open the database and build the first in-memory snapshot.
+
+        Safe to call from any thread and idempotent once loaded.  The app runs
+        this in a Textual thread worker; callers that touch the model earlier
+        block only for the remainder of that load.
+        """
+
+        with self._load_lock:
+            if self._loaded or self._closed:
+                return
+            self._loading_thread = threading.get_ident()
+            try:
+                self.config = self._read_config()
+                auto_scope = bool(self.config.get("auto_scope", True))
+                if self.scope_id:
+                    self._scope_context = resolve_scope(
+                        explicit_scope=self.scope_id
+                    )
+                elif auto_scope:
+                    self._scope_context = resolve_scope(Path.cwd())
+                else:
+                    self._scope_context = ScopeContext(None, None, "global")
+                self.active_scope = str(self._scope_context.scope_id or "")
+                try:
+                    self.store = MemoryStore(self.db_path)
+                    self.sessions = SessionRecall(
+                        self.db_path, store=self.store
+                    )
+                except (sqlite3.Error, OSError) as exc:
+                    self._close_partial()
+                    raise TUIStartupError(
+                        f"cannot open local-memory database "
+                        f"{self.db_path}: {exc}"
+                    ) from exc
+                self._loaded = True
+                self.refresh()
+                if (
+                    self._load_review_default
+                    if load_review is None
+                    else bool(load_review)
+                ):
+                    self.load_review(force=True)
+            finally:
+                self._loading_thread = None
+
+    def ensure_loaded(self) -> None:
+        """Load a deferred model immediately when it is still empty."""
+
+        self.load()
 
     def _close_partial(self) -> None:
         """Best-effort cleanup when startup fails halfway through."""
 
-        if self.sessions is not None:
+        sessions = object.__getattribute__(self, "sessions")
+        if sessions is not None:
             try:
-                self.sessions.close()
+                sessions.close()
             except Exception:
                 pass
             self.sessions = None
-        if self.store is not None:
+        store = object.__getattribute__(self, "store")
+        if store is not None:
             try:
-                self.store.close()
+                store.close()
             except Exception:
                 pass
             self.store = None
@@ -159,8 +249,11 @@ class MemoryTUI:
         return _load_config(self.home)
 
     def close(self) -> None:
-        self.sessions.close()
-        self.store.close()
+        """Release the store; safe before loading and after a failed load."""
+
+        with self._load_lock:
+            self._closed = True
+            self._close_partial()
 
     # -- data -------------------------------------------------------------
     def _selected_scope_row(self) -> dict[str, Any]:
@@ -393,6 +486,7 @@ class MemoryTUI:
             self._refresh_locked()
             self.refresh_error = ""
             self.review_loaded = False
+            self.data_version += 1
         except (sqlite3.Error, OSError) as exc:
             for name, value in snapshot.items():
                 setattr(self, name, value)
@@ -568,6 +662,7 @@ class MemoryTUI:
             }
             self.review_queue = {}
             self.review_loaded = True
+            self.review_version = -1
             return self.review_queue
         self.review_error = ""
         self.review_queue = queue
@@ -577,6 +672,7 @@ class MemoryTUI:
             self.review_index, max(0, len(self.review_items) - 1)
         )
         self.review_loaded = True
+        self.review_version = self.data_version
         return queue
 
     def selected_review(self) -> dict[str, Any] | None:
@@ -586,7 +682,9 @@ class MemoryTUI:
             min(self.review_index, len(self.review_items) - 1)
         ]
 
-    def review_action(self, action: str) -> dict[str, Any] | None:
+    def review_action(
+        self, action: str, *, reload_review: bool = True
+    ) -> dict[str, Any] | None:
         item = self.selected_review()
         if not item:
             self.message = "No review item selected"
@@ -615,7 +713,8 @@ class MemoryTUI:
             reason = detail.get("status") if isinstance(detail, dict) else ""
             self.message = f"Review {action}: {status or reason or 'no change'}"
         self.refresh()
-        self.load_review(force=True)
+        if reload_review:
+            self.load_review(force=True)
         return result
 
     def archive_review_selected(self) -> dict[str, Any] | None:

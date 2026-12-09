@@ -88,6 +88,44 @@ HeaderClock {
     background: transparent;
 }
 
+#startup-error {
+    align: center middle;
+    background: $background 90%;
+}
+
+#startup-error-panel {
+    width: 82;
+    max-width: 100%;
+    height: auto;
+    padding: 1 2;
+    background: $surface;
+    border: round $error;
+}
+
+#startup-error-title {
+    width: 100%;
+    height: 1;
+    text-align: center;
+    color: $error;
+    text-style: bold;
+}
+
+#startup-error-body {
+    width: 100%;
+    height: auto;
+    margin-top: 1;
+    background: transparent;
+}
+
+#startup-error-hint {
+    width: 100%;
+    height: 1;
+    margin-top: 1;
+    text-align: center;
+    color: $text-muted;
+    background: transparent;
+}
+
 #context-bar {
     height: 1;
     padding: 0 1;
