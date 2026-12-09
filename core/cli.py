@@ -60,6 +60,7 @@ try:
         write_export,
     )
     from .preview import format_preview, preview_local_memory
+    from .privacy import pii_redacted_logs, redact_pii
     from .promotion import promote_fact_to_builtin
     from .recall import build_prefetch_block, is_profile_query
     from .render import (
@@ -149,6 +150,7 @@ except ImportError:  # direct import from the plugin directory
         import_export,
         write_export,
     )
+    from core.privacy import pii_redacted_logs, redact_pii
     from core.promotion import promote_fact_to_builtin
     from core.recall import build_prefetch_block, is_profile_query
     from core.render import (
@@ -3007,18 +3009,22 @@ def _export(args: argparse.Namespace) -> int:
     scope_ids = (
         [normalize_scope_id(raw_scope)] if raw_scope is not None else None
     )
+    redact_personal = bool(getattr(args, "redact_pii", False))
     try:
-        result = write_export(
-            store,
-            args.output,
-            output_format=str(args.format or "jsonl"),
-            scope_ids=scope_ids,
-            include_deleted=bool(args.include_deleted),
-            include_learnings=bool(args.include_learnings),
-            redact=bool(args.redact_secrets),
-        )
+        with pii_redacted_logs():
+            result = write_export(
+                store,
+                args.output,
+                output_format=str(args.format or "jsonl"),
+                scope_ids=scope_ids,
+                include_deleted=bool(args.include_deleted),
+                include_learnings=bool(args.include_learnings),
+                redact=bool(args.redact_secrets),
+                redact_personal=redact_personal,
+            )
     except (OSError, ValueError, sqlite3.Error, MemoryError) as exc:
-        print(f"export failed: {exc}", file=sys.stderr)
+        detail = redact_pii(exc) if redact_personal else str(exc)
+        print(f"export failed: {detail}", file=sys.stderr)
         return 1
     finally:
         store.close()
@@ -4030,6 +4036,11 @@ def register_cli(subparser: Any) -> None:
     export.add_argument("--include-deleted", action="store_true")
     export.add_argument("--include-learnings", action="store_true")
     export.add_argument("--redact-secrets", action="store_true")
+    export.add_argument(
+        "--redact-pii",
+        action="store_true",
+        help="mask emails, phones, cards, IDs, and IPs in export output and logs",
+    )
     _add_output_args(export)
     export.set_defaults(func=_export)
 

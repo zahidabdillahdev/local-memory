@@ -18,8 +18,10 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 try:  # pragma: no cover - exercised through the CLI too
+    from .privacy import redact_pii
     from .store import MemoryStore, utc_now
 except ImportError:  # direct import from the plugin directory
+    from core.privacy import redact_pii
     from core.store import MemoryStore, utc_now
 
 FORMAT_VERSION = 1
@@ -79,7 +81,7 @@ def build_metadata(
     }
 
 
-def _clean_text(value: Any, *, redact: bool) -> str:
+def _clean_text(value: Any, *, redact: bool, redact_personal: bool = False) -> str:
     text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
     if redact:
         try:
@@ -88,6 +90,8 @@ def _clean_text(value: Any, *, redact: bool) -> str:
             from core.store import redact_secrets
 
         text = redact_secrets(text)
+    if redact_personal:
+        text = redact_pii(text)
     return text
 
 
@@ -98,6 +102,7 @@ def _record(
     id_key: str,
     redact: bool,
     fields: Sequence[str],
+    redact_personal: bool = False,
 ) -> dict[str, Any]:
     item: dict[str, Any] = {_METADATA_KEY: kind, "export_id": row.get(id_key)}
     for field in fields:
@@ -112,7 +117,9 @@ def _record(
             "resolution_reason",
             "verified_by",
         }:
-            value = _clean_text(value, redact=redact)
+            value = _clean_text(
+                value, redact=redact, redact_personal=redact_personal
+            )
         item[field] = value
     return item
 
@@ -202,6 +209,7 @@ def build_records(
     include_deleted: bool = False,
     include_learnings: bool = True,
     redact: bool = False,
+    redact_personal: bool = False,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Return ``(metadata, typed_records)`` for one export."""
 
@@ -222,11 +230,25 @@ def build_records(
     records: list[dict[str, Any]] = []
     for row in bundle["facts"]:
         records.append(
-            _record("fact", row, id_key="id", redact=redact, fields=_FACT_FIELDS)
+            _record(
+                "fact",
+                row,
+                id_key="id",
+                redact=redact,
+                redact_personal=redact_personal,
+                fields=_FACT_FIELDS,
+            )
         )
     for row in bundle["links"]:
         records.append(
-            _record("link", row, id_key="id", redact=redact, fields=_LINK_FIELDS)
+            _record(
+                "link",
+                row,
+                id_key="id",
+                redact=redact,
+                redact_personal=redact_personal,
+                fields=_LINK_FIELDS,
+            )
         )
     for row in bundle["outcomes"]:
         records.append(
@@ -235,6 +257,7 @@ def build_records(
                 row,
                 id_key="fact_id",
                 redact=redact,
+                redact_personal=redact_personal,
                 fields=_OUTCOME_FIELDS,
             )
         )
@@ -245,6 +268,7 @@ def build_records(
                 row,
                 id_key="id",
                 redact=redact,
+                redact_personal=redact_personal,
                 fields=_LEARNING_FIELDS,
             )
         )
@@ -416,6 +440,7 @@ def write_export(
     include_deleted: bool = False,
     include_learnings: bool = True,
     redact: bool = False,
+    redact_personal: bool = False,
 ) -> dict[str, Any]:
     """Export to a 0600 file (or stdout when ``output`` is ``-``)."""
 
@@ -441,6 +466,7 @@ def write_export(
             include_deleted=include_deleted,
             include_learnings=include_learnings,
             redact=redact,
+            redact_personal=redact_personal,
         )
         text = render_markdown(metadata, records)
         if str(output) == "-":
@@ -492,6 +518,7 @@ def write_export(
                     row,
                     id_key=id_keys[kind],
                     redact=redact,
+                    redact_personal=redact_personal,
                     fields=field_map[kind],
                 )
                 handle.write(

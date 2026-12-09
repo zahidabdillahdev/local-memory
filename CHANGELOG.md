@@ -4,6 +4,36 @@ All notable changes to `local-memory` are documented here. The project follows
 [Semantic Versioning](https://semver.org/); the SQLite schema version is
 independent of the package version and is called out explicitly.
 
+## [Unreleased]
+
+SQLite schema remains **v21**; the seven default agent tools and the zero-LLM
+hot path are unchanged.
+
+### Conflict review
+
+- Replaced hardcoded language-specific slot and purpose patterns with a
+  structural single-value replacement check. It detects one value-like span
+  inside a stable sentence frame and leaves subject or purpose changes
+  ambiguous, so the public code carries no natural-language slot lexicon.
+- Conflict token helpers retain only conservative English polarity/update cues;
+  language-specific recall and query support remains in the retrieval layer.
+
+### Privacy and portability
+
+- `export --redact-pii` masks emails, phone numbers, payment cards, national
+  IDs, and IP addresses in JSONL/Markdown output and in logs emitted during the
+  export. Stored facts are never rewritten.
+- Secret documentation is consistent across `SECURITY.md`, `README.md`, and
+  this changelog: embedding keys are resolved through
+  `agent.secret_scope.get_secret`, never by reading profile `.env` files or
+  bare process environment variables.
+
+### Recall safety
+
+- `recall` and `preview` mark instruction-like fact snippets, session summaries,
+  and turn evidence with `[!suspicious]`. Marked text is still shown as
+  untrusted data; it is never hidden, rewritten, or treated as an instruction.
+
 ## [1.0.5] — 2026-12-09
 
 Release polish for the CLI, TUI, and time-bound facts. SQLite schema remains

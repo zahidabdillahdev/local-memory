@@ -17,44 +17,16 @@ try:
 except ImportError:  # direct import from the plugin directory
     from core.store import normalize_text, query_terms
 
-_NEGATION_RE = re.compile(
-    r"(?i)\b(?:tidak|bukan|jangan|nggak|gak|never|not|no|without|tanpa)\b"
-)
+_NEGATION_RE = re.compile(r"(?i)\b(?:never|not|no|without)\b")
 _UPDATE_CUE_RE = re.compile(
     r"(?i)\b(?:"
     r"now|currently|instead|rather|actually|correction|corrected|switch(?:ed)?|"
-    r"moved?|migrated?|replaced?|no\s+longer|from\s+now\s+on|"
-    r"sekarang|kini|saat\s+ini|beralih|pindah|ganti|mengganti|terganti|"
-    r"tidak\s+lagi|bukan\s+lagi|koreksi|ralat"
+    r"moved?|migrated?|replaced?|no\s+longer|from\s+now\s+on"
     r")\b"
-)
-_SINGLE_SLOT_RE = re.compile(
-    r"(?is)^(?P<subject>.+?)\s+(?:"
-    r"primary\s+database|database|db|editor|ide|framework|language|runtime|"
-    r"package\s+manager|timezone|time\s+zone|location|city|employer|job|"
-    r"role|email|e-mail|phone|os|operating\s+system|shell|terminal|browser|"
-    r"version|hosting|deployment\s+target|cloud\s+provider|"
-    r"model|versi|aplikasi|app|perangkat|device|laptop|hp|ponsel|telepon|"
-    r"nomor|kota|lokasi|pekerjaan|jabatan|peran|surel|sistem\s+operasi|"
-    r"peramban|penyedia\s+cloud|zona\s+waktu|paket\s+manager"
-    r")\s*(?:is|adalah|pakai|memakai|menggunakan|=|:)\s*(?P<value>.+?)\s*$"
-)
-_USE_FOR_RE = re.compile(
-    r"(?is)^(?P<subject>.+?)\s+(?:uses?|pakai|memakai|menggunakan)\s+"
-    r"(?P<object>.+?)\s+(?:for|untuk|sebagai|buat)\s+(?P<purpose>.+?)\s*$"
-)
-_INDONESIAN_SLOT_USE_RE = re.compile(
-    r"(?is)^(?P<subject>.+?)\s+(?:pakai|memakai|menggunakan)\s+"
-    r"(?P<slot>model|versi|aplikasi|app|database|db|editor|ide|framework|"
-    r"runtime|bahasa|shell|terminal|browser|os|sistem\s+operasi)\s+"
-    r"(?P<value>.+?)\s*$"
-)
-_INDONESIAN_USE_RE = re.compile(
-    r"(?is)^(?P<subject>.+?)\s+(?:pakai|memakai|menggunakan|gunakan)\s+"
-    r"(?P<value>.+?)\s*$"
 )
 
 _ENTITY_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_.+#-]*\b")
+_WORD_SEQUENCE_RE = re.compile(r"[^\W_]+(?:[._+#@/-][^\W_]+)*", re.UNICODE)
 
 
 @dataclass(frozen=True)
@@ -100,7 +72,7 @@ def _tokens(text: Any) -> set[str]:
     tokens = set(query_terms(str(text or ""), limit=50))
     lowered = str(text or "").lower()
     for raw in re.findall(r"[a-z0-9_]+", lowered):
-        if raw in {"tidak", "bukan", "jangan", "nggak", "gak", "never", "not", "no"}:
+        if raw in {"never", "not", "no"}:
             tokens.add(f"neg:{raw}")
     return tokens
 
@@ -170,44 +142,68 @@ def has_update_cue(text: Any) -> bool:
     return bool(_UPDATE_CUE_RE.search(str(text or "")))
 
 
-def _slot(text: Any) -> tuple[str, str, str] | None:
-    clean = normalize_text(text)
-    match = _SINGLE_SLOT_RE.match(clean)
-    if not match:
-        match = _INDONESIAN_SLOT_USE_RE.match(clean)
-    if not match:
-        match = _INDONESIAN_USE_RE.match(clean)
-    if not match:
-        return None
-    subject = " ".join(sorted(_word_tokens(match.group("subject"))))
-    value = " ".join(sorted(_word_tokens(match.group("value"))))
-    slot_name = str(match.groupdict().get("slot") or "use").strip().lower()
-    slot_name = re.sub(r"nya$", "", slot_name)
-    return subject, slot_name, value
+def _sequence_tokens(text: Any) -> list[str]:
+    """Return language-neutral word tokens while preserving case and digits."""
+
+    return _WORD_SEQUENCE_RE.findall(normalize_text(text))
 
 
-def _use_for(text: Any) -> tuple[str, str, str] | None:
-    match = _USE_FOR_RE.match(normalize_text(text))
-    if not match:
-        return None
-    subject = " ".join(sorted(_word_tokens(match.group("subject"))))
-    purpose = " ".join(sorted(_word_tokens(match.group("purpose"))))
-    return subject, purpose, " ".join(sorted(_word_tokens(match.group("object"))))
+def _is_value_token(token: str) -> bool:
+    """Signal a concrete value without a natural-language slot lexicon.
+
+    Uppercase letters after the first character, digits, and connector
+    punctuation identify identifiers, versions, paths, and handles. Plain
+    lowercase words remain prose and cannot by themselves turn a shared
+    sentence frame into a slot replacement.
+    """
+
+    return (
+        any(char.isupper() for char in token[1:])
+        or any(char.isdigit() for char in token)
+        or any(char in "._+#@/-" for char in token)
+    )
 
 
 def _single_value_update(old_text: Any, new_text: Any) -> bool:
-    old_use, new_use = _use_for(old_text), _use_for(new_text)
-    if old_use and new_use:
-        return (
-            old_use[0] == new_use[0]
-            and old_use[1] == new_use[1]
-            and old_use[2] != new_use[2]
-        )
-    old_slot, new_slot = _slot(old_text), _slot(new_text)
-    if old_slot and new_slot:
-        if old_slot[0] == new_slot[0] and old_slot[1] == new_slot[1] and old_slot[2] != new_slot[2]:
-            return True
-    return False
+    """Detect one value-like span replaced inside a stable sentence frame.
+
+    The check is structural: both statements must share at least two leading
+    tokens, differ in exactly one contiguous middle span, and at least one side
+    of that span must be composed only of value-like tokens. Subject changes,
+    purpose changes, and wordy rewrites stay ambiguous instead of being
+    promoted to updates.
+    """
+
+    old_tokens = _sequence_tokens(old_text)
+    new_tokens = _sequence_tokens(new_text)
+    if len(old_tokens) < 3 or len(new_tokens) < 3:
+        return False
+    prefix = 0
+    limit = min(len(old_tokens), len(new_tokens))
+    while (
+        prefix < limit
+        and old_tokens[prefix].casefold() == new_tokens[prefix].casefold()
+    ):
+        prefix += 1
+    if prefix < 2:
+        return False
+    suffix = 0
+    while (
+        suffix < limit - prefix
+        and old_tokens[-1 - suffix].casefold() == new_tokens[-1 - suffix].casefold()
+    ):
+        suffix += 1
+    if prefix == 2 and suffix == 0:
+        # A bare two-token frame such as "project uses X" can describe
+        # complementary tools, so require a longer frame or an anchored tail.
+        return False
+    old_middle = old_tokens[prefix : len(old_tokens) - suffix]
+    new_middle = new_tokens[prefix : len(new_tokens) - suffix]
+    if not old_middle or not new_middle:
+        return False
+    old_value = all(_is_value_token(token) for token in old_middle)
+    new_value = all(_is_value_token(token) for token in new_middle)
+    return old_value or new_value
 
 
 def _scope_relation(left: dict[str, Any], right: dict[str, Any]) -> str:

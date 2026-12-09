@@ -8,9 +8,11 @@ from datetime import datetime, timezone
 from typing import Any, Sequence
 
 try:  # package import from the provider
+    from .guard import detect_injection_payload
     from .retrieval import has_expansion_intent
     from .store import fact_is_active, normalize_text, query_terms, utc_now
 except ImportError:  # direct import from the plugin directory
+    from core.guard import detect_injection_payload
     from core.retrieval import has_expansion_intent
     from core.store import fact_is_active, normalize_text, query_terms, utc_now
 
@@ -67,6 +69,18 @@ def select_facts(
     return selected
 
 
+SUSPICIOUS_TAG = "[!suspicious]"
+
+
+def _suspicious_tag(*parts: Any) -> str:
+    """Mark instruction-like memory text without hiding or rewriting it."""
+
+    text = " ".join(str(part or "") for part in parts).strip()
+    if not text:
+        return ""
+    return SUSPICIOUS_TAG if detect_injection_payload(text) else ""
+
+
 def _fact_line(row: dict[str, Any], *, include_id: bool = False) -> str:
     created = str(row.get("created_at") or "")[:10]
     category = str(row.get("category") or "general")
@@ -87,6 +101,8 @@ def _fact_line(row: dict[str, Any], *, include_id: bool = False) -> str:
     else:
         suffix = ""
     tags: list[str] = []
+    if _suspicious_tag(text):
+        tags.append(SUSPICIOUS_TAG)
     if bool(row.get("pinned")):
         tags.append("[pinned]")
     outcome = str(row.get("outcome_status") or "").strip()
@@ -129,7 +145,9 @@ def _session_line(
         if include_id and row.get("session_id")
         else ""
     )
-    line = f"- {id_prefix}({date}){label}: {summary}"
+    warning = _suspicious_tag(title, summary, card)
+    prefix = f"{warning} " if warning else ""
+    line = f"- {id_prefix}({date}){label}: {prefix}{summary}"
     if card:
         if len(card) > card_chars:
             card = card[: max(0, card_chars - 3)] + "..."
@@ -183,7 +201,9 @@ def _turn_evidence_line(row: dict[str, Any], query: str) -> str:
     role = str(chunk.get("role") or "turn").strip()
     date = str(chunk.get("created_at") or "")[:10]
     label = f"{role} {date}".strip()
-    return f"- [{title}] {label}: {snippet}"
+    warning = _suspicious_tag(title, snippet)
+    prefix = f"{warning} " if warning else ""
+    return f"- [{title}] {label}: {prefix}{snippet}"
 
 
 def _session_summary_text(row: dict[str, Any]) -> str:

@@ -38,15 +38,19 @@ an LLM-backed feature.
 - New backups include a `<backup>.db.sha256` sidecar in standard `sha256sum`
   format. `health` reports checksum verification status without rewriting
   existing backups.
-- BYOK embedding keys are resolved from the process environment or the active
-  profile's `.env`. Only the environment-variable name is stored in
-  `local_memory.json`; values are never written to config, logs, or
-  `doctor --json`. Base URLs containing userinfo are rejected.
+- BYOK embedding keys are resolved through the Hermes secret scope
+  (`agent.secret_scope.get_secret`) at request time. The plugin never reads the
+  profile `.env` or bare process environment variables for credentials, and
+  only the secret name is stored in `local_memory.json`. Values are never
+  written to config, logs, or `doctor --json`. Base URLs containing userinfo
+  are rejected.
 - Secret-shaped values are deterministically replaced with `[REDACTED]` before
   persistence, including capture, extraction, event, and queued-job payloads.
   Secret-only facts and observations are rejected rather than stored.
 - Exported JSONL/Markdown files are created `0600`; `--redact-secrets` applies
-  the same redactor to exported text.
+  the same redactor to exported text. `--redact-pii` additionally masks emails,
+  phone numbers, payment cards, national IDs, and IP addresses in export output
+  and logs; it never rewrites rows in SQLite.
 - Manual backups and unrelated files are never modified or pruned by the
   automatic backup rotation.
 - The full threat model is in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).

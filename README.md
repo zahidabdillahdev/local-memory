@@ -318,7 +318,7 @@ using the real widgets and rendering paths.
 | `preview [query] [--scope SCOPE] [--budget CHARS] [--session ID] [--historical] [--json] [--raw]` | Read-only, terminal-width-aware preview of the exact next-turn prefetch block plus per-section budget bars, historical-gate, active/retired, exclusion and omission diagnostics. Empty query previews the baseline profile + pinned rules. `--raw` prints the verbatim block exactly as sent to the LLM. |
 | `quality [--json]` | Recall quality metrics, feedback counts, fallback rate, conflicts. |
 | `search <query> [--json]` | Hybrid search with scopes, temporal filters, and evidence metadata. |
-| `export [--format jsonl\|markdown] [--output PATH]` | Deterministic 0600 export for Git/dotfiles sync. |
+| `export [--format jsonl\|markdown] [--output PATH] [--redact-secrets] [--redact-pii]` | Deterministic 0600 export for Git/dotfiles sync. `--redact-pii` masks personal identifiers in export output and logs only, never in the database. |
 | `import PATH [--dry-run] [--conflicts POLICY]` | Idempotent JSONL import with explicit conflict policy. |
 | `tui` | 6-tab terminal UI: Facts, Sessions, Pending, Health, Trash, Context Preview. |
 | `setup [--embedding ...] [--preset ...]` | Configure FTS5/BYOK/local embedding modes. |
