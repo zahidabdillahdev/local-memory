@@ -9,6 +9,11 @@ independent of the package version and is called out explicitly.
 SQLite schema remains **v21**; the seven default agent tools and the zero-LLM
 hot path are unchanged.
 
+### Documentation
+
+- Added `MANIFESTO.md`, a plain-language statement of the project's local-first,
+  inspectable, and conservative memory principles.
+
 ### Conflict review
 
 - Replaced hardcoded language-specific slot and purpose patterns with a
