@@ -1276,6 +1276,16 @@ class LocalMemoryProvider(MemoryProvider):
             workspace_id=self._workspace_id,
             scope_id=scope_id,
         )
+        if decision is None or decision.action == "coexist":
+            boundary = detector.detect_boundary(
+                text,
+                category=category,
+                peer_id=peer_id,
+                workspace_id=self._workspace_id,
+                scope_id=scope_id,
+            )
+            if boundary is not None:
+                decision = boundary
         if (
             decision is not None
             and decision.action == "supersede"

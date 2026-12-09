@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Any, Sequence, cast
 
 try:
     from .store import normalize_text, query_terms
@@ -33,13 +33,27 @@ _SINGLE_SLOT_RE = re.compile(
     r"primary\s+database|database|db|editor|ide|framework|language|runtime|"
     r"package\s+manager|timezone|time\s+zone|location|city|employer|job|"
     r"role|email|e-mail|phone|os|operating\s+system|shell|terminal|browser|"
-    r"version|hosting|deployment\s+target|cloud\s+provider"
-    r")\s*(?:is|adalah|=|:)\s*(?P<value>.+?)\s*$"
+    r"version|hosting|deployment\s+target|cloud\s+provider|"
+    r"model|versi|aplikasi|app|perangkat|device|laptop|hp|ponsel|telepon|"
+    r"nomor|kota|lokasi|pekerjaan|jabatan|peran|surel|sistem\s+operasi|"
+    r"peramban|penyedia\s+cloud|zona\s+waktu|paket\s+manager"
+    r")\s*(?:is|adalah|pakai|memakai|menggunakan|=|:)\s*(?P<value>.+?)\s*$"
 )
 _USE_FOR_RE = re.compile(
     r"(?is)^(?P<subject>.+?)\s+(?:uses?|pakai|memakai|menggunakan)\s+"
-    r"(?P<object>.+?)\s+(?:for|untuk|sebagai)\s+(?P<purpose>.+?)\s*$"
+    r"(?P<object>.+?)\s+(?:for|untuk|sebagai|buat)\s+(?P<purpose>.+?)\s*$"
 )
+_INDONESIAN_SLOT_USE_RE = re.compile(
+    r"(?is)^(?P<subject>.+?)\s+(?:pakai|memakai|menggunakan)\s+"
+    r"(?P<slot>model|versi|aplikasi|app|database|db|editor|ide|framework|"
+    r"runtime|bahasa|shell|terminal|browser|os|sistem\s+operasi)\s+"
+    r"(?P<value>.+?)\s*$"
+)
+_INDONESIAN_USE_RE = re.compile(
+    r"(?is)^(?P<subject>.+?)\s+(?:pakai|memakai|menggunakan|gunakan)\s+"
+    r"(?P<value>.+?)\s*$"
+)
+
 _ENTITY_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_.+#-]*\b")
 
 
@@ -66,6 +80,7 @@ class ConflictDecision:
     lexical: float = 0.0
     entity: float = 0.0
     candidate_text: str = ""
+    boundary: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -77,6 +92,7 @@ class ConflictDecision:
             "lexical": round(self.lexical, 4),
             "entity": round(self.entity, 4),
             "candidate_text": self.candidate_text,
+            "boundary": self.boundary,
         }
 
 
@@ -155,33 +171,217 @@ def has_update_cue(text: Any) -> bool:
 
 
 def _slot(text: Any) -> tuple[str, str, str] | None:
-    match = _SINGLE_SLOT_RE.match(normalize_text(text))
+    clean = normalize_text(text)
+    match = _SINGLE_SLOT_RE.match(clean)
+    if not match:
+        match = _INDONESIAN_SLOT_USE_RE.match(clean)
+    if not match:
+        match = _INDONESIAN_USE_RE.match(clean)
     if not match:
         return None
-    subject = " ".join(sorted(_tokens(match.group("subject"))))
-    value = " ".join(sorted(_tokens(match.group("value"))))
-    return subject, "slot", value
+    subject = " ".join(sorted(_word_tokens(match.group("subject"))))
+    value = " ".join(sorted(_word_tokens(match.group("value"))))
+    slot_name = str(match.groupdict().get("slot") or "use").strip().lower()
+    slot_name = re.sub(r"nya$", "", slot_name)
+    return subject, slot_name, value
 
 
 def _use_for(text: Any) -> tuple[str, str, str] | None:
     match = _USE_FOR_RE.match(normalize_text(text))
     if not match:
         return None
-    subject = " ".join(sorted(_tokens(match.group("subject"))))
-    purpose = " ".join(sorted(_tokens(match.group("purpose"))))
-    return subject, purpose, " ".join(sorted(_tokens(match.group("object"))))
+    subject = " ".join(sorted(_word_tokens(match.group("subject"))))
+    purpose = " ".join(sorted(_word_tokens(match.group("purpose"))))
+    return subject, purpose, " ".join(sorted(_word_tokens(match.group("object"))))
 
 
 def _single_value_update(old_text: Any, new_text: Any) -> bool:
-    old_slot, new_slot = _slot(old_text), _slot(new_text)
-    if old_slot and new_slot:
-        if old_slot[0] == new_slot[0] and old_slot[2] != new_slot[2]:
-            return True
     old_use, new_use = _use_for(old_text), _use_for(new_text)
     if old_use and new_use:
-        if old_use[0] == new_use[0] and old_use[1] == new_use[1] and old_use[2] != new_use[2]:
+        return (
+            old_use[0] == new_use[0]
+            and old_use[1] == new_use[1]
+            and old_use[2] != new_use[2]
+        )
+    old_slot, new_slot = _slot(old_text), _slot(new_text)
+    if old_slot and new_slot:
+        if old_slot[0] == new_slot[0] and old_slot[1] == new_slot[1] and old_slot[2] != new_slot[2]:
             return True
     return False
+
+
+def _scope_relation(left: dict[str, Any], right: dict[str, Any]) -> str:
+    return (
+        "same_scope"
+        if str(left.get("scope_id") or "") == str(right.get("scope_id") or "")
+        else "cross_scope"
+    )
+
+
+def _category_relation(left: dict[str, Any], right: dict[str, Any]) -> str:
+    return (
+        "same_category"
+        if str(left.get("category") or "") == str(right.get("category") or "")
+        else "cross_category"
+    )
+
+
+def _audit_fact_ref(fact: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": int(fact.get("id") or 0),
+        "text": str(fact.get("text") or ""),
+        "category": str(fact.get("category") or "general"),
+        "scope_id": str(fact.get("scope_id") or ""),
+        "pinned": bool(fact.get("pinned")),
+    }
+
+
+def audit_fact_conflicts(
+    facts: Sequence[dict[str, Any]],
+    *,
+    max_pairs: int = 50000,
+    near_duplicate_threshold: float = 0.82,
+) -> dict[str, Any]:
+    """Return a read-only duplicate/conflict audit grouped by boundary.
+
+    The audit intentionally uses deterministic lexical and entity evidence.
+    It never writes, never auto-supersedes, and never loads embeddings.
+    """
+
+    active = [
+        dict(fact)
+        for fact in facts
+        if int(fact.get("id") or 0)
+    ]
+    max_pairs = max(1, int(max_pairs))
+    groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    evaluated = 0
+    truncated = False
+    for index, left in enumerate(active):
+        if truncated:
+            break
+        for right in active[index + 1:]:
+            if evaluated >= max_pairs:
+                truncated = True
+                break
+            evaluated += 1
+            left_text = str(left.get("text") or "")
+            right_text = str(right.get("text") or "")
+            left_tokens = _tokens(left_text)
+            right_tokens = _tokens(right_text)
+            lexical = _jaccard(left_tokens, right_tokens)
+            entity = _entity_overlap(_entities(left_text), _entities(right_text))
+            score = max(lexical, 0.70 * lexical + 0.30 * entity)
+            exact = (
+                normalize_text(left_text).casefold()
+                == normalize_text(right_text).casefold()
+            )
+            slot_update = _single_value_update(left_text, right_text) or _single_value_update(
+                right_text, left_text
+            )
+            negation_flip = has_negation(left_text) != has_negation(right_text)
+            update_cue = has_update_cue(left_text) or has_update_cue(right_text)
+            contained = (
+                lexical >= _CONTAINMENT_LEXICAL_FLOOR
+                and _tokens_contained(left_text, right_text)
+                and _entity_context_aligned(left_text, right_text)
+            )
+            scope_relation = _scope_relation(left, right)
+            category_relation = _category_relation(left, right)
+            same_boundary = (
+                scope_relation == "same_scope"
+                and category_relation == "same_category"
+            )
+            kind = ""
+            reason = ""
+            if exact:
+                kind = "duplicate"
+                reason = "exact duplicate text"
+            elif (
+                (lexical >= near_duplicate_threshold or contained)
+                and not negation_flip
+                and not slot_update
+                and not update_cue
+            ):
+                kind = "duplicate"
+                reason = "near-duplicate text"
+            elif (slot_update and lexical >= 0.30) or (
+                negation_flip and lexical >= 0.45
+            ) or (update_cue and lexical >= 0.55):
+                kind = "conflict"
+                if slot_update:
+                    reason = "single-valued slot differs"
+                elif negation_flip:
+                    reason = "negation reverses the fact"
+                else:
+                    reason = "explicit update cue changes the fact"
+            elif not same_boundary and (
+                lexical >= 0.55 or (entity >= 0.50 and lexical >= 0.30)
+            ):
+                kind = "review"
+                reason = (
+                    f"{scope_relation.replace('_', '-')} and "
+                    f"{category_relation.replace('_', '-')} similarity needs review"
+                )
+            if not kind:
+                continue
+            left_ref = _audit_fact_ref(left)
+            right_ref = _audit_fact_ref(right)
+            pair = {
+                "left": left_ref,
+                "right": right_ref,
+                "reason": reason,
+                "scope_relation": scope_relation,
+                "category_relation": category_relation,
+                "review_required": (
+                    kind != "conflict" or not same_boundary
+                ),
+                "evidence": {
+                    "lexical": round(lexical, 4),
+                    "entity": round(entity, 4),
+                    "score": round(score, 4),
+                    "shared_entities": sorted(
+                        _entities(left_text) & _entities(right_text)
+                    ),
+                    "negation_flip": negation_flip,
+                    "update_cue": update_cue,
+                    "single_value_update": slot_update,
+                    "contained": contained,
+                },
+            }
+            groups.setdefault(
+                (kind, scope_relation, category_relation), []
+            ).append(pair)
+    kind_order = {"duplicate": 0, "conflict": 1, "review": 2}
+    grouped = [
+        {
+            "kind": key[0],
+            "scope_relation": key[1],
+            "category_relation": key[2],
+            "count": len(pairs),
+            "pairs": pairs,
+        }
+        for key, pairs in groups.items()
+    ]
+    grouped.sort(
+        key=lambda item: (
+            kind_order.get(item["kind"], 9),
+            item["scope_relation"],
+            item["category_relation"],
+        )
+    )
+    totals = {"duplicate": 0, "conflict": 0, "review": 0}
+    for group in grouped:
+        totals[group["kind"]] += int(group["count"])
+    return {
+        "read_only": True,
+        "facts_scanned": len(active),
+        "pairs_scanned": evaluated,
+        "max_pairs": max_pairs,
+        "truncated": truncated,
+        "totals": totals,
+        "groups": grouped,
+    }
 
 
 class ConflictDetector:
@@ -496,11 +696,130 @@ class ConflictDetector:
             category=category,
         )
 
+    def detect_boundary(
+        self,
+        text: str,
+        *,
+        category: str = "general",
+        peer_id: str = "local-user",
+        workspace_id: str = "hermes",
+        scope_id: str = "",
+    ) -> ConflictDecision | None:
+        """Find a conflict candidate outside the exact scope/category slot.
+
+        Cross-boundary matches are review-only.  They are never auto-promoted
+        to a supersede decision, because the same text can be valid in another
+        project scope or category.
+        """
+
+        if self._store is None or category == "outcome":
+            return None
+        clean = normalize_text(text)
+        if not clean:
+            return None
+        narrow = getattr(self._store, "conflict_boundary_rows", None)
+        rows: list[dict[str, Any]]
+        if callable(narrow):
+            rows = cast(
+                list[dict[str, Any]],
+                narrow(
+                    clean,
+                    category=category,
+                    peer_id=peer_id,
+                    workspace_id=workspace_id,
+                    scope_id=scope_id,
+                    lexical_limit=200,
+                    recent_limit=200,
+                ),
+            )
+        else:
+            rows = cast(
+                list[dict[str, Any]],
+                self._store.list_active_facts(
+                    peer_id=peer_id,
+                    workspace_id=workspace_id,
+                    all_scopes=True,
+                    limit=500,
+                ),
+            )
+        candidates: list[ConflictCandidate] = []
+        for row in rows:
+            row_category = str(row.get("category") or "general")
+            row_scope = str(row.get("scope_id") or "")
+            if row_category == "outcome":
+                continue
+            if row_category == str(category) and row_scope == str(scope_id or ""):
+                continue
+            old_text = str(row.get("text") or "")
+            lexical = _jaccard(_tokens(clean), _tokens(old_text))
+            entity = _entity_overlap(_entities(clean), _entities(old_text))
+            score = max(lexical, 0.70 * lexical + 0.30 * entity)
+            if lexical < 0.30 and entity < 0.50:
+                continue
+            candidates.append(
+                ConflictCandidate(
+                    fact=row,
+                    semantic=0.0,
+                    lexical=lexical,
+                    entity=entity,
+                    score=score,
+                )
+            )
+        candidates.sort(
+            key=lambda item: (
+                item.score,
+                item.lexical,
+                int(item.fact.get("id") or 0),
+            ),
+            reverse=True,
+        )
+        for candidate in candidates[:5]:
+            old_text = str(candidate.fact.get("text") or "")
+            slot_update = _single_value_update(old_text, clean)
+            negation_flip = has_negation(clean) != has_negation(old_text)
+            decided = self.classify(clean, candidate, category=category)
+            if not (
+                (slot_update and candidate.lexical >= 0.30)
+                or (negation_flip and candidate.lexical >= 0.45)
+                or decided.action in {"supersede", "ambiguous"}
+            ):
+                continue
+            row_category = str(candidate.fact.get("category") or "general")
+            row_scope = str(candidate.fact.get("scope_id") or "")
+            cross_scope = row_scope != str(scope_id or "")
+            cross_category = row_category != str(category)
+            boundary = (
+                "cross_scope_and_category"
+                if cross_scope and cross_category
+                else "cross_scope"
+                if cross_scope
+                else "cross_category"
+            )
+            if slot_update:
+                reason = f"{boundary.replace('_', '-')} single-valued update needs review"
+            elif negation_flip:
+                reason = f"{boundary.replace('_', '-')} negation reversal needs review"
+            else:
+                reason = f"{boundary.replace('_', '-')} similar fact needs review"
+            return ConflictDecision(
+                "ambiguous",
+                reason,
+                fact_id=candidate.fact_id,
+                score=candidate.score,
+                semantic=candidate.semantic,
+                lexical=candidate.lexical,
+                entity=candidate.entity,
+                candidate_text=old_text,
+                boundary=boundary,
+            )
+        return None
+
 
 __all__ = [
     "ConflictCandidate",
     "ConflictDecision",
     "ConflictDetector",
+    "audit_fact_conflicts",
     "has_negation",
     "has_update_cue",
 ]

@@ -716,20 +716,21 @@ class Consolidator:
                 if len(cluster) < 2:
                     continue
                 canonical = max(cluster, key=_fact_score)
-                removed = []
-                for fact in cluster:
-                    if int(fact["id"]) == int(canonical["id"]):
-                        continue
-                    removed.append(int(fact["id"]))
-                    if not dry_run:
-                        result = self._store.supersede_fact(
-                            int(fact["id"]),
-                            int(canonical["id"]),
-                            reason="merge",
-                        )
-                        if result.get("status") != "superseded":
-                            continue
-                    merged += 1
+                removed = [
+                    int(fact["id"])
+                    for fact in cluster
+                    if int(fact["id"]) != int(canonical["id"])
+                ]
+                if removed and not dry_run:
+                    result = self._store.retire_duplicate_facts(
+                        removed,
+                        int(canonical["id"]),
+                        reason="merge",
+                    )
+                    removed = [
+                        int(item) for item in result.get("retired", [])
+                    ]
+                merged += len(removed)
                 if removed:
                     active_facts = [
                         fact

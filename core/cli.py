@@ -29,6 +29,7 @@ try:
         resolve_hermes_home,
         save_user_config_keys,
     )
+    from .conflict import audit_fact_conflicts
     from .consolidation import Consolidator
     from .distill import Distiller, DistillOptions, _since_cutoff
     from .doctor import (
@@ -112,6 +113,7 @@ except ImportError:  # direct import from the plugin directory
         resolve_hermes_home,
         save_user_config_keys,
     )
+    from core.conflict import audit_fact_conflicts
     from core.consolidation import Consolidator
     from core.distill import Distiller, DistillOptions, _since_cutoff
     from core.doctor import (
@@ -2204,6 +2206,100 @@ def _stats_overview(args: argparse.Namespace) -> int:
     return 0
 
 
+def _conflicts(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    db_path = Path(_db_path(home, config))
+    workspace = str(
+        getattr(args, "workspace", None)
+        or config.get("workspace_id")
+        or "hermes"
+    ).strip() or "hermes"
+    peer_id = str(getattr(args, "peer", "") or "local-user")
+    scope_filter = getattr(args, "scope", None)
+    try:
+        if not db_path.exists():
+            raise FileNotFoundError(f"database not found: {db_path}")
+        store = ReadOnlyStore(db_path)
+    except (sqlite3.Error, OSError) as exc:
+        return _storage_error(args, "local-memory conflicts", exc)
+    try:
+        facts = store.list_active_facts(
+            peer_id=peer_id,
+            workspace_id=workspace,
+            scope_id=normalize_scope_id(scope_filter) if scope_filter is not None else "",
+            all_scopes=scope_filter is None,
+            limit=max(1, min(5000, int(getattr(args, "limit", 1000)))),
+        )
+    except (sqlite3.Error, OSError) as exc:
+        return _storage_error(args, "local-memory conflicts", exc)
+    finally:
+        store.close()
+    category = str(getattr(args, "category", "") or "")
+    if category:
+        facts = [row for row in facts if str(row.get("category") or "") == category]
+    audit = audit_fact_conflicts(
+        facts,
+        max_pairs=max(1, min(500000, int(getattr(args, "max_pairs", 50000)))),
+    )
+    payload = {
+        "ok": True,
+        "peer_id": peer_id,
+        "workspace_id": workspace,
+        "scope_filter": scope_filter,
+        "category_filter": category or None,
+        **audit,
+    }
+    if getattr(args, "json", False):
+        print_json(payload)
+        return 0
+    print("local-memory conflicts (read-only)")
+    print(
+        f"  facts         {audit['facts_scanned']} active"
+        f" | pairs {audit['pairs_scanned']}"
+    )
+    totals = audit["totals"]
+    print(
+        f"  findings      {totals['duplicate']} duplicate"
+        f" | {totals['conflict']} conflict"
+        f" | {totals['review']} review"
+    )
+    if audit["truncated"]:
+        print(
+            f"  truncated     yes (max pairs {audit['max_pairs']}); "
+            "raise --max-pairs for a deeper audit"
+        )
+    if not audit["groups"]:
+        print("  no duplicate or conflicting pairs found")
+        return 0
+    for group in audit["groups"]:
+        print(
+            f"\n{group['kind']} | {group['scope_relation']} | "
+            f"{group['category_relation']} ({group['count']} pairs)"
+        )
+        for pair in group["pairs"]:
+            left = pair["left"]
+            right = pair["right"]
+            print(
+                f"  #{left['id']} [{left['category']} @ "
+                f"{scope_label(left['scope_id'])}] {left['text'][:100]}"
+            )
+            print(
+                f"  #{right['id']} [{right['category']} @ "
+                f"{scope_label(right['scope_id'])}] {right['text'][:100]}"
+            )
+            evidence = pair["evidence"]
+            print(f"    reason: {pair['reason']}")
+            print(
+                f"    evidence: score={evidence['score']:.3f} "
+                f"lexical={evidence['lexical']:.3f} "
+                f"entity={evidence['entity']:.3f} "
+                f"single_value_update={str(evidence['single_value_update']).lower()} "
+                f"negation_flip={str(evidence['negation_flip']).lower()}"
+            )
+    return 0
+
+
 def _compact(args: argparse.Namespace) -> int:
     home = _home()
     config = _config(home)
@@ -2975,6 +3071,7 @@ _SUBCOMMAND_GROUPS = (
             "consolidate",
             "dream",
             "feedback",
+            "conflicts",
         ),
     ),
     (
@@ -3463,6 +3560,49 @@ def register_cli(subparser: Any) -> None:
     )
     _add_output_args(stats)
     stats.set_defaults(func=_stats_overview)
+
+    conflicts = subs.add_parser(
+        "conflicts",
+        help="Audit duplicate and conflicting active facts without writing",
+    )
+    conflicts.add_argument(
+        "--peer",
+        default="local-user",
+        help="peer id to audit (default: local-user)",
+    )
+    _add_workspace_arg(conflicts)
+    conflicts.add_argument(
+        "--scope",
+        default=None,
+        help="exact scope filter (default: audit every scope)",
+    )
+    conflicts.add_argument(
+        "--category",
+        choices=[
+            "user_pref",
+            "project",
+            "tool",
+            "decision",
+            "general",
+            "outcome",
+        ],
+        default="",
+        help="only audit facts in this category",
+    )
+    conflicts.add_argument(
+        "--limit",
+        type=int,
+        default=1000,
+        help="maximum active facts to inspect (default: 1000)",
+    )
+    conflicts.add_argument(
+        "--max-pairs",
+        type=int,
+        default=50000,
+        help="maximum pairs to compare before truncating (default: 50000)",
+    )
+    _add_output_args(conflicts)
+    conflicts.set_defaults(func=_conflicts)
 
     compact = subs.add_parser(
         "compact",

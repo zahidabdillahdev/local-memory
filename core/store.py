@@ -1805,14 +1805,14 @@ class MemoryStore:
                         )
                     old_id = int(old["id"])
 
-                existing = self._conn.execute(
+                existing_rows = self._conn.execute(
                     "SELECT f.id, f.pinned, f.trust_tier, f.category, "
                     "o.outcome_status AS existing_outcome_status "
                     "FROM facts f LEFT JOIN fact_outcomes o ON o.fact_id = f.id "
                     "WHERE f.text = ? "
                     "AND (f.valid_to IS NULL OR f.valid_to > ?) "
                     "AND f.peer_id = ? AND f.workspace_id = ? AND f.scope_id = ? "
-                    "ORDER BY f.id DESC LIMIT 1",
+                    "ORDER BY f.pinned DESC, f.id DESC",
                     (
                         clean,
                         now,
@@ -1820,7 +1820,8 @@ class MemoryStore:
                         str(workspace_id or "hermes"),
                         str(scope_id or ""),
                     ),
-                ).fetchone()
+                ).fetchall()
+                existing = existing_rows[0] if existing_rows else None
                 if existing is not None and old_id is None:
                     existing_id = int(existing["id"])
                     existing_category = str(existing["category"] or "general")
@@ -1878,6 +1879,12 @@ class MemoryStore:
                         if old is not None:
                             old_id = existing_id
                     if not distinct_outcome and not status_conflict:
+                        duplicate_cleanup = self._retire_duplicate_facts_locked(
+                            [int(row["id"]) for row in existing_rows[1:]],
+                            existing_id,
+                            reason="exact duplicate consolidation",
+                            now=now,
+                        )
                         if not bool(existing["pinned"]) or allow_pinned_override:
                             self._conn.execute(
                                 "UPDATE facts SET trust = MIN(1.0, trust + 0.02), "
@@ -1904,6 +1911,8 @@ class MemoryStore:
                             "pinned": bool(existing["pinned"]),
                             "trust_tier": str(existing["trust_tier"] or tier),
                             "outcome_status": outcome_status_norm or None,
+                            "duplicates_retired": duplicate_cleanup["retired"],
+                            "duplicates_kept": duplicate_cleanup["skipped"],
                         }
 
                 if old_id is not None and not outcome_status_norm:
@@ -2258,6 +2267,78 @@ class MemoryStore:
             params.append(str(workspace_id))
         recent_sql += " AND scope_id = ? ORDER BY id DESC LIMIT ?"
         params.extend([str(scope_id or ""), max(1, int(recent_limit))])
+        with self._lock:
+            recent = self._conn.execute(recent_sql, tuple(params)).fetchall()
+        rows.extend(dict(row) for row in recent)
+        seen: set[int] = set()
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            fact_id = int(row.get("id") or 0)
+            if not fact_id or fact_id in seen:
+                continue
+            seen.add(fact_id)
+            result.append(row)
+        return result
+
+    def conflict_boundary_rows(
+        self,
+        text: Any,
+        *,
+        category: str = "general",
+        peer_id: str = "local-user",
+        workspace_id: str = "hermes",
+        scope_id: str = "",
+        lexical_limit: int = 200,
+        recent_limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        """Return cross-scope/category conflict candidates for review.
+
+        The exact scope/category is deliberately not filtered here: callers
+        remove same-boundary rows after inspecting each candidate.  Keeping the
+        query broad lets a scoped write notice a conflicting value in another
+        project without ever auto-superseding it.
+        """
+
+        del category  # category compatibility is decided by ConflictDetector
+        terms = query_terms(text)
+        rows: list[dict[str, Any]] = []
+        if terms:
+            try:
+                lexical = self._fts_search(
+                    terms,
+                    limit=max(1, int(lexical_limit)),
+                    category=None,
+                    peer_id=peer_id,
+                    workspace_id=workspace_id,
+                    all_scopes=True,
+                    include_superseded=False,
+                )
+            except sqlite3.OperationalError:
+                lexical = self._like_search(
+                    terms,
+                    limit=max(1, int(lexical_limit)),
+                    category=None,
+                    peer_id=peer_id,
+                    workspace_id=workspace_id,
+                    all_scopes=True,
+                    include_superseded=False,
+                )
+            rows.extend(dict(row) for row in lexical)
+        recent_sql = (
+            "SELECT id, category, peer_id, workspace_id, scope_id, text, keywords, "
+            "importance, confidence, trust, source, valid_to, superseded_by, "
+            "supersede_reason, created_at, updated_at, last_recalled_at, recall_count "
+            "FROM facts WHERE (valid_to IS NULL OR valid_to > ?)"
+        )
+        params: list[Any] = [utc_now()]
+        if peer_id:
+            recent_sql += " AND peer_id = ?"
+            params.append(str(peer_id))
+        if workspace_id:
+            recent_sql += " AND workspace_id = ?"
+            params.append(str(workspace_id))
+        recent_sql += " ORDER BY id DESC LIMIT ?"
+        params.append(max(1, int(recent_limit)))
         with self._lock:
             recent = self._conn.execute(recent_sql, tuple(params)).fetchall()
         rows.extend(dict(row) for row in recent)
@@ -5407,6 +5488,115 @@ class MemoryStore:
             rows = self._conn.execute(sql, tuple(params)).fetchall()
         return self._decorate_outcomes([dict(row) for row in rows])
 
+    def _retire_duplicate_facts_locked(
+        self,
+        old_ids: Sequence[int],
+        new_id: int,
+        *,
+        reason: str,
+        now: str | None = None,
+    ) -> dict[str, Any]:
+        """Retire every exact duplicate inside the caller's transaction."""
+
+        canonical_id = int(new_id)
+        now = str(now or utc_now())
+        clean_reason = redact_secrets(str(reason or "duplicate consolidation"))[:500]
+        retired: list[int] = []
+        skipped: list[dict[str, Any]] = []
+        for old_id in [int(item) for item in old_ids if int(item) != canonical_id]:
+            row = self._conn.execute(
+                "SELECT text, pinned FROM facts "
+                "WHERE id = ? AND (valid_to IS NULL OR valid_to > ?)",
+                (old_id, now),
+            ).fetchone()
+            if row is None:
+                skipped.append({"id": old_id, "reason": "not_active"})
+                continue
+            if bool(row["pinned"]):
+                skipped.append({"id": old_id, "reason": "pinned"})
+                continue
+            changed = self._conn.execute(
+                "UPDATE facts SET valid_to = ?, superseded_by = ?, "
+                "supersede_reason = ?, superseded_at = ?, updated_at = ? "
+                "WHERE id = ? AND (valid_to IS NULL OR valid_to > ?)",
+                (now, canonical_id, clean_reason, now, now, old_id, now),
+            )
+            if changed.rowcount != 1:
+                skipped.append({"id": old_id, "reason": "raced"})
+                continue
+            self._repoint_links_locked(
+                old_id,
+                canonical_id,
+                retire_at=now,
+                now=now,
+            )
+            self._conn.execute(
+                """
+                INSERT INTO fact_history
+                    (fact_id, action, old_text, new_text, created_at, metadata)
+                VALUES (?, 'supersede', ?, NULL, ?, ?)
+                """,
+                (
+                    old_id,
+                    row["text"],
+                    now,
+                    json.dumps(
+                        {
+                            "reason": clean_reason,
+                            "superseded_by": canonical_id,
+                            "duplicate_cleanup": True,
+                        },
+                        ensure_ascii=False,
+                    ),
+                ),
+            )
+            retired.append(old_id)
+        return {"retired": retired, "skipped": skipped}
+
+    def retire_duplicate_facts(
+        self,
+        old_ids: Sequence[int],
+        new_id: int,
+        *,
+        reason: str = "duplicate consolidation",
+    ) -> dict[str, Any]:
+        """Retire all exact duplicates for ``new_id`` in one transaction."""
+
+        canonical_id = int(new_id)
+        now = utc_now()
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                canonical = self._conn.execute(
+                    "SELECT id, pinned FROM facts "
+                    "WHERE id = ? AND (valid_to IS NULL OR valid_to > ?)",
+                    (canonical_id, now),
+                ).fetchone()
+                if canonical is None:
+                    self._conn.rollback()
+                    return {
+                        "status": "not_found",
+                        "id": canonical_id,
+                        "retired": [],
+                        "skipped": [],
+                    }
+                result = self._retire_duplicate_facts_locked(
+                    old_ids,
+                    canonical_id,
+                    reason=reason,
+                    now=now,
+                )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return {
+            "status": "retired",
+            "id": canonical_id,
+            "superseded_by": canonical_id,
+            **result,
+        }
+
     def supersede_fact(
         self,
         old_id: int,
@@ -8483,6 +8673,8 @@ class ReadOnlyStore:
     scope_stats = MemoryStore.scope_stats
     _fts_identity_counts = MemoryStore._fts_identity_counts
     _fill_scope_facts = MemoryStore._fill_scope_facts
+    _decorate_outcomes = MemoryStore._decorate_outcomes
+    list_active_facts = MemoryStore.list_active_facts
 
     def close(self) -> None:
         self._conn.close()

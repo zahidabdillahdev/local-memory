@@ -83,6 +83,7 @@ class CLITests(unittest.TestCase):
         positions = [help_text.index(heading) for heading in headings]
         self.assertEqual(positions, sorted(positions))
         self.assertIn("stats", help_text)
+        self.assertIn("conflicts", help_text)
         for line in (
             "Guide:",
             "  Start with 'hermes local-memory doctor' to verify your runtime and database, or open 'hermes local-memory tui' for an interactive view.",
@@ -355,6 +356,49 @@ class CLITests(unittest.TestCase):
         finally:
             store.close()
         self.assertEqual(remaining, [])
+
+    def test_conflicts_json_and_human_are_read_only(self) -> None:
+        store = MemoryStore(self.home / "local_memory.db")
+        try:
+            store.add_fact(
+                "Aku pakai model Qwen3 Embedding",
+                category="tool",
+                scope_id="git:alpha",
+            )
+            store.add_fact(
+                "Aku pakai model BGE-M3",
+                category="tool",
+                scope_id="git:alpha",
+            )
+            store.add_fact(
+                "User suka kopi tanpa gula",
+                category="project",
+                scope_id="git:alpha",
+            )
+        finally:
+            store.close()
+        code, payload = self._run("conflicts", "--json")
+        self.assertEqual(code, 0)
+        data = json.loads(payload)
+        self.assertTrue(data["read_only"])
+        self.assertEqual(data["totals"]["duplicate"], 1)
+        self.assertGreaterEqual(data["totals"]["conflict"], 1)
+        groups = {
+            (group["kind"], group["scope_relation"], group["category_relation"])
+            for group in data["groups"]
+        }
+        self.assertIn(("duplicate", "cross_scope", "cross_category"), groups)
+        code, human = self._run("conflicts")
+        self.assertEqual(code, 0)
+        self.assertIn("local-memory conflicts (read-only)", human)
+        self.assertIn("duplicate", human)
+        self.assertIn("conflict", human)
+        store = MemoryStore(self.home / "local_memory.db")
+        try:
+            facts = store.list_active_facts(all_scopes=True)
+        finally:
+            store.close()
+        self.assertEqual(len(facts), 4)
 
     def test_health_is_human_and_json(self) -> None:
         code, human = self._run("health")
