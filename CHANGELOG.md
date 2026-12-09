@@ -51,6 +51,20 @@ Release polish for the CLI, TUI, and time-bound facts. SQLite schema remains
 
 ## [Unreleased]
 
+### Multi-model local embeddings
+
+- Added tested local Hugging Face profiles for Qwen3, BGE small/base/M3,
+  Snowflake Arctic, Nomic v1.5/v2-MoE, and multilingual E5, with model-aware
+  query/document prompts, manual prefixes, MRL truncation, and a generic
+  fallback.
+- Local embeddings now default to float32 on CPU, expose opt-in
+  `embedding_trust_remote_code`, validate incomplete Hugging Face caches and
+  CPU float16 in doctor, and support `reindex --force --all-models` cleanup.
+- Setup and configuration labels are generic local-Hugging-Face paths while
+  keeping `qwen`/`qwen3` aliases compatible; README and configuration docs list
+  the tested ungated models.
+
+
 ### Phase 3: documentation and invariants polish
 
 - README and README.zh-CN now document session inspection and hard deletion,

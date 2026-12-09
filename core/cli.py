@@ -1410,6 +1410,11 @@ def _setup(args: argparse.Namespace) -> int:
             base_url=str(args.base_url or ""),
             api_key_env=str(args.api_key_env or ""),
             dimensions=args.dimensions,
+            dtype=str(getattr(args, "dtype", "") or ""),
+            max_seq_length=getattr(args, "max_seq_length", None),
+            trust_remote_code=bool(
+                getattr(args, "trust_remote_code", False)
+            ),
         )
     except ValueError as exc:
         print(f"local-memory setup: {exc}", file=sys.stderr)
@@ -1448,18 +1453,20 @@ def _setup(args: argparse.Namespace) -> int:
         ]
         if missing and not args.yes:
             print(
-                "local-memory setup: local Qwen3 needs the optional embedding "
-                "stack (torch, transformers, sentence-transformers, numpy). "
-                "Install it with `pip install 'hermes-local-memory[embeddings]'`, "
-                "then re-run with --yes. FTS5-only remains available without it.",
+                "local-memory setup: local Hugging Face embeddings need the "
+                "optional embedding stack (torch, transformers, "
+                "sentence-transformers, numpy). Install it with "
+                "`pip install 'hermes-local-memory[embeddings]'`, then re-run "
+                "with --yes. FTS5-only remains available without it.",
                 file=sys.stderr,
             )
             return 2
         print(
-            "local-memory setup: local Qwen3 uses "
-            "Qwen/Qwen3-Embedding-0.6B (~1.2 GB download, Apache-2.0), "
-            "cached under the Hugging Face cache. The model is loaded only "
-            "when semantic recall is used.",
+            "local-memory setup: local Hugging Face embeddings use "
+            f"{updates.get('embedding_model')} "
+            f"({updates.get('embedding_dimensions')} dimensions), cached under "
+            "the Hugging Face cache. The model is loaded only when semantic "
+            "recall is used; predownload gated or offline models separately.",
             file=sys.stderr,
         )
 
@@ -1529,7 +1536,10 @@ def _reindex(args: argparse.Namespace) -> int:
         cleared = 0
         if args.force:
             owner_type = {"facts": "fact", "summaries": "summary"}.get(args.target)
-            cleared = index.clear(owner_type=owner_type)
+            if getattr(args, "all_models", False):
+                cleared = index.clear_all_models(owner_type=owner_type)
+            else:
+                cleared = index.clear(owner_type=owner_type)
         result = index.backfill(
             target=args.target,
             batch_size=max(1, min(128, int(args.batch_size))),
@@ -3225,7 +3235,7 @@ def register_cli(subparser: Any) -> None:
 
     setup = subs.add_parser(
         "setup",
-        help="Choose FTS5-only, BYOK OpenAI-compatible, or local Qwen3 embeddings",
+        help="Choose FTS5-only, BYOK OpenAI-compatible, or local Hugging Face embeddings",
     )
     setup.add_argument(
         "--embedding",
@@ -3247,6 +3257,23 @@ def register_cli(subparser: Any) -> None:
     setup.add_argument("--api-key-env", default="")
     setup.add_argument("--dimensions", type=int, default=None)
     setup.add_argument(
+        "--dtype",
+        default="",
+        choices=["", "auto", "float16", "bfloat16", "float32"],
+        help="Local model dtype; auto uses float32 on CPU.",
+    )
+    setup.add_argument(
+        "--max-seq-length",
+        type=int,
+        default=None,
+        help="Maximum local embedding input tokens.",
+    )
+    setup.add_argument(
+        "--trust-remote-code",
+        action="store_true",
+        help="Allow custom Hugging Face model code; opt-in and model-specific.",
+    )
+    setup.add_argument(
         "--yes",
         action="store_true",
         help="save without prompting, even if the key or packages are not detected",
@@ -3259,6 +3286,14 @@ def register_cli(subparser: Any) -> None:
         "--target", choices=["all", "facts", "summaries"], default="all"
     )
     reindex.add_argument("--batch-size", type=int, default=32)
+    reindex.add_argument(
+        "--all-models",
+        action="store_true",
+        help=(
+            "with --force, clear vectors for every model before re-embedding "
+            "the active model"
+        ),
+    )
     reindex.add_argument(
         "--force",
         action="store_true",

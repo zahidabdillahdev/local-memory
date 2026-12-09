@@ -47,6 +47,8 @@ EXPECTED_SCHEMA_VERSION = 21
 MIN_PYTHON = (3, 10)
 MIN_RICH = "13.7"
 MIN_TEXTUAL = "0.86"
+MIN_TRANSFORMERS = "4.51.0"
+MIN_SENTENCE_TRANSFORMERS = "5.0.0"
 
 OK = "ok"
 WARN = "warn"
@@ -597,6 +599,51 @@ def _model_cache_exists(cache_dir: Path, model: str) -> tuple[bool, Path]:
         return False, model_dir
 
 
+def _model_cache_health(
+    cache_dir: Path, model: str
+) -> dict[str, Any]:
+    """Inspect cache presence plus weight completeness.
+
+    A directory alone is not enough: interrupted Hugging Face downloads leave
+    ``.incomplete`` blobs and missing/broken snapshot symlinks.
+    """
+
+    exists, model_dir = _model_cache_exists(cache_dir, model)
+    health: dict[str, Any] = {
+        "exists": exists,
+        "model_dir": str(model_dir),
+        "weights_complete": False,
+        "missing_weights": True,
+        "incomplete_files": [],
+        "weight_files": [],
+    }
+    if not exists:
+        return health
+    weight_paths: list[Path] = []
+    incomplete: list[str] = []
+    try:
+        for path in model_dir.rglob("*"):
+            name = path.name
+            if name.endswith(".incomplete"):
+                incomplete.append(str(path))
+            elif name.endswith((".safetensors", ".bin")):
+                weight_paths.append(path)
+    except OSError:
+        pass
+    valid_weights: list[str] = []
+    for path in weight_paths:
+        try:
+            if path.is_file() and path.stat().st_size > 0:
+                valid_weights.append(str(path))
+        except OSError:
+            continue
+    health["incomplete_files"] = sorted(incomplete)
+    health["weight_files"] = sorted(valid_weights)
+    health["missing_weights"] = not bool(valid_weights)
+    health["weights_complete"] = bool(valid_weights) and not incomplete
+    return health
+
+
 def _reachability(url: str, *, timeout: float = 1.0) -> tuple[bool, str]:
     parsed = urlparse(url)
     if not parsed.scheme or not parsed.hostname:
@@ -729,13 +776,21 @@ def _embedding_status(
         if missing:
             return "missing_dependencies", details
         cache = _hf_cache_dir(config, None)
-        exists, model_dir = _model_cache_exists(cache, model)
-        details["model_cache"] = str(model_dir)
-        details["model_cache_exists"] = exists
-        if not exists and str(config.get("embedding_local_files_only", True)).strip().lower() in {
-            "1", "true", "yes", "on",
-        }:
-            return "missing_dependencies", details
+        health = _model_cache_health(cache, model)
+        details.update(
+            {
+                "model_cache": health["model_dir"],
+                "model_cache_exists": health["exists"],
+                "model_weights_complete": health["weights_complete"],
+                "model_missing_weights": health["missing_weights"],
+                "model_incomplete_files": len(health["incomplete_files"]),
+            }
+        )
+        local_only = str(
+            config.get("embedding_local_files_only", True)
+        ).strip().lower() in {"1", "true", "yes", "on"}
+        if not health["weights_complete"] and local_only:
+            return "incomplete_model_cache", details
         return "ready", details
 
     key_env = str(config.get("embedding_api_key_env") or "").strip()
@@ -782,6 +837,10 @@ def _embedding_checks(
         "fts_only": (OK, "FTS5/BM25 only; no embedding download required"),
         "ready": (OK, "Embedding provider is configured and ready"),
         "missing_dependencies": (FAIL, "Embedding dependencies or local model cache are missing"),
+        "incomplete_model_cache": (
+            FAIL,
+            "Local model cache is incomplete; finish the Hugging Face download",
+        ),
         "missing_api_key": (FAIL, "Embedding API key is not set"),
         "dimension_mismatch": (
             FAIL,
@@ -1027,12 +1086,14 @@ def _embedding_detail_checks(
                 "transformers",
                 pip_name="transformers",
                 label="Transformers",
+                minimum=MIN_TRANSFORMERS,
                 category="Embedding Provider",
             ),
             _check_package(
                 "sentence_transformers",
                 pip_name="sentence-transformers",
                 label="Sentence Transformers",
+                minimum=MIN_SENTENCE_TRANSFORMERS,
                 category="Embedding Provider",
             ),
             _check_package(
@@ -1044,27 +1105,69 @@ def _embedding_detail_checks(
         ]
         cache = _hf_cache_dir(config, cache_dir)
         model = str(config.get("embedding_model") or "text-embedding-3-small")
-        exists, model_dir = _model_cache_exists(cache, model)
+        health = _model_cache_health(cache, model)
         local_only = str(
             config.get("embedding_local_files_only", True)
         ).strip().lower() in {"1", "true", "yes", "on"}
-        status = OK if exists else (FAIL if local_only else WARN)
+        complete = bool(health["weights_complete"])
+        status = OK if complete else (FAIL if local_only else WARN)
+        if not health["exists"]:
+            message = f"{model} cache not found"
+        elif health["missing_weights"]:
+            message = f"{model} cache has no complete weight files"
+        elif health["incomplete_files"]:
+            message = (
+                f"{model} cache has {len(health['incomplete_files'])} "
+                "incomplete download file(s)"
+            )
+        else:
+            message = f"{model} cache found"
         checks.append(
             Check(
                 id="embedding:model-cache",
                 category="Embedding Provider",
                 name="Local model cache",
                 status=status,
-                message=(
-                    f"{model} cache found"
-                    if exists
-                    else f"{model} cache not found"
-                ),
+                message=message,
                 details={
                     "model": model,
                     "cache_dir": str(cache),
-                    "model_dir": str(model_dir),
+                    "model_dir": health["model_dir"],
                     "local_files_only": local_only,
+                    "model_cache_exists": health["exists"],
+                    "model_weights_complete": complete,
+                    "model_missing_weights": health["missing_weights"],
+                    "model_incomplete_files": len(health["incomplete_files"]),
+                    "model_weight_files": len(health["weight_files"]),
+                },
+                repairable=False,
+            )
+        )
+        dtype = str(config.get("embedding_dtype") or "auto").strip().lower()
+        device = str(config.get("embedding_device") or "mps").strip().lower()
+        effective_dtype = (
+            "float32" if dtype in {"", "auto", "default"} and device == "cpu"
+            else dtype
+        )
+        dtype_ok = not (
+            device == "cpu" and effective_dtype in {"float16", "fp16", "half"}
+        )
+        checks.append(
+            Check(
+                id="embedding:dtype",
+                category="Embedding Provider",
+                name="Local embedding dtype",
+                status=OK if dtype_ok else FAIL,
+                message=(
+                    f"{effective_dtype or 'auto'} on {device}"
+                    if dtype_ok
+                    else "float16 is not supported for CPU inference; use "
+                    "float32 or bfloat16"
+                ),
+                details={
+                    "device": device,
+                    "dtype": dtype or "auto",
+                    "effective_dtype": effective_dtype or "auto",
                 },
                 repairable=False,
             )

@@ -135,7 +135,7 @@ hermes plugins validate /path/to/local-memory --json
 |---|---|---|---|---|
 | **零下载**<br/>FTS5 + 时序 + 图谱 | 0 MB | 无 | ✅ 100% | 默认模式：快速、私密的词法 + 图谱召回，零配置。 |
 | **BYOK OpenAI 兼容**<br/>`/v1/embeddings` | 0 MB | 你的服务商密钥 | ❌（需要端点） | 使用 OpenRouter、OpenAI、Gemini、Voyage、Cohere、Jina、Mistral、Together 或本地 Ollama 的语义召回；也支持任何 OpenAI 兼容端点。 |
-| **本地离线向量**<br/>可选 Qwen3 模型 | 模型下载 | 无 | ✅ 100% | 词法召回不够时的完全离线语义搜索。 |
+| **本地离线向量**<br/>可选 Hugging Face 模型 | 模型下载 | 无 | ✅ 100% | 词法召回不够时的完全离线语义搜索。 |
 
 `none` 表示仅 FTS5：完全不会调用 embedding 端点。随时可用
 `hermes local-memory setup` 切换模式；已有事实和历史保持不变。

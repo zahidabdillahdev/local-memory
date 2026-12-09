@@ -67,8 +67,8 @@ _REMOTE = ProviderFieldOption(
 )
 _LOCAL = ProviderFieldOption(
     "huggingface",
-    "Local Qwen3",
-    "Qwen3-Embedding-0.6B via sentence-transformers; optional download",
+    "Local Hugging Face",
+    "Any sentence-transformers model; tested ungated models are documented",
 )
 _BYTEPLUS = ProviderFieldOption(
     "byteplus",
@@ -169,7 +169,35 @@ CONFIG_SCHEMA = ProviderConfigSchema(
             label="Dimensions",
             kind=KIND_NUMBER,
             default="0",
-            description="0 lets the endpoint decide. Mismatch falls back to FTS5.",
+            description=(
+                "0 uses the model profile/native width. MRL models truncate "
+                "when this is smaller than native."
+            ),
+            group="Embeddings",
+        ),
+        ProviderField(
+            key="embedding_dtype",
+            label="Local dtype",
+            kind=KIND_SELECT,
+            default="auto",
+            options=(
+                ProviderFieldOption("auto", "Auto", "float32 on CPU"),
+                ProviderFieldOption("float32", "float32", "Safest CPU choice"),
+                ProviderFieldOption("bfloat16", "bfloat16", "Ampere+/CPU friendly"),
+                ProviderFieldOption("float16", "float16", "GPU/MPS only"),
+            ),
+            description="Local model dtype. Auto selects float32 on CPU.",
+            group="Embeddings",
+        ),
+        ProviderField(
+            key="embedding_trust_remote_code",
+            label="Trust remote code",
+            kind=KIND_BOOL,
+            default="false",
+            description=(
+                "Allow custom Hugging Face model code. Opt-in; review the "
+                "model repository before enabling."
+            ),
             group="Embeddings",
         ),
         ProviderField(

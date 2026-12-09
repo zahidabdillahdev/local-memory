@@ -108,6 +108,42 @@ fallback reason. Dimensions are fingerprinted: changing models is safe, and any
 mismatch points to `hermes local-memory reindex --force` while preserving facts,
 history, and links.
 
+### Optional: local Hugging Face embeddings
+
+`local-memory` supports ungated, open-weight SentenceTransformers models. The
+model profile supplies the native vector width, context cap, and query/document
+prompt or prefix; dimensions can be reduced only for MRL-capable profiles.
+
+```bash
+hermes local-memory setup --embedding=huggingface \
+  --model=BAAI/bge-small-en-v1.5 --dimensions=384 --dtype=float32 --yes
+hermes local-memory reindex --force
+```
+
+Tested in the isolated `sbx` CPU environment:
+
+| Model | Dim | Native context | Prompt/prefix behavior |
+|---|---:|---:|---|
+| `Qwen/Qwen3-Embedding-0.6B` | 1024 | 32K | `query` prompt; empty document prompt |
+| `BAAI/bge-small-en-v1.5` | 384 | 512 | Empty prompts; optional query instruction |
+| `BAAI/bge-base-en-v1.5` | 768 | 512 | Empty prompts; optional query instruction |
+| `BAAI/bge-m3` | 1024 | 8192 | Empty prompts; dense path only |
+| `Snowflake/snowflake-arctic-embed-l-v2.0` | 1024 | 8192 | `query` prompt; empty document prompt |
+| `nomic-ai/nomic-embed-text-v1.5` | 768 | 8192 | `search_query: ` / `search_document: ` prefixes; MRL |
+| `nomic-ai/nomic-embed-text-v2-moe` | 768 | 512 | `query` / `passage` prompts (with prefix fallback); MRL |
+| `intfloat/multilingual-e5-small` | 384 | 512 | `query: ` / `passage: ` prefixes |
+
+All listed models are ungated and MIT/Apache-2.0 licensed. `embedding_dtype:
+auto` selects float32 on CPU and float16 on MPS; use `float32` for CPU-only
+hosts. `embedding_trust_remote_code` is off by default and must be enabled
+explicitly for models that require custom code.
+
+Changing models is supported, but old-model vectors are scoped by model and are
+ignored by the new model. Use `reindex --force --all-models` to clear every
+stored model’s vectors before rebuilding the active model, or use a temporary
+database when evaluating models side by side. The full model matrix and prompt
+rules are in [docs/configuration.md](docs/configuration.md).
+
 ## Checkout Development Setup
 
 Use an isolated checkout and virtual environment; never point tests at a live
@@ -143,7 +179,7 @@ suite never touches a real profile database.
 |---|---|---|---|---|
 | **Zero-Download**<br/>FTS5 + temporal + graph | 0 MB | 0 | ✅ 100% | Default. Fast, private lexical + graph recall with zero setup. |
 | **BYOK OpenAI-Compatible**<br/>`/v1/embeddings` | 0 MB | Your provider key | ❌ (needs endpoint) | Semantic recall with OpenRouter, OpenAI, Gemini, Voyage, Cohere, Jina, Mistral, Together, or local Ollama. Any OpenAI-compatible endpoint also works. |
-| **Local Offline Embeddings**<br/>optional Qwen3 model | Model download | 0 | ✅ 100% | Fully air-gapped semantic search when lexical recall is not enough. |
+| **Local Offline Embeddings**<br/>optional Hugging Face model | Model download | 0 | ✅ 100% | Fully air-gapped semantic search when lexical recall is not enough. |
 
 `none` means FTS5-only: no embedding endpoint is called at all. Switch modes at
 any time with `hermes local-memory setup`; existing facts and history are

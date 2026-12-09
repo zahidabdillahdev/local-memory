@@ -6783,7 +6783,7 @@ class LocalMemoryProvider(MemoryProvider):
                 "key": "embedding_provider",
                 "description": (
                     "none (FTS5 only), openai_compatible (BYOK HTTP), "
-                    "huggingface (local Qwen3), byteplus, or hash."
+                    "huggingface (local model), byteplus, or hash."
                 ),
                 "type": "text",
                 "default": "none",
@@ -6940,9 +6940,21 @@ class LocalMemoryProvider(MemoryProvider):
             },
             {
                 "key": "embedding_dtype",
-                "description": "Local Hugging Face dtype: float16, bfloat16, or float32.",
+                "description": (
+                    "Local Hugging Face dtype: auto, float32, bfloat16, or "
+                    "float16. Auto uses float32 on CPU."
+                ),
                 "type": "text",
-                "default": "float16",
+                "default": "auto",
+            },
+            {
+                "key": "embedding_trust_remote_code",
+                "description": (
+                    "Allow custom Hugging Face model code. Opt-in; review the "
+                    "repository before enabling."
+                ),
+                "type": "boolean",
+                "default": False,
             },
             {
                 "key": "embedding_max_seq_length",
@@ -6960,7 +6972,7 @@ class LocalMemoryProvider(MemoryProvider):
             },
             {
                 "key": "embedding_query_prompt",
-                "description": "sentence-transformers query prompt: query for Qwen instruction, empty for none.",
+                "description": "Optional legacy query prompt override; empty uses the model profile.",
                 "type": "text",
                 "default": "query",
             },
@@ -7173,6 +7185,9 @@ class LocalMemoryProvider(MemoryProvider):
                 "embedding_device": config["embedding_device"],
                 "embedding_dtype": config["embedding_dtype"],
                 "embedding_max_seq_length": config["embedding_max_seq_length"],
+                "embedding_trust_remote_code": config[
+                    "embedding_trust_remote_code"
+                ],
                 "embedding_local_files_only": config["embedding_local_files_only"],
                 "embedding_query_prompt": config["embedding_query_prompt"],
                 "embedding_local_batch_size": config["embedding_local_batch_size"],

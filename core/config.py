@@ -25,6 +25,19 @@ CONFIG_FILENAME = "local_memory.json"
 QWEN3_MODEL = "Qwen/Qwen3-Embedding-0.6B"
 QWEN3_DIMENSIONS = 1024
 
+try:  # Re-export the registry for callers that discover models via config.
+    from .embeddings import (
+        LOCAL_EMBEDDING_PROFILES,
+        LocalEmbeddingProfile,
+        resolve_local_embedding_profile,
+    )
+except ImportError:  # direct import from the plugin directory
+    from core.embeddings import (
+        LOCAL_EMBEDDING_PROFILES,
+        LocalEmbeddingProfile,
+        resolve_local_embedding_profile,
+    )
+
 
 def embedding_setup_values(
     mode: str,
@@ -34,6 +47,9 @@ def embedding_setup_values(
     base_url: str = "",
     api_key_env: str = "",
     dimensions: int | None = None,
+    dtype: str = "",
+    max_seq_length: int | None = None,
+    trust_remote_code: bool = False,
 ) -> dict[str, Any]:
     """Return config updates for one of the three supported embedding modes.
 
@@ -46,12 +62,14 @@ def embedding_setup_values(
             EMBEDDING_PRESETS,
             normalize_embedding_preset,
             normalize_embedding_provider,
+            resolve_local_embedding_profile,
         )
     except ImportError:  # direct import from the plugin directory
         from core.embeddings import (
             EMBEDDING_PRESETS,
             normalize_embedding_preset,
             normalize_embedding_provider,
+            resolve_local_embedding_profile,
         )
 
     normalized = str(mode or "").strip().lower()
@@ -63,15 +81,31 @@ def embedding_setup_values(
         }
 
     if normalized in {"huggingface", "local", "local_hf", "qwen", "qwen3"}:
+        resolved_model = model or QWEN3_MODEL
+        profile = resolve_local_embedding_profile(resolved_model)
+        resolved_dimensions = (
+            int(dimensions)
+            if dimensions is not None
+            else int(profile.dimensions or 0)
+        )
         updates: dict[str, Any] = {
             "semantic_recall": True,
             "embedding_provider": "huggingface",
             "embedding_preset": "",
-            "embedding_model": model or QWEN3_MODEL,
-            "embedding_dimensions": int(dimensions) if dimensions else QWEN3_DIMENSIONS,
+            "embedding_model": resolved_model,
+            "embedding_dimensions": resolved_dimensions,
             "embedding_base_url": "",
             "embedding_api_key_env": "",
+            "embedding_trust_remote_code": bool(trust_remote_code),
         }
+        if max_seq_length is not None:
+            updates["embedding_max_seq_length"] = max(
+                128, min(32768, int(max_seq_length))
+            )
+        elif profile.max_seq_length:
+            updates["embedding_max_seq_length"] = int(profile.max_seq_length)
+        if dtype:
+            updates["embedding_dtype"] = str(dtype).strip().lower()
         return updates
 
     if normalized not in {
@@ -249,12 +283,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "embedding_instruction_target_modality": "text",
     "embedding_query_prefix": "",
     "embedding_device": "mps",
-    "embedding_dtype": "float16",
+    "embedding_dtype": "auto",
     "embedding_max_seq_length": 1024,
     "embedding_local_files_only": True,
-    "embedding_query_prompt": "query",
+    "embedding_query_prompt": "",
     "embedding_local_batch_size": 8,
     "embedding_attn_implementation": "sdpa",
+    "embedding_trust_remote_code": False,
     "embedding_failure_threshold": 3,
     "embedding_cooldown_seconds": 300,
     # Phase 2A: LLM extraction.  Off by default; enable per profile.
@@ -623,7 +658,7 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
         str(config.get("embedding_device") or "mps").strip().lower() or "mps"
     )
     result["embedding_dtype"] = (
-        str(config.get("embedding_dtype") or "float16").strip().lower() or "float16"
+        str(config.get("embedding_dtype") or "auto").strip().lower() or "auto"
     )
     try:
         result["embedding_max_seq_length"] = max(
@@ -639,9 +674,7 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
         config.get("embedding_local_files_only"), True
     )
     result["embedding_query_prompt"] = str(
-        config.get("embedding_query_prompt", "query")
-        if config.get("embedding_query_prompt", "query") is not None
-        else "query"
+        config.get("embedding_query_prompt") or ""
     ).strip()
     try:
         result["embedding_local_batch_size"] = max(
@@ -653,6 +686,9 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
     result["embedding_attn_implementation"] = (
         str(config.get("embedding_attn_implementation") or "sdpa").strip()
         or "sdpa"
+    )
+    result["embedding_trust_remote_code"] = _coerce_bool(
+        config.get("embedding_trust_remote_code"), False
     )
     try:
         result["embedding_failure_threshold"] = max(
@@ -985,8 +1021,11 @@ def save_user_config_keys(
 __all__ = [
     "CONFIG_FILENAME",
     "DEFAULT_CONFIG",
+    "LOCAL_EMBEDDING_PROFILES",
+    "LocalEmbeddingProfile",
     "QWEN3_DIMENSIONS",
     "QWEN3_MODEL",
+    "resolve_local_embedding_profile",
     "embedding_setup_values",
     "normalize_preset_config",
     "_coerce_bool",

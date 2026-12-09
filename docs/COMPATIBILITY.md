@@ -16,7 +16,7 @@ tests. Existing databases open and upgrade in place with zero data loss.
 | SQLite | Python stdlib SQLite with FTS5 | No server, extension, or ORM. |
 | macOS | Apple Silicon and Intel | Default local device is `mps` with CPU fallback. |
 | Linux | x86_64 and arm64 | CPU local embeddings. |
-| Embeddings | FTS5-only, OpenAI-compatible, local Hugging Face Qwen3 | Optional; see `README.md`. |
+| Embeddings | FTS5-only, OpenAI-compatible, local Hugging Face models (Qwen3, BGE, Arctic, Nomic, E5) | Optional; see `README.md` and `docs/configuration.md`. |
 | Schema | v21 | v18 -> v19 -> v20 -> v21 chain is covered by migration tests. |
 
 ## Hermes hook behavior

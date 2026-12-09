@@ -175,30 +175,72 @@ Ollama/LM Studio are keyless. A 4xx/5xx/network failure, an unset key, or the
 interactive deadline falls back to FTS5 + temporal + graph without crashing;
 the reason is visible in `trace` and `quality`.
 
-### Local Qwen3
+### Local Hugging Face embeddings
+
+Local models are ungated, open-weight SentenceTransformers checkpoints. The
+model profile supplies the native dimension, context cap, and prompt/prefix
+format. A generic fallback works for arbitrary Hugging Face models, but its
+performance is unverified.
+
+```bash
+hermes local-memory setup --embedding=huggingface \
+  --model=BAAI/bge-small-en-v1.5 --dimensions=384 --dtype=float32 --yes
+hermes local-memory reindex --force
+```
+
+Config shape:
 
 ```json
 {
   "semantic_recall": true,
   "embedding_provider": "huggingface",
-  "embedding_model": "Qwen/Qwen3-Embedding-0.6B",
-  "embedding_dimensions": 1024,
-  "embedding_device": "mps",
-  "embedding_dtype": "float16",
+  "embedding_model": "BAAI/bge-small-en-v1.5",
+  "embedding_dimensions": 384,
+  "embedding_device": "cpu",
+  "embedding_dtype": "auto",
+  "embedding_max_seq_length": 512,
   "embedding_local_files_only": true,
+  "embedding_trust_remote_code": false,
   "embedding_local_batch_size": 8
 }
 ```
 
-The local embedding stack (`torch`, `transformers`, `sentence-transformers`,
-`numpy`) is part of the plugin's base dependencies, so
-`hermes plugins enable local-memory` installs it into the Hermes runtime
-environment. CI installs the project without dependencies and adds only the
-lightweight test tools, avoiding CUDA wheel downloads during release checks.
-Use `embedding_device: "cpu"` and `embedding_dtype: "float32"` on machines
-without Apple Silicon. The model is loaded from the local Hugging Face cache
-when `embedding_local_files_only` is true; setup never triggers a silent
-download.
+`embedding_dtype: auto` resolves to float32 on CPU and float16 on MPS. Use
+float32 explicitly on CPU-only hosts. `embedding_trust_remote_code` defaults to
+false; enable it only after reviewing a model repository that requires custom
+code.
+
+#### Tested model profiles
+
+| Model | Dimensions | Native context | Prompt / prefix | Notes |
+|---|---:|---:|---|---|
+| `Qwen/Qwen3-Embedding-0.6B` | 1024 | 32K | `query` prompt | Multilingual; instruction-aware |
+| `BAAI/bge-small-en-v1.5` | 384 | 512 | none | English; fast CPU baseline |
+| `BAAI/bge-base-en-v1.5` | 768 | 512 | none | English; optional query instruction |
+| `BAAI/bge-m3` | 1024 | 8192 | none | Multilingual; dense vectors only in this plugin |
+| `Snowflake/snowflake-arctic-embed-l-v2.0` | 1024 | 8192 | `query` prompt | Multilingual long context |
+| `nomic-ai/nomic-embed-text-v1.5` | 768 | 8192 | `search_query: ` / `search_document: ` | MRL; custom code may require trust flag on older stacks |
+| `nomic-ai/nomic-embed-text-v2-moe` | 768 | 512 | `query` / `passage` prompts; prefixes as fallback | MRL; custom code may require trust flag on older stacks |
+| `intfloat/multilingual-e5-small` | 384 | 512 | `query: ` / `passage: ` | Multilingual; tiny |
+
+All listed models are ungated. The plugin does not load GGUF artifacts directly;
+use a GGUF-capable server and the OpenAI-compatible provider if needed.
+
+#### Multi-model switching and cleanup
+
+Vectors are keyed by model in `embeddings`; changing models does not rewrite
+facts, history, or links. Old-model vectors are ignored by the active model.
+`reindex --force` clears only the active model. To clear every stored model’s
+vectors before rebuilding the active model:
+
+```bash
+hermes local-memory reindex --force --all-models
+```
+
+For evaluating models side by side, use a temporary `HERMES_HOME` and database
+per model so old vectors and fingerprints cannot interfere. `doctor` now flags
+incomplete Hugging Face downloads (`.incomplete` files or missing weight blobs)
+and CPU float16 configurations.
 
 ### BytePlus ModelArk (legacy multimodal)
 
@@ -224,10 +266,10 @@ The active `(provider, model, dimensions)` fingerprint is stored in the v20
 `meta` table. If stored vectors disagree with the configured width, vector
 scoring is skipped, FTS5 recall continues, and `doctor` reports
 `dimension_mismatch` with the exact fix. Run
-`hermes local-memory reindex --force` after changing models or dimensions; it
-rebuilds only vectors and preserves facts, history, and links. Reindex clears
-the old vectors and updates the
-fingerprint without a schema migration.
+`hermes local-memory reindex --force` after changing dimensions; it rebuilds
+the active model’s vectors and preserves facts, history, and links.
+`reindex --force --all-models` clears vectors for every model before rebuilding
+the active one. The schema remains unchanged.
 
 ## Extraction and consolidation
 

@@ -39,7 +39,7 @@ inspectable via CLI/TUI.
 | **Zero-Download (default)** | none | `hermes local-memory setup --embedding=fts-only --yes` | none |
 | **Ollama** | Ollama running locally + an embedding model | `hermes local-memory setup --embedding=openai-compatible --preset=ollama --model=nomic-embed-text --yes` | `127.0.0.1:11434` |
 | **BYOK OpenAI-compatible** | endpoint URL + API key env var | see BYOK recipe below | your endpoint |
-| **Optional Local HF** | `.[embeddings]` extra (~2 GB model) | `hermes local-memory setup --embedding=huggingface --yes` | none after download |
+| **Optional Local HF** | `.[embeddings]` extra; ungated model download | `hermes local-memory setup --embedding=huggingface --model=<model> --dimensions=<n> --dtype=float32 --yes` | none after download |
 
 Rules of thumb:
 
@@ -103,11 +103,15 @@ hermes local-memory setup --embedding=openai-compatible \
   --base-url=http://127.0.0.1:1234/v1 --model=my-embedding-model --yes
 
 # Optional local HF (only with explicit user consent)
-hermes local-memory setup --embedding=huggingface --yes
+hermes local-memory setup --embedding=huggingface \
+  --model=BAAI/bge-small-en-v1.5 --dimensions=384 --dtype=float32 --yes
 ```
 
 After changing the embedding model or dimensions, run
-`hermes local-memory reindex` (existing facts are untouched; vectors rebuild).
+`hermes local-memory reindex --force` (existing facts are untouched). Use
+`reindex --force --all-models` to clear vectors from previous models before
+rebuilding the active model. Local model profiles cover Qwen3, BGE, Arctic,
+Nomic, and E5; CPU defaults to float32.
 
 ## Verify
 

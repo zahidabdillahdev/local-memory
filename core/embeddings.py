@@ -172,6 +172,167 @@ _PRESET_ALIASES = {
 }
 
 
+@dataclass(frozen=True)
+class LocalEmbeddingProfile:
+    """Known defaults for a local Hugging Face sentence-transformer model."""
+
+    model_id: str
+    dimensions: int
+    max_seq_length: int
+    label: str = ""
+    query_prompt: str = ""
+    document_prompt: str = ""
+    query_prefix: str = ""
+    document_prefix: str = ""
+    supports_mrl: bool = False
+    trust_remote_code_required: bool = False
+
+
+_LOCAL_PROFILE_SPECS = (
+    LocalEmbeddingProfile(
+        model_id="Qwen/Qwen3-Embedding-0.6B",
+        label="Qwen3 Embedding 0.6B",
+        dimensions=1024,
+        max_seq_length=1024,
+        query_prompt="query",
+    ),
+    LocalEmbeddingProfile(
+        model_id="BAAI/bge-small-en-v1.5",
+        label="BGE small English v1.5",
+        dimensions=384,
+        max_seq_length=512,
+    ),
+    LocalEmbeddingProfile(
+        model_id="BAAI/bge-base-en-v1.5",
+        label="BGE base English v1.5",
+        dimensions=768,
+        max_seq_length=512,
+    ),
+    LocalEmbeddingProfile(
+        model_id="BAAI/bge-m3",
+        label="BGE-M3 multilingual",
+        dimensions=1024,
+        max_seq_length=1024,
+    ),
+    LocalEmbeddingProfile(
+        model_id="Snowflake/snowflake-arctic-embed-l-v2.0",
+        label="Snowflake Arctic Embed L v2.0",
+        dimensions=1024,
+        max_seq_length=1024,
+        query_prompt="query",
+    ),
+    LocalEmbeddingProfile(
+        model_id="nomic-ai/nomic-embed-text-v1.5",
+        label="Nomic Embed Text v1.5",
+        dimensions=768,
+        max_seq_length=1024,
+        query_prefix="search_query: ",
+        document_prefix="search_document: ",
+        supports_mrl=True,
+        trust_remote_code_required=True,
+    ),
+    LocalEmbeddingProfile(
+        model_id="nomic-ai/nomic-embed-text-v2-moe",
+        label="Nomic Embed Text v2 MoE",
+        dimensions=768,
+        max_seq_length=512,
+        query_prompt="query",
+        document_prompt="passage",
+        query_prefix="search_query: ",
+        document_prefix="search_document: ",
+        supports_mrl=True,
+        trust_remote_code_required=True,
+    ),
+    LocalEmbeddingProfile(
+        model_id="intfloat/multilingual-e5-small",
+        label="Multilingual E5 small",
+        dimensions=384,
+        max_seq_length=512,
+        query_prefix="query: ",
+        document_prefix="passage: ",
+    ),
+)
+
+LOCAL_EMBEDDING_PROFILES: dict[str, LocalEmbeddingProfile] = {
+    profile.model_id: profile for profile in _LOCAL_PROFILE_SPECS
+}
+_LOCAL_EMBEDDING_PROFILE_BY_LOWER = {
+    model_id.casefold(): profile
+    for model_id, profile in LOCAL_EMBEDDING_PROFILES.items()
+}
+GENERIC_LOCAL_EMBEDDING_PROFILE = LocalEmbeddingProfile(
+    model_id="",
+    label="Generic Hugging Face model",
+    dimensions=0,
+    max_seq_length=1024,
+)
+
+
+def resolve_local_embedding_profile(model: Any) -> LocalEmbeddingProfile:
+    """Return a tested profile or a neutral generic fallback."""
+
+    name = str(model or "").strip()
+    if not name:
+        return GENERIC_LOCAL_EMBEDDING_PROFILE
+    return _LOCAL_EMBEDDING_PROFILE_BY_LOWER.get(
+        name.casefold(), GENERIC_LOCAL_EMBEDDING_PROFILE
+    )
+
+
+@dataclass(frozen=True)
+class LocalEmbeddingPromptPlan:
+    """How one side of a retrieval pair should be formatted."""
+
+    prefix: str = ""
+    prompt_name: str = ""
+    fallback_prefix: str = ""
+
+
+def local_embedding_prompt_plan(
+    profile: LocalEmbeddingProfile,
+    *,
+    query: bool,
+    query_prompt_override: str = "",
+) -> LocalEmbeddingPromptPlan:
+    """Resolve profile defaults plus the legacy query-prompt override."""
+
+    prefix = profile.query_prefix if query else profile.document_prefix
+    prompt_name = profile.query_prompt if query else profile.document_prompt
+    fallback_prefix = prefix
+    override = str(query_prompt_override or "").strip()
+    if query and override:
+        if override == "query":
+            prefix = ""
+            prompt_name = "query"
+        else:
+            prefix = override
+            if not prefix.endswith((" ", "\n")):
+                prefix = f"{prefix} "
+            prompt_name = ""
+    # When a named prompt exists, use it first and keep the manual prefix as a
+    # fallback for model revisions without prompt metadata.
+    if prompt_name:
+        return LocalEmbeddingPromptPlan(
+            prefix="", prompt_name=prompt_name, fallback_prefix=fallback_prefix
+        )
+    return LocalEmbeddingPromptPlan(prefix=prefix, prompt_name="")
+
+
+def format_local_embedding_text(
+    profile: LocalEmbeddingProfile,
+    text: str,
+    *,
+    query: bool,
+    query_prompt_override: str = "",
+) -> str:
+    """Return the exact text sent to the encoder for tests and tracing."""
+
+    plan = local_embedding_prompt_plan(
+        profile, query=query, query_prompt_override=query_prompt_override
+    )
+    return f"{plan.prefix}{text}" if plan.prefix else str(text)
+
+
 def normalize_embedding_provider(value: Any) -> str:
     raw = str(value or "none").strip().lower()
     if raw in EMBEDDING_PRESETS and raw not in _LEGACY_REMOTE_PROVIDERS:
@@ -393,12 +554,13 @@ class EmbeddingConfig:
     instruction_target_modality: str = "text"
     query_prefix: str = ""
     local_device: str = "mps"
-    local_dtype: str = "float16"
+    local_dtype: str = "auto"
     local_max_seq_length: int = 1024
     local_files_only: bool = True
-    local_query_prompt: str = "query"
+    local_query_prompt: str = ""
     local_batch_size: int = 8
     local_attn_implementation: str = "sdpa"
+    local_trust_remote_code: bool = False
 
     @classmethod
     def from_config(
@@ -479,8 +641,8 @@ class EmbeddingConfig:
             query_prefix=str(config.get("embedding_query_prefix") or ""),
             local_device=str(config.get("embedding_device") or "mps").strip().lower()
             or "mps",
-            local_dtype=str(config.get("embedding_dtype") or "float16").strip().lower()
-            or "float16",
+            local_dtype=str(config.get("embedding_dtype") or "auto").strip().lower()
+            or "auto",
             local_max_seq_length=max(
                 128,
                 min(
@@ -493,9 +655,9 @@ class EmbeddingConfig:
             ).strip().lower()
             in {"1", "true", "yes", "on"},
             local_query_prompt=(
-                "query"
-                if config.get("embedding_query_prompt", "query") is None
-                else str(config.get("embedding_query_prompt", "query")).strip()
+                ""
+                if config.get("embedding_query_prompt") is None
+                else str(config.get("embedding_query_prompt") or "").strip()
             ),
             local_batch_size=max(
                 1,
@@ -504,6 +666,10 @@ class EmbeddingConfig:
             local_attn_implementation=str(
                 config.get("embedding_attn_implementation") or "sdpa"
             ).strip(),
+            local_trust_remote_code=str(
+                config.get("embedding_trust_remote_code", False)
+            ).strip().lower()
+            in {"1", "true", "yes", "on"},
         )
 
 
@@ -774,12 +940,28 @@ class LocalHFEmbeddingProvider(EmbeddingProvider):
     def __init__(self, config: EmbeddingConfig) -> None:
         self._config = config
         self._model_name = config.model
-        self._dimensions = max(8, int(config.dimensions or 1024))
+        self._profile = resolve_local_embedding_profile(self._model_name)
+        self._configured_dimensions = int(config.dimensions or 0)
+        self._native_dimensions = int(self._profile.dimensions or 0)
+        target = self._configured_dimensions or self._native_dimensions
+        self._dimensions = max(0, target)
         self._device = str(config.local_device or "mps").lower()
-        self._dtype = str(config.local_dtype or "float16").lower()
-        self._max_seq_length = max(128, int(config.local_max_seq_length or 1024))
+        self._dtype = str(config.local_dtype or "auto").lower()
+        profile_seq = int(self._profile.max_seq_length or 0)
+        configured_seq = max(128, int(config.local_max_seq_length or 1024))
+        self._max_seq_length = (
+            min(configured_seq, profile_seq) if profile_seq > 0 else configured_seq
+        )
         self._local_files_only = bool(config.local_files_only)
-        self._query_prompt = str(config.local_query_prompt or "").strip()
+        self._trust_remote_code = bool(config.local_trust_remote_code)
+        self._query_plan = local_embedding_prompt_plan(
+            self._profile,
+            query=True,
+            query_prompt_override=config.local_query_prompt,
+        )
+        self._document_plan = local_embedding_prompt_plan(
+            self._profile, query=False
+        )
         self._batch_size = max(1, int(config.local_batch_size or 8))
         self._attn_implementation = str(
             config.local_attn_implementation or "sdpa"
@@ -794,6 +976,7 @@ class LocalHFEmbeddingProvider(EmbeddingProvider):
             self._max_seq_length,
             self._attn_implementation,
             self._local_files_only,
+            self._trust_remote_code,
         )
         # Bounded interactive lane: one daemon worker thread with at most
         # one submitted task.  MPS encode calls cannot be cancelled
@@ -859,6 +1042,20 @@ class LocalHFEmbeddingProvider(EmbeddingProvider):
             and importlib.util.find_spec("torch") is not None
         )
 
+    @property
+    def profile(self) -> LocalEmbeddingProfile:
+        return self._profile
+
+    def _resolve_dtype(self, device: str) -> str:
+        requested = str(self._dtype or "auto").strip().lower()
+        if requested in {"", "auto", "default"}:
+            if device == "cpu":
+                return "float32"
+            if device == "mps":
+                return "float16"
+            return "bfloat16"
+        return requested
+
     def _torch_dtype(self) -> Any:
         import torch
 
@@ -901,6 +1098,7 @@ class LocalHFEmbeddingProvider(EmbeddingProvider):
             device = self._device
             if device == "mps" and not torch.backends.mps.is_available():
                 device = "cpu"
+            self._dtype = self._resolve_dtype(device)
             model_kwargs: dict[str, Any] = {
                 "torch_dtype": self._torch_dtype(),
             }
@@ -910,6 +1108,7 @@ class LocalHFEmbeddingProvider(EmbeddingProvider):
                 "device": device,
                 "model_kwargs": model_kwargs,
                 "local_files_only": self._local_files_only,
+                "trust_remote_code": self._trust_remote_code,
             }
             try:
                 model = SentenceTransformer(
@@ -919,8 +1118,9 @@ class LocalHFEmbeddingProvider(EmbeddingProvider):
                 )
             except TypeError:
                 # Older sentence-transformers versions use tokenizer_kwargs
-                # and may not accept local_files_only directly.
+                # and may not accept local_files_only/trust_remote_code.
                 load_kwargs.pop("local_files_only", None)
+                load_kwargs.pop("trust_remote_code", None)
                 model = SentenceTransformer(
                     self._model_name,
                     tokenizer_kwargs={"padding_side": "left"},
@@ -946,10 +1146,27 @@ class LocalHFEmbeddingProvider(EmbeddingProvider):
                 )
                 dimension = int(
                     (get_dimension() if callable(get_dimension) else 0)
+                    or self._native_dimensions
                     or self._dimensions
                 )
                 if dimension:
-                    self._dimensions = dimension
+                    self._native_dimensions = dimension
+                    target = self._configured_dimensions
+                    if target <= 0:
+                        target = dimension
+                    elif self._profile.supports_mrl and target < dimension:
+                        target = target
+                    else:
+                        if target != dimension:
+                            logger.info(
+                                "local-memory: %s native dimension %s overrides "
+                                "configured %s (model is not MRL-truncatable)",
+                                self._model_name,
+                                dimension,
+                                target,
+                            )
+                        target = dimension
+                    self._dimensions = max(0, target)
             except Exception:
                 logger.debug("local-memory: could not inspect local model", exc_info=True)
             model_lock = threading.RLock()
@@ -964,6 +1181,50 @@ class LocalHFEmbeddingProvider(EmbeddingProvider):
                 self._max_seq_length,
             )
             return model
+
+    def _call_model_encode(
+        self,
+        model: Any,
+        texts: Sequence[str],
+        *,
+        prompt_name: str,
+        query: bool,
+        fallback_prefix: str,
+        original_texts: Sequence[str],
+    ) -> Any:
+        """Call the ST model with an optional named prompt and safe fallbacks."""
+
+        kwargs: dict[str, Any] = {
+            "batch_size": 1 if query else self._batch_size,
+            "normalize_embeddings": True,
+            "show_progress_bar": False,
+            "convert_to_numpy": True,
+        }
+        if prompt_name:
+            try:
+                return model.encode(
+                    list(texts), prompt_name=prompt_name, **kwargs
+                )
+            except (AttributeError, KeyError, TypeError, ValueError):
+                # Fake/legacy models and revisions without prompt metadata.
+                legacy_name = "encode_query" if query else "encode_document"
+                legacy = getattr(model, legacy_name, None)
+                if callable(legacy) and prompt_name in {"query", "document"}:
+                    return legacy(list(texts), **kwargs)
+                if fallback_prefix:
+                    prefixed = [
+                        f"{fallback_prefix}{text}" for text in original_texts
+                    ]
+                    return model.encode(prefixed, **kwargs)
+                return model.encode(list(texts), **kwargs)
+        try:
+            return model.encode(list(texts), **kwargs)
+        except AttributeError:
+            legacy_name = "encode_query" if query else "encode_document"
+            legacy = getattr(model, legacy_name, None)
+            if callable(legacy):
+                return legacy(list(texts), **kwargs)
+            raise
 
     def _encode(
         self,
@@ -982,46 +1243,24 @@ class LocalHFEmbeddingProvider(EmbeddingProvider):
             inference = contextlib.nullcontext()
 
         with self._lock, inference:
-            if query:
-                prompt = self._query_prompt
-                if prompt == "query":
-                    encoder = getattr(model, "encode_query", None) or model.encode
-                    vectors = encoder(
-                        list(texts),
-                        batch_size=1,
-                        normalize_embeddings=True,
-                        show_progress_bar=False,
-                        convert_to_numpy=True,
-                    )
-                elif prompt:
-                    vectors = model.encode(
-                        list(texts),
-                        prompt=prompt,
-                        batch_size=1,
-                        normalize_embeddings=True,
-                        show_progress_bar=False,
-                        convert_to_numpy=True,
-                    )
-                else:
-                    vectors = model.encode(
-                        list(texts),
-                        batch_size=1,
-                        normalize_embeddings=True,
-                        show_progress_bar=False,
-                        convert_to_numpy=True,
-                    )
-            else:
-                encoder = getattr(model, "encode_document", None) or model.encode
-                vectors = encoder(
-                    list(texts),
-                    batch_size=self._batch_size,
-                    normalize_embeddings=True,
-                    show_progress_bar=False,
-                    convert_to_numpy=True,
-                )
+            plan = self._query_plan if query else self._document_plan
+            payload = list(texts)
+            if plan.prefix:
+                payload = [f"{plan.prefix}{text}" for text in payload]
+            vectors = self._call_model_encode(
+                model,
+                payload,
+                prompt_name=plan.prompt_name,
+                query=query,
+                fallback_prefix=plan.fallback_prefix,
+                original_texts=list(texts),
+            )
         result: list[list[float]] = []
+        target_dimensions = int(self._dimensions or 0)
         for vector in vectors:
             values = vector.tolist() if hasattr(vector, "tolist") else list(vector)
+            if target_dimensions > 0 and len(values) > target_dimensions:
+                values = values[:target_dimensions]
             result.append(_normalize(values))
         return result
 
@@ -1045,7 +1284,13 @@ class LocalHFEmbeddingProvider(EmbeddingProvider):
         key_text = str(text or "").strip()
         if not key_text:
             return []
-        cache_key = (self._cache_key, self._query_prompt, key_text)
+        cache_key = (
+            self._cache_key,
+            self._query_plan,
+            self._dimensions,
+            self._trust_remote_code,
+            key_text,
+        )
         with _HF_QUERY_CACHE_LOCK:
             cached = _HF_QUERY_CACHE.get(cache_key)
             if cached is not None:
@@ -1762,6 +2007,39 @@ class EmbeddingIndex:
                 "embedding_index_updated_at",
             ):
                 self._delete_meta(key)
+        return cleared
+
+    def clear_other_models(self) -> int:
+        """Delete vectors belonging to inactive models, keeping the active one."""
+
+        with self._lock, self._conn:
+            cursor = self._conn.execute(
+                "DELETE FROM embeddings WHERE model <> ?", (self.model,)
+            )
+            return int(cursor.rowcount or 0)
+
+    def clear_all_models(self, owner_type: str | None = None) -> int:
+        """Delete vectors for every model, optionally scoped by owner type."""
+
+        with self._lock, self._conn:
+            if owner_type:
+                cursor = self._conn.execute(
+                    "DELETE FROM embeddings WHERE owner_type = ?",
+                    (str(owner_type),),
+                )
+            else:
+                cursor = self._conn.execute("DELETE FROM embeddings")
+                for key in (
+                    "embedding_index_provider",
+                    "embedding_index_model",
+                    "embedding_index_dimensions",
+                    "embedding_index_updated_at",
+                ):
+                    self._conn.execute("DELETE FROM meta WHERE key = ?", (key,))
+            cleared = int(cursor.rowcount or 0)
+        if not owner_type:
+            self._dimension_mismatch = False
+            self._mismatch_details = {}
         return cleared
 
     def scores(
