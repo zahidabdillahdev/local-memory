@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -178,6 +179,41 @@ class TrashDataModelTests(unittest.TestCase):
         self.assertEqual(self.model.trash_rows, [])
 
 
+    def test_empty_trash_preserves_expired_time_bound_facts(self) -> None:
+        expired = self.model.store.add_fact(
+            "Expired time-bound event",
+            category="event",
+            valid_to=(
+                datetime.now(timezone.utc) - timedelta(days=2)
+            ).isoformat(timespec="seconds"),
+        )
+        self.model.refresh()
+        self.model.fact_index = next(
+            index
+            for index, row in enumerate(self.model.fact_rows)
+            if row["text"] == "Fact to trash"
+        )
+        self.model.soft_delete_fact()
+        self.assertEqual(self.model.trash_fact_count, 1)
+
+        result = self.model.empty_trash()
+
+        self.assertEqual(result["facts_deleted"], 1)
+        self.assertEqual(self.model.trash_fact_count, 0)
+        expired_rows = self.model.store.list_expired_facts(limit=10)
+        self.assertIn(
+            "Expired time-bound event",
+            [row["text"] for row in expired_rows],
+        )
+        with self.model.store._lock:
+            retained = self.model.store._conn.execute(
+                "SELECT COUNT(*) AS n FROM facts WHERE id = ?",
+                (int(expired["id"]),),
+            ).fetchone()["n"]
+        self.assertEqual(retained, 1)
+        self.assertTrue(self.model.store.search("Fact to trash") == [])
+
+
 @unittest.skipUnless(TEXTUAL_AVAILABLE, "textual is not installed")
 class TrashTUITests(unittest.IsolatedAsyncioTestCase):
     async def test_trash_tab_count_restore_and_empty_confirmation(self) -> None:
@@ -248,6 +284,87 @@ class TrashTUITests(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 self.assertIn("Emptied Trash", app.model.message)
                 self.assertIn("5 Trash (0)", str(tabs.get_tab("trash").label))
+                await pilot.press("ctrl+c")
+
+    async def test_enter_restores_trashed_fact(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-trash-enter-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            store = MemoryStore(db_path)
+            store.add_fact("Fact restored with Enter")
+            store.close()
+            app = MemoryTUIApp(db_path)
+            async with app.run_test(size=(120, 40)) as pilot:
+                await pilot.pause()
+                await pilot.press("d")
+                await pilot.pause()
+                await pilot.press("5")
+                await pilot.pause()
+                self.assertEqual(app.model.trash_count, 1)
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertEqual(app.model.trash_count, 0)
+                self.assertEqual(
+                    [row["text"] for row in app.model.store.list_facts(limit=10)],
+                    ["Fact restored with Enter"],
+                )
+                await pilot.press("ctrl+c")
+
+    async def test_delete_forever_confirmation_and_cancel(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-trash-delete-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            store = MemoryStore(db_path)
+            store.archive_turn(
+                "s-delete",
+                "A sufficiently long source message for permanent deletion.",
+                "A sufficiently long assistant response for deletion.",
+                turn_id="t-delete",
+            )
+            event_id = store.find_event_id("s-delete", "t-delete")
+            fact = store.add_fact(
+                "Fact deleted forever",
+                source_event_id=event_id,
+            )
+            store._conn.execute(
+                "INSERT INTO retrieval_feedback "
+                "(fact_id, query, signal, reason, source, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (int(fact["id"]), "delete", "helpful", "", "test", "2026-01-01"),
+            )
+            store._conn.commit()
+            store.close()
+            app = MemoryTUIApp(db_path)
+            async with app.run_test(size=(120, 40)) as pilot:
+                await pilot.pause()
+                await pilot.press("d")
+                await pilot.pause()
+                await pilot.press("5")
+                await pilot.pause()
+                self.assertEqual(app.model.trash_count, 1)
+
+                await pilot.press("d")
+                await pilot.pause()
+                self.assertIsInstance(app.screen, ConfirmScreen)
+                await pilot.press("escape")
+                await pilot.pause()
+                self.assertEqual(app.model.trash_count, 1)
+
+                await pilot.press("d")
+                await pilot.pause()
+                self.assertIsInstance(app.screen, ConfirmScreen)
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertEqual(app.model.trash_count, 0)
+                self.assertEqual(app.model.store.list_facts(limit=10), [])
+                with app.model.store._lock:
+                    feedback_count = app.model.store._conn.execute(
+                        "SELECT COUNT(*) AS n FROM retrieval_feedback"
+                    ).fetchone()["n"]
+                    event_count = app.model.store._conn.execute(
+                        "SELECT COUNT(*) AS n FROM events WHERE id = ?",
+                        (int(event_id or 0),),
+                    ).fetchone()["n"]
+                self.assertEqual(feedback_count, 0)
+                self.assertEqual(event_count, 0)
                 await pilot.press("ctrl+c")
 
 

@@ -70,6 +70,58 @@ class TUITests(unittest.TestCase):
         self.assertEqual(PLUGIN_VERSION, "1.0.5")
         self.assertEqual(TUI_TITLE, "local-memory v1.0.5")
 
+    def test_pending_approve_and_reject_behavior(self) -> None:
+        from tui.data import MemoryTUI
+
+        with tempfile.TemporaryDirectory(prefix="lm-tui-pending-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            store = MemoryStore(db_path)
+            approved = store.add_observation(
+                "s-pending",
+                "User prefers durable pending approvals",
+                type="preference",
+                confidence=0.95,
+            )
+            rejected = store.add_observation(
+                "s-pending",
+                "User prefers a pending item to reject",
+                type="preference",
+                confidence=0.95,
+            )
+            store.close()
+            model = MemoryTUI(db_path)
+            try:
+                model.pending_index = next(
+                    index
+                    for index, row in enumerate(model.pending_rows)
+                    if int(row["id"]) == int(approved["id"])
+                )
+                model.approve_selected()
+                accepted = model.store.get_observation(int(approved["id"]))
+                self.assertEqual(accepted["status"], "accepted")
+                self.assertEqual(
+                    [row["text"] for row in model.store.list_facts(limit=10)],
+                    ["User prefers durable pending approvals"],
+                )
+                self.assertEqual(model.trash_count, 0)
+
+                model.pending_index = next(
+                    index
+                    for index, row in enumerate(model.pending_rows)
+                    if int(row["id"]) == int(rejected["id"])
+                )
+                model.reject_selected()
+                rejected_row = model.store.get_observation(int(rejected["id"]))
+                self.assertEqual(rejected_row["status"], "rejected")
+                self.assertEqual(
+                    [row["text"] for row in model.store.list_facts(limit=10)],
+                    ["User prefers durable pending approvals"],
+                )
+                self.assertEqual(model.trash_count, 0)
+            finally:
+                model.close()
+
+
     def test_soft_delete_and_undo(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lm-tui-") as tmp:
             store = MemoryStore(Path(tmp) / "tui.db")
@@ -451,6 +503,17 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
                     entries(), global_entries | {("c", "Compact DB")}
                 )
 
+                await pilot.press("3")
+                await self._wait_until(pilot, lambda: tabs.active == "pending")
+                await pilot.pause()
+                self.assertEqual(
+                    entries(),
+                    global_entries
+                    | {("a", "Approve"), ("x", "Reject")},
+                )
+                footer = app.query_one(Footer)
+                self.assertLessEqual(footer.virtual_size.width, footer.size.width)
+
                 await pilot.press("1")
                 await self._wait_until(pilot, lambda: tabs.active == "facts")
                 descriptions = {description for _, description in entries()}
@@ -462,6 +525,77 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
                     "Trace/Trash",
                 ):
                     self.assertNotIn(hidden, descriptions)
+                await pilot.press("ctrl+c")
+                await self._wait_until(pilot, lambda: not app.is_running)
+
+    async def test_pending_footer_actions_approve_reject_and_empty_safety(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-tui-pending-actions-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            store = MemoryStore(db_path)
+            approved = store.add_observation(
+                "s-pending",
+                "Approve through the pending footer",
+                type="preference",
+                confidence=0.95,
+            )
+            rejected = store.add_observation(
+                "s-pending",
+                "Reject through the pending footer",
+                type="preference",
+                confidence=0.95,
+            )
+            store.close()
+            app = MemoryTUIApp(db_path)
+            async with app.run_test(size=(80, 24)) as pilot:
+                tabs = app.query_one("#tabs", TabbedContent)
+                await pilot.press("3")
+                await self._wait_until(pilot, lambda: tabs.active == "pending")
+                await pilot.pause()
+
+                app.model.pending_index = next(
+                    index
+                    for index, row in enumerate(app.model.pending_rows)
+                    if int(row["id"]) == int(approved["id"])
+                )
+                await pilot.press("a")
+                await self._wait_until(
+                    pilot,
+                    lambda: app.model.store.get_observation(
+                        int(approved["id"])
+                    )["status"]
+                    == "accepted",
+                )
+                self.assertEqual(app.model.trash_count, 0)
+                self.assertIn("Observation", app.model.message)
+
+                app.model.pending_index = next(
+                    index
+                    for index, row in enumerate(app.model.pending_rows)
+                    if int(row["id"]) == int(rejected["id"])
+                )
+                await pilot.press("x")
+                await self._wait_until(
+                    pilot,
+                    lambda: app.model.store.get_observation(
+                        int(rejected["id"])
+                    )["status"]
+                    == "rejected",
+                )
+                self.assertEqual(app.model.trash_count, 0)
+                self.assertIn("Rejected observation", app.model.message)
+
+                await pilot.press("a")
+                await pilot.pause()
+                self.assertEqual(
+                    app.model.message, "No pending item selected"
+                )
+                await pilot.press("x")
+                await pilot.pause()
+                self.assertEqual(
+                    app.model.message, "No pending item selected"
+                )
                 await pilot.press("ctrl+c")
                 await self._wait_until(pilot, lambda: not app.is_running)
 

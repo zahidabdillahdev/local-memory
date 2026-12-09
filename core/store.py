@@ -2333,6 +2333,24 @@ class MemoryStore:
                 }
         return None
 
+    def source_event_is_shared(self, fact_id: int) -> bool:
+        """True when another fact still cites this fact's source event."""
+
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT source_event_id FROM facts WHERE id = ?",
+                (int(fact_id),),
+            ).fetchone()
+            if row is None or row["source_event_id"] is None:
+                return False
+            event_id = int(row["source_event_id"])
+            count = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM facts "
+                "WHERE source_event_id = ? AND id <> ?",
+                (event_id, int(fact_id)),
+            ).fetchone()["n"]
+        return int(count) > 0
+
     def forget_fact(
         self,
         fact_id: int,
@@ -6200,12 +6218,24 @@ class MemoryStore:
                 "AND owner_id = ?",
                 (str(fact_id),),
             ),
+            "retrieval_feedback": self._delete_count(
+                "DELETE FROM retrieval_feedback WHERE fact_id = ?", (fact_id,)
+            ),
+            "conflict_resolutions": self._delete_count(
+                "DELETE FROM conflict_resolutions "
+                "WHERE fact_id = ? OR conflicting_fact_id = ?",
+                (fact_id, fact_id),
+            ),
+            "observations": self._delete_count(
+                "DELETE FROM observations "
+                "WHERE resolved_fact_id = ? OR conflicts_with = ?",
+                (fact_id, fact_id),
+            ),
         }
         if purge_source and source_event_id is not None:
             source_event_id = int(source_event_id)
             purged.update(
                 {
-                    "observations": 0,
                     "jobs_redacted": 0,
                     "event_chunks_deleted": 0,
                     "events_deleted": 0,
@@ -6213,10 +6243,9 @@ class MemoryStore:
                     "event_chunks_redacted": 0,
                 }
             )
-            purged["observations"] = self._delete_count(
-                "DELETE FROM observations WHERE resolved_fact_id = ? "
-                "OR event_id = ? OR conflicts_with = ?",
-                (fact_id, source_event_id, fact_id),
+            purged["observations"] += self._delete_count(
+                "DELETE FROM observations WHERE event_id = ?",
+                (source_event_id,),
             )
             purged["jobs_redacted"] = self._redact_job_payloads_for_event(
                 source_event_id

@@ -115,6 +115,47 @@ class ForgetPurgeTests(unittest.TestCase):
                 sessions.close()
                 store.close()
 
+    def test_hard_delete_cleans_feedback_conflicts_and_source_refs(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-purge-residual-") as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            sessions = SessionRecall(store.db_path, store=store)
+            try:
+                event_id, fact_id = _seed_event_fact(
+                    store, text="Residual reference fact"
+                )
+                store._conn.execute(
+                    "INSERT INTO retrieval_feedback "
+                    "(fact_id, query, signal, reason, source, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (fact_id, "residual", "helpful", "", "test", "2026-01-01"),
+                )
+                store._conn.execute(
+                    "INSERT INTO conflict_resolutions "
+                    "(fact_id, conflicting_fact_id, resolution, reason, "
+                    "resolved_by, resolved_at, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (fact_id, None, "accepted", "", "test", "2026-01-01", "2026-01-01"),
+                )
+                store._conn.commit()
+
+                result = store.forget_fact(
+                    fact_id, hard=True, purge_source=True
+                )
+
+                self.assertEqual(result["purged"]["retrieval_feedback"], 1)
+                self.assertEqual(result["purged"]["conflict_resolutions"], 1)
+                self.assertEqual(result["purged"]["observations"], 1)
+                self.assertEqual(result["purged"]["events_deleted"], 1)
+                for table in ("retrieval_feedback", "conflict_resolutions"):
+                    count = store._conn.execute(
+                        f"SELECT COUNT(*) FROM {table}"
+                    ).fetchone()[0]
+                    self.assertEqual(count, 0, table)
+            finally:
+                sessions.close()
+                store.close()
+
+
     def test_hard_purge_source_redacts_shared_event(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lm-purge-shared-") as tmp:
             store = MemoryStore(Path(tmp) / "memory.db")

@@ -985,6 +985,29 @@ class MemoryTUI:
         self.refresh()
         return report
 
+    def _purge_fact_forever(self, fact_id: int) -> dict[str, Any]:
+        """Hard-delete a fact and safe source references it owns.
+
+        Shared source events are left in place so other facts keep their
+        provenance; the store redacts or removes unshared events when asked.
+        """
+
+        shared = False
+        checker = getattr(self.store, "source_event_is_shared", None)
+        if callable(checker):
+            try:
+                shared = bool(checker(int(fact_id)))
+            except Exception:
+                logger.debug(
+                    "local-memory: shared source-event check failed",
+                    exc_info=True,
+                )
+        return self.store.forget_fact(
+            int(fact_id),
+            hard=True,
+            purge_source=not shared,
+        )
+
     def hard_delete_selected_trash(self) -> dict[str, Any] | None:
         row = self.selected_trash()
         if not row:
@@ -994,7 +1017,7 @@ class MemoryTUI:
             result = self.sessions.purge_session(str(row.get("id") or ""))
             self.message = f"Deleted Session {row.get('id')} forever"
         else:
-            result = self.store.forget_fact(int(row.get("id") or 0), hard=True)
+            result = self._purge_fact_forever(int(row.get("id") or 0))
             self.message = f"Deleted Fact #{row.get('id')} forever"
         self.last_deleted = None
         self.refresh()
@@ -1007,7 +1030,9 @@ class MemoryTUI:
                 int(row["id"])
                 for row in self.store._conn.execute(
                     "SELECT id FROM facts WHERE valid_to IS NOT NULL "
-                    "AND superseded_by IS NULL" + fact_filter,
+                    "AND superseded_by IS NULL "
+                    "AND COALESCE(supersede_reason, '') <> 'valid_to_expiry'"
+                    + fact_filter,
                     tuple(params),
                 ).fetchall()
             ]
@@ -1020,7 +1045,7 @@ class MemoryTUI:
             **read_scope,
         )
         for fact_id in fact_ids:
-            self.store.forget_fact(fact_id, hard=True)
+            self._purge_fact_forever(fact_id)
         for row in session_rows:
             self.sessions.purge_session(str(row.get("session_id") or ""))
         self.message = (
