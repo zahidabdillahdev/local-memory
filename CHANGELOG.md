@@ -6,6 +6,16 @@ independent of the package version and is called out explicitly.
 
 ## [Unreleased]
 
+### CLI experience
+
+- `hermes local-memory --help` now carries the plugin description in green,
+  grouped command sections, and a Gruvbox-toned Guide and Examples block, with
+  a plain fallback for non-TTY or `NO_COLOR` output.
+- Human `setup` output distinguishes first-run initialization from an already
+  active install and prints the ready message.
+- `doctor` prints the exact healthy summary when every check passes, or a single
+  actionable needs-attention line otherwise.
+
 ### Dependencies
 
 - The local embedding stack (`torch`, `transformers`, `sentence-transformers`,

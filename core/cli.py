@@ -10,6 +10,7 @@ import importlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -182,6 +183,22 @@ except ImportError:  # direct import from the plugin directory
         normalize_temporal_time,
         query_terms,
     )
+
+
+def _display_path(path: str | Path) -> str:
+    """Render a path relative to the user's home when possible."""
+
+    expanded = Path(path).expanduser()
+    try:
+        return f"~/{expanded.relative_to(Path.home())}"
+    except ValueError:
+        return str(expanded)
+
+
+ACTIVE_READY_MESSAGE = (
+    "Your local-memory is active and ready. Run 'hermes local-memory doctor' "
+    "to check your setup or 'hermes local-memory tui' to open the TUI."
+)
 
 
 def _home() -> Path:
@@ -1381,6 +1398,8 @@ def _search(args: argparse.Namespace) -> int:
 
 def _setup(args: argparse.Namespace) -> int:
     home = _home()
+    db_path = _db_path(home, _load_config(home))
+    first_run = not db_path.exists()
     mode = str(args.embedding or "fts-only")
     preset = str(args.preset or "")
     try:
@@ -1475,6 +1494,13 @@ def _setup(args: argparse.Namespace) -> int:
     if getattr(args, "json", False):
         print_json(payload)
     else:
+        if first_run:
+            print(
+                f"Initialized local-memory at {_display_path(db_path)}. "
+                "Your local-memory is active and ready."
+            )
+        else:
+            print(ACTIVE_READY_MESSAGE)
         print(f"Wrote {path}")
         print(
             "Embedding mode: "
@@ -2804,9 +2830,195 @@ def _add_output_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+LOCAL_MEMORY_DESCRIPTION = (
+    "Local-first persistent memory plugin for Hermes Agent backed by a single "
+    "SQLite file with hybrid FTS5, BYOK embeddings, knowledge graph, "
+    "bi-temporal recall, and a zero-LLM hot path."
+)
+
+LOCAL_MEMORY_GUIDE = """Guide:
+  Start with 'hermes local-memory doctor' to verify your runtime and database, or open 'hermes local-memory tui' for an interactive view.
+  Session purges default to dry-run; pass --yes to apply changes.
+
+Examples:
+  hermes local-memory tui
+  hermes local-memory doctor
+  hermes local-memory search "release checklist"
+  hermes local-memory session list
+  hermes local-memory session purge <session_id> --yes
+"""
+
+_GRUVBOX_GREEN = "\033[38;2;184;187;38m"
+_GRUVBOX_FG = "\033[38;2;235;219;178m"
+_GRUVBOX_YELLOW = "\033[38;2;250;189;47m"
+_GRUVBOX_AQUA = "\033[38;2;142;192;124m"
+_GRUVBOX_PURPLE = "\033[38;2;211;134;155m"
+_ANSI_RESET = "\033[0m"
+
+_SUBCOMMAND_GROUPS = (
+    (
+        "Memory & Facts",
+        (
+            "add",
+            "list",
+            "inspect",
+            "forget",
+            "restore",
+            "pin",
+            "unpin",
+            "keywords",
+            "promote-scope",
+        ),
+    ),
+    (
+        "Sessions & Scopes",
+        ("session", "scopes", "profile", "import-builtin"),
+    ),
+    (
+        "Knowledge Graph & Consolidation",
+        (
+            "link",
+            "unlink",
+            "links",
+            "record-outcome",
+            "pending",
+            "approve",
+            "reject",
+            "resolve",
+            "promote",
+            "improve",
+            "consolidate",
+            "dream",
+            "feedback",
+        ),
+    ),
+    (
+        "Search, Trace & Quality",
+        ("search", "trace", "preview", "quality", "status"),
+    ),
+    (
+        "Maintenance & Backup",
+        ("backup", "compact", "reindex", "export", "import"),
+    ),
+    ("Setup, Health & UI", ("setup", "doctor", "health", "stats", "tui")),
+)
+
+
+def _help_color_enabled() -> bool:
+    """True only for an interactive, color-enabled help stream."""
+
+    if os.environ.get("NO_COLOR"):
+        return False
+    if str(os.environ.get("TERM") or "").strip().lower() == "dumb":
+        return False
+    return bool(getattr(sys.stdout, "isatty", lambda: False)())
+
+
+def _paint(text: str, color: str) -> str:
+    return f"{color}{text}{_ANSI_RESET}"
+
+
+def _paint_command(command: str) -> str:
+    parts = re.split(r"(<[^>]+>)", command)
+    rendered: list[str] = []
+    for part in parts:
+        if not part:
+            continue
+        if part.startswith("<") and part.endswith(">"):
+            rendered.append(_paint(part, _GRUVBOX_PURPLE))
+        else:
+            rendered.append(_paint(part, _GRUVBOX_AQUA))
+    return "".join(rendered)
+
+
+def _style_help_guide(text: str) -> str:
+    lines: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        prefix = line[: len(line) - len(line.lstrip())]
+        if not stripped:
+            lines.append("")
+        elif stripped in {"Guide:", "Examples:"}:
+            lines.append(prefix + _paint(stripped, _GRUVBOX_YELLOW))
+        elif stripped.startswith("hermes local-memory"):
+            lines.append(prefix + _paint_command(stripped))
+        else:
+            lines.append(prefix + _paint(stripped, _GRUVBOX_FG))
+    return "\n".join(lines)
+
+
+class _CommandGroupHeading(argparse.Action):
+    """A non-selectable heading row in the subcommand help list."""
+
+    def __init__(self, title: str) -> None:
+        super().__init__(
+            option_strings=[],
+            dest=title or "_spacer",
+            metavar=title,
+            help="",
+        )
+
+
+class _GruvboxHelpFormatter(argparse.RawDescriptionHelpFormatter):
+    """Apply Gruvbox colors to the description, headings, and guide."""
+
+    def _format_text(self, text: str) -> str:
+        formatted = super()._format_text(text)
+        if not _help_color_enabled():
+            return formatted
+        if text.strip() == LOCAL_MEMORY_DESCRIPTION:
+            return _paint(formatted, _GRUVBOX_GREEN)
+        if text.strip() == LOCAL_MEMORY_GUIDE.strip():
+            return _style_help_guide(formatted)
+        return formatted
+
+    def _format_action(self, action: argparse.Action) -> str:
+        formatted = super()._format_action(action)
+        if (
+            isinstance(action, _CommandGroupHeading)
+            and action.metavar
+            and _help_color_enabled()
+        ):
+            prefix = formatted[: len(formatted) - len(formatted.lstrip())]
+            title = formatted.strip()
+            if title:
+                return f"{prefix}{_paint(title, _GRUVBOX_YELLOW)}\n"
+        return formatted
+
+
+def _group_subcommands(subs: Any) -> None:
+    """Insert category headings into argparse's generated subcommand list."""
+
+    actions = list(getattr(subs, "_choices_actions", []) or [])
+    if not actions:
+        return
+    by_name = {str(getattr(action, "dest", "")): action for action in actions}
+    ordered: list[Any] = []
+    used: set[str] = set()
+    for index, (title, names) in enumerate(_SUBCOMMAND_GROUPS):
+        if index:
+            ordered.append(_CommandGroupHeading(""))
+        ordered.append(_CommandGroupHeading(f"{title}:"))
+        for name in names:
+            action = by_name.get(name)
+            if action is not None:
+                ordered.append(action)
+                used.add(name)
+    for action in actions:
+        if str(getattr(action, "dest", "")) not in used:
+            ordered.append(action)
+    subs._choices_actions[:] = ordered
+
+
+
 def register_cli(subparser: Any) -> None:
+    subparser.description = LOCAL_MEMORY_DESCRIPTION
+    subparser.epilog = LOCAL_MEMORY_GUIDE
+    subparser.formatter_class = _GruvboxHelpFormatter
     subparser.set_defaults(func=local_memory_command)
-    subs = subparser.add_subparsers(dest="local_memory_cmd")
+    subs = subparser.add_subparsers(
+        dest="local_memory_cmd", metavar="<command>"
+    )
     pending = subs.add_parser("pending", help="List pending observations")
     pending.add_argument("--limit", type=int, default=50)
     _add_scope_args(pending)
@@ -3368,6 +3580,9 @@ def register_cli(subparser: Any) -> None:
     feedback.add_argument("--reason", default="")
     _add_output_args(feedback)
     feedback.set_defaults(func=_feedback)
+
+
+    _group_subcommands(subs)
 
 
 def local_memory_command(args: argparse.Namespace) -> int:

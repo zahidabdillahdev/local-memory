@@ -24,9 +24,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import core.cli as cli
 import core.doctor as doctor
+import core.render as render
 from core.config import _coerce_config, _load_config
 from core.hardening import checksum_path_for, verify_checksum
 from core.maintenance import backup_if_due
+from core.render import doctor_summary_line  # noqa: E402
 from core.store import MemoryStore
 
 try:
@@ -100,6 +102,37 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(report.status, doctor.OK)
         self.assertEqual(report.exit_code, 0)
         self.assertFalse(report.repairable)
+
+    def test_doctor_summary_lines_are_friendly_and_actionable(self) -> None:
+        self.assertEqual(
+            doctor_summary_line({"status": "ok"}),
+            "Your local-memory is healthy — all checks passed.",
+        )
+        needs_attention = (
+            "Your local-memory needs attention: review the checks above, run "
+            "'hermes local-memory doctor --fix-orphans' for orphan chunks, or "
+            "run 'hermes local-memory setup' to configure embeddings."
+        )
+        for status in ("degraded", "warn", "fail"):
+            self.assertEqual(
+                doctor_summary_line({"status": status}), needs_attention
+            )
+
+    def test_doctor_human_output_includes_health_line(self) -> None:
+        backup_if_due(self.db_path, self.backup_dir, interval_hours=0)
+        with mock.patch.object(
+            doctor, "_package_available", side_effect=_healthy_packages
+        ), mock.patch.object(
+            doctor, "_package_version", side_effect=_package_versions
+        ):
+            report = self._collect()
+        output = io.StringIO()
+        with mock.patch.object(render, "RICH_AVAILABLE", False):
+            render.print_doctor(report, file=output)
+        self.assertIn(
+            "Your local-memory is healthy — all checks passed.",
+            output.getvalue(),
+        )
 
     def test_v114_doctor_aligns_plugin_and_schema_versions(self) -> None:
         backup_if_due(self.db_path, self.backup_dir, interval_hours=0)

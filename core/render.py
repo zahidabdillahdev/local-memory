@@ -417,6 +417,19 @@ def _doctor_status_style(status: str) -> str:
     }.get(status, "bold")
 
 
+def doctor_summary_line(payload: dict[str, Any]) -> str:
+    """Return the friendly one-line doctor outcome."""
+
+    status = str(payload.get("status") or "").lower()
+    if status == "ok":
+        return "Your local-memory is healthy — all checks passed."
+    return (
+        "Your local-memory needs attention: review the checks above, run "
+        "'hermes local-memory doctor --fix-orphans' for orphan chunks, or run "
+        "'hermes local-memory setup' to configure embeddings."
+    )
+
+
 def print_doctor(
     report: Any,
     *,
@@ -431,7 +444,8 @@ def print_doctor(
             f"local-memory doctor: {str(payload.get('status', 'unknown')).upper()} "
             f"({counts.get('ok', 0)} ok, {counts.get('warn', 0)} warn, "
             f"{counts.get('degraded', 0)} degraded, "
-            f"{counts.get('fail', 0)} fail)"
+            f"{counts.get('fail', 0)} fail)",
+            doctor_summary_line(payload),
         ]
         for check in payload.get("checks", []):
             lines.append(
@@ -482,6 +496,12 @@ def print_doctor(
                 else "red"
             ),
             expand=False,
+        )
+    )
+    console.print(
+        Text(
+            doctor_summary_line(payload),
+            style=_doctor_status_style(str(payload.get("status") or "")),
         )
     )
     categories: list[str] = []

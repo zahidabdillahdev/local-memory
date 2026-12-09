@@ -6,6 +6,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -45,17 +46,111 @@ class CLITests(unittest.TestCase):
     def tearDown(self) -> None:
         self.tempdir.cleanup()
 
-    def _run(self, *argv: str) -> tuple[int, str]:
+    def _run(
+        self, *argv: str, home: Path | None = None
+    ) -> tuple[int, str]:
         parser = argparse.ArgumentParser(prog="hermes")
         subs = parser.add_subparsers()
         local_memory = subs.add_parser("local-memory")
         cli.register_cli(local_memory)
         args = parser.parse_args(["local-memory", *argv])
         stdout = io.StringIO()
-        with mock.patch.object(cli, "_home", return_value=self.home):
+        target_home = self.home if home is None else home
+        with mock.patch.object(cli, "_home", return_value=target_home):
             with contextlib.redirect_stdout(stdout):
                 code = args.func(args)
         return code, stdout.getvalue()
+
+    def _help_text(self, *, styled: bool) -> str:
+        parser = argparse.ArgumentParser(prog="hermes")
+        subs = parser.add_subparsers()
+        local_memory = subs.add_parser("local-memory")
+        cli.register_cli(local_memory)
+        with mock.patch.object(cli, "_help_color_enabled", return_value=styled):
+            return local_memory.format_help()
+
+    def test_help_has_exact_description_groups_guide_and_examples(self) -> None:
+        help_text = self._help_text(styled=False)
+        self.assertIn(cli.LOCAL_MEMORY_DESCRIPTION, help_text)
+        headings = (
+            "Memory & Facts:",
+            "Sessions & Scopes:",
+            "Knowledge Graph & Consolidation:",
+            "Search, Trace & Quality:",
+            "Maintenance & Backup:",
+            "Setup, Health & UI:",
+        )
+        positions = [help_text.index(heading) for heading in headings]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn("stats", help_text)
+        for line in (
+            "Guide:",
+            "  Start with 'hermes local-memory doctor' to verify your runtime and database, or open 'hermes local-memory tui' for an interactive view.",
+            "  Session purges default to dry-run; pass --yes to apply changes.",
+            "Examples:",
+            "  hermes local-memory tui",
+            "  hermes local-memory doctor",
+            '  hermes local-memory search "release checklist"',
+            "  hermes local-memory session list",
+            "  hermes local-memory session purge <session_id> --yes",
+        ):
+            self.assertIn(line, help_text)
+        self.assertNotIn("\033[", help_text)
+
+    def test_help_color_falls_back_without_tty_or_when_disabled(self) -> None:
+        class TTY(io.StringIO):
+            def isatty(self) -> bool:
+                return True
+
+        with mock.patch.object(cli.sys, "stdout", io.StringIO()):
+            self.assertFalse(cli._help_color_enabled())
+        with mock.patch.object(
+            cli.sys, "stdout", TTY()
+        ), mock.patch.dict(os.environ, {"TERM": "xterm-256color"}, clear=False):
+            os.environ.pop("NO_COLOR", None)
+            self.assertTrue(cli._help_color_enabled())
+        with mock.patch.object(
+            cli.sys, "stdout", TTY()
+        ), mock.patch.dict(os.environ, {"NO_COLOR": "1"}, clear=False):
+            self.assertFalse(cli._help_color_enabled())
+        with mock.patch.object(
+            cli.sys, "stdout", TTY()
+        ), mock.patch.dict(os.environ, {"TERM": "dumb"}, clear=False):
+            os.environ.pop("NO_COLOR", None)
+            self.assertFalse(cli._help_color_enabled())
+
+    def test_help_uses_gruvbox_colors_when_styled(self) -> None:
+        help_text = self._help_text(styled=True)
+        self.assertIn("\033[38;2;184;187;38m", help_text)
+        self.assertIn("\033[38;2;250;189;47m", help_text)
+        self.assertIn("\033[38;2;235;219;178m", help_text)
+        self.assertIn("\033[38;2;142;192;124m", help_text)
+        self.assertIn("\033[38;2;211;134;155m", help_text)
+        self.assertIn(cli.LOCAL_MEMORY_DESCRIPTION, help_text)
+
+    def test_setup_prints_active_ready_message(self) -> None:
+        code, output = self._run("setup", "--embedding", "fts-only")
+        self.assertEqual(code, 0)
+        self.assertIn(cli.ACTIVE_READY_MESSAGE, output)
+
+    def test_first_setup_prints_initialization_message(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-first-setup-") as tmp:
+            fake_home = Path(tmp) / "home"
+            home = fake_home / ".hermes"
+            home.mkdir(parents=True)
+            (home / "local_memory.json").write_text("{}", encoding="utf-8")
+            with mock.patch.object(
+                cli.Path, "home", return_value=fake_home
+            ):
+                code, output = self._run(
+                    "setup", "--embedding", "fts-only", home=home
+                )
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "Initialized local-memory at ~/.hermes/local_memory.db. "
+            "Your local-memory is active and ready.",
+            output,
+        )
 
     def test_status_is_human_by_default_and_json_on_request(self) -> None:
         code, human = self._run("status")

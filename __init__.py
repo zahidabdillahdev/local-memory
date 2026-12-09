@@ -162,6 +162,21 @@ PROVIDER_NAME = "local-memory"
 # pyproject.toml, and CHANGELOG.md so drift is caught before release.
 _PLUGIN_VERSION = "1.0.4"
 
+_ACTIVE_READY_MESSAGE = (
+    "Your local-memory is active and ready. Run 'hermes local-memory doctor' "
+    "to check your setup or 'hermes local-memory tui' to open the TUI."
+)
+
+
+def _display_path(path: Any) -> str:
+    """Render a path relative to the user's home when possible."""
+
+    expanded = Path(path).expanduser()
+    try:
+        return f"~/{expanded.relative_to(Path.home())}"
+    except ValueError:
+        return str(expanded)
+
 
 def _is_compressed_summary_message(message: Any) -> bool:
     """Return True for derived compression summaries, not raw transcript turns."""
@@ -6963,6 +6978,8 @@ class LocalMemoryProvider(MemoryProvider):
         """Normalize first-run values and point the user at the next step."""
 
         home = Path(hermes_home).expanduser()
+        db_path = _resolve_db_path(home, _load_config(home))
+        first_run = not db_path.exists()
         try:
             # ``hermes memory setup`` stops after post_setup(), so this hook
             # must also activate the provider in the Hermes config it was
@@ -6982,7 +6999,6 @@ class LocalMemoryProvider(MemoryProvider):
             save_user_config_keys(_config_path(home), updates)
         if _config_path(home).exists():
             _config_path(home).chmod(0o600)
-        db_path = _resolve_db_path(home, _load_config(home))
         for suffix in ("", "-wal", "-shm", "-journal"):
             try:
                 Path(f"{db_path}{suffix}").chmod(0o600)
@@ -6991,6 +7007,13 @@ class LocalMemoryProvider(MemoryProvider):
         provider = str(
             _load_config(home).get("embedding_provider") or "none"
         ).strip().lower()
+        if first_run:
+            print(
+                f"Initialized local-memory at {_display_path(db_path)}. "
+                "Your local-memory is active and ready."
+            )
+        else:
+            print(_ACTIVE_READY_MESSAGE)
         if provider not in {"", "none"}:
             print(
                 "local-memory: run `hermes local-memory doctor` to verify "
