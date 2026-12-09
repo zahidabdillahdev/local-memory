@@ -32,6 +32,7 @@ from .widgets import (
     DoctorPane,
     FactTable,
     PendingTable,
+    ReviewTable,
     ScopeList,
     SessionTable,
     TrashTable,
@@ -42,7 +43,15 @@ try:
 except ImportError:  # direct import from the plugin directory
     from core.config import save_user_config_keys
 
-TAB_IDS = ("facts", "sessions", "pending", "health", "trash", "context")
+TAB_IDS = (
+    "review",
+    "facts",
+    "sessions",
+    "pending",
+    "health",
+    "trash",
+    "context",
+)
 
 
 def _short_path(path: str | Path) -> str:
@@ -90,12 +99,13 @@ class MemoryTUIApp(App[None]):
         ),
         Binding("question_mark", "help", "Help", priority=True),
         Binding("?", "help", "Help", show=False, priority=True),
-        Binding("1", "show_tab('facts')", "Facts", show=False),
-        Binding("2", "show_tab('sessions')", "Sessions", show=False),
-        Binding("3", "show_tab('pending')", "Pending", show=False),
-        Binding("4", "show_tab('health')", "Health", show=False),
-        Binding("5", "show_tab('trash')", "Trash", show=False),
-        Binding("6", "show_tab('context')", "Context", show=False),
+        Binding("1", "show_tab('review')", "Review", show=False),
+        Binding("2", "show_tab('facts')", "Facts", show=False),
+        Binding("3", "show_tab('sessions')", "Sessions", show=False),
+        Binding("4", "show_tab('pending')", "Pending", show=False),
+        Binding("5", "show_tab('health')", "Health", show=False),
+        Binding("6", "show_tab('trash')", "Trash", show=False),
+        Binding("7", "show_tab('context')", "Context", show=False),
         Binding("tab", "next_tab", "Next tab", show=False),
         Binding("shift+tab", "previous_tab", "Previous tab", show=False),
         Binding("slash", "focus_search", "Search"),
@@ -142,6 +152,10 @@ class MemoryTUIApp(App[None]):
         ),
         Binding("a", "approve_pending", "Approve", show=True),
         Binding("x", "reject_pending", "Reject", show=True),
+        Binding("k", "review_keep_left", "Keep left", show=True),
+        Binding("K", "review_keep_right", "Keep right", show=True),
+        Binding("b", "review_coexist", "Both valid", show=True),
+        Binding("A", "review_archive", "Archive", show=True),
         Binding("x", "delete_forever_x", "Delete Forever", show=False),
         Binding("X", "empty_trash", "Empty Trash", show=False),
         Binding("shift+x", "empty_trash", "Empty Trash", show=False),
@@ -203,7 +217,13 @@ class MemoryTUIApp(App[None]):
             yield ScopeList()
             with Vertical(id="main"):
                 with TabbedContent(initial="facts", id="tabs"):
-                    with TabPane("1 Facts", id="facts"):
+                    with TabPane("1 Review (0)", id="review"):
+                        with Horizontal(classes="split"):
+                            yield ReviewTable()
+                            yield DetailPane(
+                                id="review-detail", classes="detail-pane"
+                            )
+                    with TabPane("2 Facts", id="facts"):
                         yield Input(
                             placeholder="Live search (/, Esc clears)",
                             id="search",
@@ -213,29 +233,29 @@ class MemoryTUIApp(App[None]):
                             yield DetailPane(
                                 id="fact-detail", classes="detail-pane"
                             )
-                    with TabPane("2 Sessions", id="sessions"):
+                    with TabPane("3 Sessions", id="sessions"):
                         with Horizontal(classes="split"):
                             yield SessionTable()
                             yield DetailPane(
                                 id="session-detail", classes="detail-pane"
                             )
-                    with TabPane("3 Pending", id="pending"):
+                    with TabPane("4 Pending", id="pending"):
                         with Horizontal(classes="split"):
                             yield PendingTable()
                             yield DetailPane(
                                 id="pending-detail", classes="detail-pane"
                             )
-                    with TabPane("4 Health", id="health"):
+                    with TabPane("5 Health", id="health"):
                         with VerticalScroll(id="health-scroll"):
                             yield DetailPane(id="health-view")
                             yield DoctorPane(id="doctor-panel")
-                    with TabPane("5 Trash (0)", id="trash"):
+                    with TabPane("6 Trash (0)", id="trash"):
                         with Horizontal(classes="split"):
                             yield TrashTable()
                             yield DetailPane(
                                 id="trash-detail", classes="detail-pane"
                             )
-                    with TabPane("6 Context", id="context"):
+                    with TabPane("7 Context", id="context"):
                         with Vertical(id="preview-pane"):
                             yield Input(
                                 placeholder=(
@@ -377,6 +397,17 @@ class MemoryTUIApp(App[None]):
             if self.model.fact_rows:
                 facts.move_cursor(row=min(self.model.fact_index, len(self.model.fact_rows) - 1))
 
+            self.model.load_review()
+            review = self.query_one(ReviewTable)
+            review.show_review(self.model.review_items)
+            if self.model.review_items:
+                review.move_cursor(
+                    row=min(
+                        self.model.review_index,
+                        len(self.model.review_items) - 1,
+                    )
+                )
+
             sessions = self.query_one(SessionTable)
             sessions.show_sessions(self.model.session_rows)
             if self.model.session_rows:
@@ -408,8 +439,11 @@ class MemoryTUIApp(App[None]):
                 )
 
             tabs = self.query_one("#tabs", TabbedContent)
+            tabs.get_tab("review").label = (
+                f"1 Review ({self.model.review_counts.get('total', 0)})"
+            )
             tabs.get_tab("trash").label = (
-                f"5 Trash ({self.model.trash_count})"
+                f"6 Trash ({self.model.trash_count})"
             )
             self._update_details()
             if include_health:
@@ -424,6 +458,9 @@ class MemoryTUIApp(App[None]):
             self._refreshing = False
 
     def _update_details(self) -> None:
+        self.query_one("#review-detail", DetailPane).show_review(
+            self.model.selected_review()
+        )
         self.query_one("#fact-detail", DetailPane).show_fact(
             self.model.selected_fact(),
             show_links=self._fact_show_links,
@@ -477,7 +514,12 @@ class MemoryTUIApp(App[None]):
             return
         table_id = getattr(getattr(event, "data_table", None), "id", "")
         row = max(0, int(getattr(event, "cursor_row", 0) or 0))
-        if table_id == "facts-table":
+        if table_id == "review-table":
+            self.model.review_index = row
+            self.query_one("#review-detail", DetailPane).show_review(
+                self.model.selected_review()
+            )
+        elif table_id == "facts-table":
             self.model.fact_index = row
             self.query_one("#fact-detail", DetailPane).show_fact(
                 self.model.selected_fact(),
@@ -511,6 +553,20 @@ class MemoryTUIApp(App[None]):
         if active != "trash":
             self._last_non_trash_tab = active
         self.query_one("#context-bar", Static).update(self._context_text())
+        if active == "review":
+            self.model.load_review(force=True)
+            review = self.query_one(ReviewTable)
+            review.show_review(self.model.review_items)
+            if self.model.review_items:
+                review.move_cursor(
+                    row=min(
+                        self.model.review_index,
+                        len(self.model.review_items) - 1,
+                    )
+                )
+            self.query_one("#review-detail", DetailPane).show_review(
+                self.model.selected_review()
+            )
         if active == "health":
             self.refresh_health()
         if active == "context":
@@ -544,7 +600,14 @@ class MemoryTUIApp(App[None]):
         if action in {"inspect_session", "purge_session"}:
             return active == "sessions"
         if action in {"approve_pending", "reject_pending"}:
-            return active == "pending"
+            return active in {"pending", "review"}
+        if action in {
+            "review_keep_left",
+            "review_keep_right",
+            "review_coexist",
+            "review_archive",
+        }:
+            return active == "review"
         if action in {
             "compact_database",
             "doctor_check",
@@ -583,7 +646,9 @@ class MemoryTUIApp(App[None]):
 
     def _focus_active_pane(self) -> None:
         active = self.query_one("#tabs", TabbedContent).active
-        if active == "facts":
+        if active == "review":
+            self.query_one(ReviewTable).focus()
+        elif active == "facts":
             self.query_one(FactTable).focus()
         elif active == "sessions":
             self.query_one(SessionTable).focus()
@@ -634,7 +699,9 @@ class MemoryTUIApp(App[None]):
         self.model.trash = tab == "trash"
         if tab != "trash":
             self._last_non_trash_tab = tab
-        if tab == "facts":
+        if tab == "review":
+            self.query_one(ReviewTable).focus()
+        elif tab == "facts":
             self.query_one(FactTable).focus()
         elif tab == "sessions":
             self.query_one(SessionTable).focus()
@@ -1111,11 +1178,35 @@ class MemoryTUIApp(App[None]):
         )
 
     def action_approve_pending(self) -> None:
-        self.model.approve_selected()
+        active = self.query_one("#tabs", TabbedContent).active
+        if active == "review":
+            self.model.review_action("approve")
+        else:
+            self.model.approve_selected()
         self.refresh_all(reload=False)
 
     def action_reject_pending(self) -> None:
-        self.model.reject_selected()
+        active = self.query_one("#tabs", TabbedContent).active
+        if active == "review":
+            self.model.review_action("reject")
+        else:
+            self.model.reject_selected()
+        self.refresh_all(reload=False)
+
+    def action_review_keep_left(self) -> None:
+        self.model.review_action("keep_left")
+        self.refresh_all(reload=False)
+
+    def action_review_keep_right(self) -> None:
+        self.model.review_action("keep_right")
+        self.refresh_all(reload=False)
+
+    def action_review_coexist(self) -> None:
+        self.model.review_action("coexist")
+        self.refresh_all(reload=False)
+
+    def action_review_archive(self) -> None:
+        self.model.review_action("archive")
         self.refresh_all(reload=False)
 
     def action_help(self) -> None:

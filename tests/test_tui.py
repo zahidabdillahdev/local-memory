@@ -33,7 +33,7 @@ try:
         ThemePickerScreen,
     )
     from tui.theme import LOCAL_MEMORY_THEME, THEME_NAME
-    from tui.widgets import BrandBanner
+    from tui.widgets import BrandBanner, ReviewTable
     from tui.widgets.banner import BANNER_TEXT
     from tui.widgets.detail import _timestamp
 
@@ -67,8 +67,8 @@ class TUITests(unittest.TestCase):
     def test_title_uses_dynamic_plugin_version(self) -> None:
         from tui.version import PLUGIN_VERSION, TUI_TITLE
 
-        self.assertEqual(PLUGIN_VERSION, "1.0.5")
-        self.assertEqual(TUI_TITLE, "local-memory v1.0.5")
+        self.assertEqual(PLUGIN_VERSION, "1.1.0")
+        self.assertEqual(TUI_TITLE, "local-memory v1.1.0")
 
     def test_pending_approve_and_reject_behavior(self) -> None:
         from tui.data import MemoryTUI
@@ -175,7 +175,7 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(predicate(), "Textual state did not settle before timeout")
 
     def test_app_title_and_tty_only_osc_sequence(self) -> None:
-        self.assertEqual(MemoryTUIApp.TITLE, "local-memory v1.0.5")
+        self.assertEqual(MemoryTUIApp.TITLE, "local-memory v1.1.0")
 
         class TTY(io.StringIO):
             def isatty(self) -> bool:
@@ -183,13 +183,13 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
 
         tty = TTY()
         self.assertTrue(
-            _emit_terminal_title("local-memory v1.0.5", stream=tty)
+            _emit_terminal_title("local-memory v1.1.0", stream=tty)
         )
-        self.assertEqual(tty.getvalue(), "\033]0;local-memory v1.0.5\007")
+        self.assertEqual(tty.getvalue(), "\033]0;local-memory v1.1.0\007")
 
         plain = io.StringIO()
         self.assertFalse(
-            _emit_terminal_title("local-memory v1.0.5", stream=plain)
+            _emit_terminal_title("local-memory v1.1.0", stream=plain)
         )
         self.assertEqual(plain.getvalue(), "")
 
@@ -211,7 +211,7 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
             store.close()
             app = MemoryTUIApp(db_path)
             async with app.run_test(size=(120, 40)) as pilot:
-                await pilot.press("6")
+                await pilot.press("7")
                 tabs = app.query_one("#tabs", TabbedContent)
                 await self._wait_until(pilot, lambda: tabs.active == "context")
                 query = app.query_one("#preview-query", Input)
@@ -487,7 +487,7 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
                 self.assertLessEqual(footer.virtual_size.width, footer.size.width)
 
                 tabs = app.query_one("#tabs", TabbedContent)
-                await pilot.press("2")
+                await pilot.press("3")
                 await self._wait_until(pilot, lambda: tabs.active == "sessions")
                 await pilot.pause()
                 self.assertEqual(
@@ -496,14 +496,14 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
                     | {("⏎", "Inspect"), ("d", "Purge session")},
                 )
 
-                await pilot.press("4")
+                await pilot.press("5")
                 await self._wait_until(pilot, lambda: tabs.active == "health")
                 await pilot.pause()
                 self.assertEqual(
                     entries(), global_entries | {("c", "Compact DB")}
                 )
 
-                await pilot.press("3")
+                await pilot.press("4")
                 await self._wait_until(pilot, lambda: tabs.active == "pending")
                 await pilot.pause()
                 self.assertEqual(
@@ -514,7 +514,7 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
                 footer = app.query_one(Footer)
                 self.assertLessEqual(footer.virtual_size.width, footer.size.width)
 
-                await pilot.press("1")
+                await pilot.press("2")
                 await self._wait_until(pilot, lambda: tabs.active == "facts")
                 descriptions = {description for _, description in entries()}
                 for hidden in (
@@ -550,7 +550,7 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
             app = MemoryTUIApp(db_path)
             async with app.run_test(size=(80, 24)) as pilot:
                 tabs = app.query_one("#tabs", TabbedContent)
-                await pilot.press("3")
+                await pilot.press("4")
                 await self._wait_until(pilot, lambda: tabs.active == "pending")
                 await pilot.pause()
 
@@ -605,7 +605,7 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
             self._seed_purge_session(db_path)
             app = MemoryTUIApp(db_path)
             async with app.run_test(size=(120, 40)) as pilot:
-                await pilot.press("2")
+                await pilot.press("3")
                 await pilot.pause()
                 await pilot.press("d")
                 await self._wait_until(
@@ -633,7 +633,7 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
             self._seed_purge_session(db_path)
             app = MemoryTUIApp(db_path)
             async with app.run_test(size=(120, 40)) as pilot:
-                await pilot.press("2")
+                await pilot.press("3")
                 await pilot.pause()
                 await pilot.press("d")
                 await self._wait_until(
@@ -658,7 +658,7 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
             self._seed_purge_session(db_path)
             app = MemoryTUIApp(db_path)
             async with app.run_test(size=(120, 40)) as pilot:
-                await pilot.press("2")
+                await pilot.press("3")
                 await pilot.pause()
                 await pilot.press("d")
                 await self._wait_until(
@@ -684,7 +684,7 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
             store.close()
             app = MemoryTUIApp(db_path)
             async with app.run_test(size=(120, 40)) as pilot:
-                await pilot.press("4")
+                await pilot.press("5")
                 tabs = app.query_one("#tabs", TabbedContent)
                 await self._wait_until(pilot, lambda: tabs.active == "health")
                 await pilot.press("c")
@@ -716,13 +716,13 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
                 await self._wait_until(pilot, lambda: tabs.active == "facts")
                 self.assertTrue(app.query(Footer))
 
-                await pilot.press("2")
+                await pilot.press("3")
                 await self._wait_until(pilot, lambda: tabs.active == "sessions")
 
-                await pilot.press("3")
+                await pilot.press("4")
                 await self._wait_until(pilot, lambda: tabs.active == "pending")
 
-                await pilot.press("1")
+                await pilot.press("2")
                 await self._wait_until(pilot, lambda: tabs.active == "facts")
                 await pilot.press("/")
                 await pilot.press("k", "o", "p", "i")
@@ -749,6 +749,51 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("ctrl+c")
                 await self._wait_until(pilot, lambda: not app.is_running)
                 self.assertFalse(app.is_running)
+
+
+    async def test_review_tab_renders_and_resolves_conflict_and_pending(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-tui-review-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            store = MemoryStore(db_path)
+            store.add_fact("The API port is 8080", category="tool")
+            store.add_fact("The API port is 9090", category="tool")
+            store.add_observation("s-review", "User prefers dark mode")
+            store.close()
+
+            app = MemoryTUIApp(db_path)
+            async with app.run_test(size=(120, 40)) as pilot:
+                tabs = app.query_one("#tabs", TabbedContent)
+                await pilot.press("1")
+                await self._wait_until(pilot, lambda: tabs.active == "review")
+                await self._wait_until(
+                    pilot, lambda: len(app.model.review_items) == 2
+                )
+                self.assertEqual(app.focused.id, "review-table")
+                self.assertEqual(len(app.query_one(ReviewTable).rows), 2)
+                self.assertIn("1 Review (2)", str(tabs.get_tab("review").label))
+
+                await pilot.press("k")
+                await self._wait_until(
+                    pilot,
+                    lambda: app.model.review_counts.get("conflict") == 0
+                    and len(app.model.review_items) == 1,
+                )
+                self.assertIn("kept", app.model.message)
+                facts = app.model.store.list_active_facts(limit=10)
+                self.assertEqual(
+                    [row["text"] for row in facts], ["The API port is 8080"]
+                )
+
+                await pilot.press("a")
+                await self._wait_until(
+                    pilot,
+                    lambda: app.model.review_counts.get("pending") == 0
+                    and not app.model.review_items,
+                )
+                self.assertIn("approved", app.model.message)
+                self.assertIsNone(app.model.selected_review())
+                await pilot.press("ctrl+c")
+                await self._wait_until(pilot, lambda: not app.is_running)
 
 
 if __name__ == "__main__":

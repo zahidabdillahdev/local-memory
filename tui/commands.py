@@ -30,11 +30,13 @@ class MemoryCommandProvider(Provider):
                 lambda tab=tab: app.action_show_tab(tab),
             )
             for tab, label in (
+                ("review", "Review"),
                 ("facts", "Facts"),
                 ("sessions", "Sessions"),
                 ("pending", "Pending"),
                 ("health", "Health"),
                 ("trash", "Trash"),
+                ("context", "Context"),
             )
         ]
         commands.extend(
@@ -80,6 +82,26 @@ class MemoryCommandProvider(Provider):
                 ),
                 ("Approve observation", "Approve the selected pending observation", app.action_approve_pending),
                 ("Reject observation", "Reject the selected pending observation", app.action_reject_pending),
+                (
+                    "Keep left fact",
+                    "Resolve the selected conflict in favour of the left fact",
+                    app.action_review_keep_left,
+                ),
+                (
+                    "Keep right fact",
+                    "Resolve the selected conflict in favour of the right fact",
+                    app.action_review_keep_right,
+                ),
+                (
+                    "Keep both facts",
+                    "Mark both sides of the selected conflict as valid",
+                    app.action_review_coexist,
+                ),
+                (
+                    "Archive review item",
+                    "Archive the selected stale or harmful fact",
+                    app.action_review_archive,
+                ),
                 (
                     "Inspect session",
                     "Show the selected session in the detail pane",

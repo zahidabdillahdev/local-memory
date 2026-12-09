@@ -218,6 +218,109 @@ class DetailPane(Static):
             )
         self.update("\n".join(lines))
 
+    def show_review(self, item: dict[str, Any] | None) -> None:
+        if not item:
+            self.update("Review queue is clear.")
+            return
+        kind = str(item.get("kind") or "")
+        subkind = str(item.get("subkind") or "")
+        heading = kind if subkind in ("", kind) else f"{kind} / {subkind}"
+        lines = [
+            f"Review: {heading}",
+            "",
+            str(item.get("title") or ""),
+            "",
+            f"reason:   {_value(item, 'reason')}",
+            f"actions:  {', '.join(str(a) for a in item.get('actions') or []) or '-'}",
+        ]
+        if kind == "conflict":
+            left = item.get("left") or {}
+            right = item.get("right") or {}
+            left_meta = [
+                f"category: {_value(left, 'category')}",
+                f"scope: {_value(left, 'scope_id') or 'Global'}",
+            ]
+            right_meta = [
+                f"category: {_value(right, 'category')}",
+                f"scope: {_value(right, 'scope_id') or 'Global'}",
+            ]
+            left_extra: list[str] = []
+            right_extra: list[str] = []
+            if left.get("pinned"):
+                left_extra.append("pinned")
+            if right.get("pinned"):
+                right_extra.append("pinned")
+            if left.get("importance") is not None:
+                left_extra.append(f"importance: {_value(left, 'importance')}")
+            if right.get("importance") is not None:
+                right_extra.append(f"importance: {_value(right, 'importance')}")
+            lines.extend(
+                [
+                    "",
+                    f"left #{_value(left, 'id')}",
+                    _value(left, "text", ""),
+                    f"  {' | '.join(left_meta)}",
+                    *([f"  {' | '.join(left_extra)}"] if left_extra else []),
+                    "",
+                    f"right #{_value(right, 'id')}",
+                    _value(right, "text", ""),
+                    f"  {' | '.join(right_meta)}",
+                    *([f"  {' | '.join(right_extra)}"] if right_extra else []),
+                ]
+            )
+            evidence = item.get("evidence") or {}
+            if evidence:
+                lines.extend(
+                    [
+                        "",
+                        f"lexical: {evidence.get('lexical', '-')} | "
+                        f"entity: {evidence.get('entity', '-')} | "
+                        f"score: {evidence.get('score', '-')}",
+                    ]
+                )
+        elif kind == "pending":
+            pending = item.get("pending") or {}
+            lines.extend(
+                [
+                    "",
+                    f"type:       {_value(pending, 'type', 'general')}",
+                    f"confidence: {_value(pending, 'confidence')}",
+                    f"trust:      {_value(pending, 'trust')}",
+                    f"workspace:  {_value(pending, 'workspace_id')}",
+                    f"scope:      {_value(pending, 'scope_id') or 'Global'}",
+                    f"created:    {_timestamp(pending.get('created_at'))}",
+                ]
+            )
+            if pending.get("conflicts_with") not in (None, ""):
+                lines.append(
+                    f"conflicts:  #{pending.get('conflicts_with')} "
+                    f"{_value(pending, 'conflict_reason', '')}"
+                )
+        else:
+            fact = item.get("fact") or {}
+            lines.extend(
+                [
+                    "",
+                    f"fact:       #{_value(fact, 'id')}",
+                    f"category:   {_value(fact, 'category')}",
+                    f"scope:      {_value(fact, 'scope_id') or 'Global'}",
+                    f"pinned:     {bool(fact.get('pinned'))}",
+                    f"importance: {_value(fact, 'importance')}",
+                    f"confidence: {_value(fact, 'confidence')}",
+                    f"recalls:    {_value(fact, 'recall_count')}",
+                    f"created:    {_timestamp(fact.get('created_at'))}",
+                ]
+            )
+            summary = item.get("feedback") or {}
+            if summary:
+                lines.append(
+                    f"feedback:   helpful={summary.get('helpful', 0)} "
+                    f"unhelpful={summary.get('unhelpful', 0)} "
+                    f"harmful={summary.get('harmful', 0)} "
+                    f"stale={summary.get('stale', 0)}"
+                )
+        self.update("\n".join(lines))
+
     def show_trash_item(self, row: dict[str, Any] | None) -> None:
         if not row:
             self.update("Trash is empty.")

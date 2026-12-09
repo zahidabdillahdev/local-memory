@@ -12,6 +12,7 @@ try:
     from ..core.embeddings import EmbeddingIndex, build_embedder
     from ..core.extraction import ObservationResolver
     from ..core.maintenance import backup_status, resolve_backup_dir
+    from ..core.review import apply_review_action, build_review_queue
     from ..core.scoping import (
         DEFAULT_GLOBAL_CATEGORIES,
         DEFAULT_PROJECT_CATEGORIES,
@@ -31,6 +32,7 @@ except ImportError:  # direct import from the plugin directory
     from core.embeddings import EmbeddingIndex, build_embedder
     from core.extraction import ObservationResolver
     from core.maintenance import backup_status, resolve_backup_dir
+    from core.review import apply_review_action, build_review_queue
     from core.scoping import (
         DEFAULT_GLOBAL_CATEGORIES,
         DEFAULT_PROJECT_CATEGORIES,
@@ -105,6 +107,7 @@ class MemoryTUI:
         self.fact_index = 0
         self.pending_index = 0
         self.trash_index = 0
+        self.review_index = 0
         self.query = ""
         self.outcome_only = False
         self.trash = False  # compatibility with the old hidden toggle
@@ -119,10 +122,22 @@ class MemoryTUI:
         self.fact_rows: list[dict[str, Any]] = []
         self.pending_rows: list[dict[str, Any]] = []
         self.trash_rows: list[dict[str, Any]] = []
+        self.review_items: list[dict[str, Any]] = []
+        self.review_counts: dict[str, int] = {
+            "total": 0,
+            "conflict": 0,
+            "pending": 0,
+            "feedback": 0,
+            "stale": 0,
+        }
+        self.review_queue: dict[str, Any] = {}
+        self.review_loaded = False
+        self.review_error = ""
         self.trash_count = 0
         self.trash_fact_count = 0
         self.trash_session_count = 0
         self.refresh()
+        self.load_review(force=True)
 
     def _close_partial(self) -> None:
         """Best-effort cleanup when startup fails halfway through."""
@@ -377,6 +392,7 @@ class MemoryTUI:
         try:
             self._refresh_locked()
             self.refresh_error = ""
+            self.review_loaded = False
         except (sqlite3.Error, OSError) as exc:
             for name, value in snapshot.items():
                 setattr(self, name, value)
@@ -525,6 +541,152 @@ class MemoryTUI:
         return self.session_rows[
             min(self.session_index, len(self.session_rows) - 1)
         ]
+
+    def load_review(self, *, force: bool = False) -> dict[str, Any]:
+        """Build the review queue from existing signals, with a small cache."""
+
+        if self.review_loaded and not force:
+            return self.review_queue
+        workspace, _scope = self._scope_filter()
+        try:
+            queue = build_review_queue(
+                self.store,
+                peer_id=self.peer_id,
+                workspace_id=workspace,
+                **self._read_scope_kwargs(),
+            )
+        except Exception as exc:
+            logger.debug("local-memory: review queue failed", exc_info=True)
+            self.review_error = str(exc)
+            self.review_items = []
+            self.review_counts = {
+                "total": 0,
+                "conflict": 0,
+                "pending": 0,
+                "feedback": 0,
+                "stale": 0,
+            }
+            self.review_queue = {}
+            self.review_loaded = True
+            return self.review_queue
+        self.review_error = ""
+        self.review_queue = queue
+        self.review_items = list(queue.get("items") or [])
+        self.review_counts = dict(queue.get("counts") or {})
+        self.review_index = min(
+            self.review_index, max(0, len(self.review_items) - 1)
+        )
+        self.review_loaded = True
+        return queue
+
+    def selected_review(self) -> dict[str, Any] | None:
+        if not self.review_items:
+            return None
+        return self.review_items[
+            min(self.review_index, len(self.review_items) - 1)
+        ]
+
+    def review_action(self, action: str) -> dict[str, Any] | None:
+        item = self.selected_review()
+        if not item:
+            self.message = "No review item selected"
+            return None
+        workspace, _scope = self._scope_filter()
+        try:
+            result = apply_review_action(
+                self.store,
+                item,
+                action,
+                peer_id=self.peer_id,
+                workspace_id=workspace,
+                actor="tui-review",
+            )
+        except Exception as exc:
+            logger.debug("local-memory: review action failed", exc_info=True)
+            self.message = f"Review action failed: {exc}"
+            return {"status": "error", "action": action, "item": item.get("key")}
+        status = str(result.get("status") or "")
+        if status in {"kept", "coexist", "approved", "rejected", "archived"}:
+            self.message = f"Review {action}: {status}"
+        elif status == "invalid_action":
+            self.message = f"Action {action} is not available for this item"
+        else:
+            detail = result.get("result") or {}
+            reason = detail.get("status") if isinstance(detail, dict) else ""
+            self.message = f"Review {action}: {status or reason or 'no change'}"
+        self.refresh()
+        self.load_review(force=True)
+        return result
+
+    def archive_review_selected(self) -> dict[str, Any] | None:
+        return self.review_action("archive")
+
+    def approve_selected(self) -> dict[str, Any] | None:
+        pending = self.selected_pending()
+        if not pending:
+            self.message = "No pending item selected"
+            return None
+        return self.approve_pending(pending)
+
+    def approve_pending(self, pending: dict[str, Any]) -> dict[str, Any] | None:
+        if str(pending.get("_kind")) == "lesson":
+            result = self.store.promote_session_learning(
+                int(pending["id"]),
+                resolved_by="tui",
+                resolution_reason="approved in TUI",
+            )
+            self.message = f"Session learning {pending['id']}: durable"
+            self.refresh()
+            return result
+        observation = pending
+        resolver = ObservationResolver(self.store)
+        result = resolver.resolve(
+            observation,
+            peer_id=str(observation.get("peer_id") or self.peer_id),
+            workspace_id=str(observation.get("workspace_id") or self.workspace_id),
+            scope_id=str(observation.get("scope_id") or ""),
+            source_event_id=observation.get("event_id"),
+            approve_conflict=True,
+            human_approved=True,
+        )
+        if str(result.get("status") or "") in {"created", "superseded", "duplicate"}:
+            self.store.resolve_observation(
+                int(observation["id"]),
+                "accepted",
+                resolved_fact_id=result.get("fact_id") or result.get("id"),
+                resolved_by="tui",
+                resolution_reason="approved in TUI",
+            )
+        self.message = f"Observation {observation['id']}: {result.get('status')}"
+        self.refresh()
+        return result
+
+    def reject_selected(self) -> dict[str, Any] | None:
+        pending = self.selected_pending()
+        if not pending:
+            self.message = "No pending item selected"
+            return None
+        return self.reject_pending(pending)
+
+    def reject_pending(self, pending: dict[str, Any]) -> dict[str, Any] | None:
+        if str(pending.get("_kind")) == "lesson":
+            result = self.store.reject_session_learning(
+                int(pending["id"]),
+                resolved_by="tui",
+                resolution_reason="rejected in TUI",
+            )
+            self.message = f"Rejected session learning {pending['id']}"
+            self.refresh()
+            return result
+        result = self.store.resolve_observation(
+            int(pending["id"]),
+            "rejected",
+            resolved_by="tui",
+            resolution_reason="rejected in TUI",
+        )
+        self.message = f"Rejected observation {pending['id']}"
+        self.refresh()
+        return result
 
     def selected_pending(self) -> dict[str, Any] | None:
         if not self.pending_rows:
@@ -1059,67 +1221,6 @@ class MemoryTUI:
             "facts_deleted": len(fact_ids),
             "sessions_deleted": len(session_rows),
         }
-
-    def approve_selected(self) -> dict[str, Any] | None:
-        pending = self.selected_pending()
-        if not pending:
-            self.message = "No pending item selected"
-            return None
-        if str(pending.get("_kind")) == "lesson":
-            result = self.store.promote_session_learning(
-                int(pending["id"]),
-                resolved_by="tui",
-                resolution_reason="approved in TUI",
-            )
-            self.message = f"Session learning {pending['id']}: durable"
-            self.refresh()
-            return result
-        observation = pending
-        resolver = ObservationResolver(self.store)
-        result = resolver.resolve(
-            observation,
-            peer_id=str(observation.get("peer_id") or self.peer_id),
-            workspace_id=str(observation.get("workspace_id") or self.workspace_id),
-            scope_id=str(observation.get("scope_id") or ""),
-            source_event_id=observation.get("event_id"),
-            approve_conflict=True,
-            human_approved=True,
-        )
-        if str(result.get("status") or "") in {"created", "superseded", "duplicate"}:
-            self.store.resolve_observation(
-                int(observation["id"]),
-                "accepted",
-                resolved_fact_id=result.get("fact_id") or result.get("id"),
-                resolved_by="tui",
-                resolution_reason="approved in TUI",
-            )
-        self.message = f"Observation {observation['id']}: {result.get('status')}"
-        self.refresh()
-        return result
-
-    def reject_selected(self) -> dict[str, Any] | None:
-        pending = self.selected_pending()
-        if not pending:
-            self.message = "No pending item selected"
-            return None
-        if str(pending.get("_kind")) == "lesson":
-            result = self.store.reject_session_learning(
-                int(pending["id"]),
-                resolved_by="tui",
-                resolution_reason="rejected in TUI",
-            )
-            self.message = f"Rejected session learning {pending['id']}"
-            self.refresh()
-            return result
-        result = self.store.resolve_observation(
-            int(pending["id"]),
-            "rejected",
-            resolved_by="tui",
-            resolution_reason="rejected in TUI",
-        )
-        self.message = f"Rejected observation {pending['id']}"
-        self.refresh()
-        return result
 
 
 def smoke_test(db_path: str | Path) -> dict[str, Any]:

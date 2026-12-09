@@ -61,9 +61,10 @@ dependencies.
 | `core/scoping.py` | Typed scopes and read/write inheritance |
 | `core/cli.py` | `hermes local-memory ...` subcommand implementation |
 | `core/doctor.py` | Read-only diagnostics and safe repairs |
+| `core/review.py` | Read-only Review Center queue and explicit resolution actions |
 | `core/portability.py` | JSONL/Markdown export and idempotent import |
 | `core/embeddings.py` | Pluggable embedding backends |
-| `tui/` | Textual 5-tab TUI |
+| `tui/` | Textual 7-tab TUI |
 | `tui.py` | Root TUI entrypoint wrapper for `python tui.py` |
 | `tests/` | Unit/integration/TUI tests (temp dirs only) |
 | `docs/` | Compatibility, configuration, threat model, recipes |

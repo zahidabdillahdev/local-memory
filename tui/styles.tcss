@@ -189,6 +189,7 @@ TabPane {
 }
 
 .table-pane,
+#review-table,
 #facts-table,
 #sessions-table,
 #pending-table,

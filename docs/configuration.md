@@ -312,6 +312,35 @@ sidecar. `hermes local-memory backup --force` returns the digest and checksum
 path; `hermes local-memory health` reports checksum verification status.
 Existing manual backups are never rewritten or pruned.
 
+Preview a restore without writing:
+
+```bash
+hermes local-memory backup --list
+hermes local-memory backup --verify latest
+hermes local-memory backup --restore latest
+```
+
+`--verify` checks the sidecar SHA-256, schema version, integrity, and fact
+counts. A restore is a dry run until `--yes` is passed. To write a side copy
+while leaving the live database untouched:
+
+```bash
+hermes local-memory backup --restore latest --to ./restored.db --yes
+```
+
+To replace the live database, close Hermes first and pass both flags:
+
+```bash
+hermes local-memory backup --restore latest --replace --yes
+```
+
+The replace path stages the backup, verifies the staged copy, creates a fresh
+safety backup, refuses while any process holds the database file, and only then
+swaps the file atomically. A failed verification or staging step never touches
+the live database. Restore reasons such as
+`live_database_open_close_hermes` and `safety_backup_failed` are reported as
+JSON so scripts can distinguish a refusal from a completed restore.
+
 ## Operational commands
 
 ```bash

@@ -51,7 +51,11 @@ try:
         backup_if_due,
         backup_now,
         backup_status,
+        inspect_backup,
+        list_backups,
         resolve_backup_dir,
+        resolve_backup_path,
+        restore_backup,
     )
     from .portability import (
         CONFLICT_POLICIES,
@@ -73,6 +77,7 @@ try:
         print_search,
         print_status,
     )
+    from .review import build_review_queue
     from .scoping import (
         DEFAULT_GLOBAL_CATEGORIES,
         DEFAULT_PROJECT_CATEGORIES,
@@ -101,6 +106,7 @@ try:
         CATEGORIES,
         LINK_RELATIONS,
         OUTCOME_STATUSES,
+        SCHEMA_VERSION,
         MemoryStore,
         ReadOnlyStore,
         SchemaVersionError,
@@ -142,7 +148,11 @@ except ImportError:  # direct import from the plugin directory
         backup_if_due,
         backup_now,
         backup_status,
+        inspect_backup,
+        list_backups,
         resolve_backup_dir,
+        resolve_backup_path,
+        restore_backup,
     )
     from core.portability import (
         CONFLICT_POLICIES,
@@ -163,6 +173,7 @@ except ImportError:  # direct import from the plugin directory
         print_search,
         print_status,
     )
+    from core.review import build_review_queue
     from core.scoping import (
         DEFAULT_GLOBAL_CATEGORIES,
         DEFAULT_PROJECT_CATEGORIES,
@@ -191,6 +202,7 @@ except ImportError:  # direct import from the plugin directory
         CATEGORIES,
         LINK_RELATIONS,
         OUTCOME_STATUSES,
+        SCHEMA_VERSION,
         MemoryStore,
         ReadOnlyStore,
         SchemaVersionError,
@@ -1687,12 +1699,73 @@ def _doctor(args: argparse.Namespace) -> int:
 def _backup(args: argparse.Namespace) -> int:
     home = _home()
     config = _config(home)
+    db_path = _db_path(home, config)
+    backup_dir = resolve_backup_dir(home, config.get("backup_dir"))
+    keep = max(1, int(config.get("backup_keep", 7)))
+
+    if getattr(args, "list_backups", False):
+        result = list_backups(backup_dir)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0
+
+    verify_value = getattr(args, "verify", None)
+    if verify_value is not None:
+        candidate = resolve_backup_path(verify_value, backup_dir)
+        if candidate is None:
+            result = {
+                "status": "missing_backup",
+                "dir": str(backup_dir),
+            }
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            return 1
+        result = inspect_backup(
+            candidate,
+            expected_schema=SCHEMA_VERSION,
+            allow_unverified=bool(getattr(args, "allow_unverified", False)),
+        )
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0 if result.get("valid") else 1
+
+    restore_value = getattr(args, "restore", None)
+    if restore_value is not None:
+        candidate = resolve_backup_path(restore_value, backup_dir)
+        if candidate is None:
+            result = {
+                "status": "missing_backup",
+                "dir": str(backup_dir),
+            }
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            return 1
+        target = getattr(args, "to", None)
+        replace = bool(getattr(args, "replace", False))
+        if target and replace:
+            result = {
+                "status": "refused",
+                "reason": "target_and_replace_are_mutually_exclusive",
+            }
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            return 1
+        result = restore_backup(
+            candidate,
+            db_path,
+            target_path=target,
+            replace=replace,
+            dry_run=bool(getattr(args, "dry_run", False) or not getattr(args, "yes", False)),
+            yes=bool(getattr(args, "yes", False)),
+            expected_schema=SCHEMA_VERSION,
+            allow_unverified=bool(getattr(args, "allow_unverified", False)),
+            backup_dir=backup_dir,
+            keep=keep,
+        )
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0 if result.get("status") in {"dry_run", "restored"} else 1
+
     interval = 0 if args.force else float(config.get("backup_interval_hours", 24))
     result = backup_if_due(
-        _db_path(home, config),
-        resolve_backup_dir(home, config.get("backup_dir")),
+        db_path,
+        backup_dir,
         interval_hours=interval,
-        keep=max(1, int(config.get("backup_keep", 7))),
+        keep=keep,
     )
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return 0 if result.get("status") in {"created", "skipped"} else 1
@@ -2217,6 +2290,77 @@ def _stats_overview(args: argparse.Namespace) -> int:
     print(f"  links         {health['dangling_links']} dangling active links")
     print(f"  duplicates    {health['duplicate_active_facts']} duplicate active facts")
     print(f"  fts mismatch  {health['fts_row_mismatch']} rows")
+    return 0
+
+
+def _review(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    db_path = Path(_db_path(home, config))
+    workspace = str(
+        getattr(args, "workspace", None)
+        or config.get("workspace_id")
+        or "hermes"
+    ).strip() or "hermes"
+    peer_id = str(getattr(args, "peer", "") or "local-user")
+    scope_filter = getattr(args, "scope", None)
+    try:
+        if not db_path.exists():
+            raise FileNotFoundError(f"database not found: {db_path}")
+        store = ReadOnlyStore(db_path)
+    except (sqlite3.Error, OSError) as exc:
+        return _storage_error(args, "local-memory review", exc)
+    try:
+        queue = build_review_queue(
+            store,
+            peer_id=peer_id,
+            workspace_id="" if scope_filter is None else workspace,
+            scope_id=(
+                normalize_scope_id(scope_filter)
+                if scope_filter is not None
+                else ""
+            ),
+            all_scopes=scope_filter is None,
+            item_limit=max(1, min(200, int(getattr(args, "limit", 60)))),
+            facts_limit=max(2, min(2000, int(getattr(args, "facts_limit", 500)))),
+            max_pairs=max(1, min(500000, int(getattr(args, "max_pairs", 15000)))),
+        )
+    except (sqlite3.Error, OSError) as exc:
+        return _storage_error(args, "local-memory review", exc)
+    finally:
+        store.close()
+    payload = {
+        "ok": True,
+        "workspace_id": workspace,
+        "scope_filter": scope_filter,
+        **queue,
+    }
+    if getattr(args, "json", False):
+        print_json(payload)
+        return 0
+    counts = queue["counts"]
+    print("local-memory review (read-only)")
+    print(
+        f"  queue         {counts['total']} items"
+        f" | {counts['conflict']} conflict"
+        f" | {counts['pending']} pending"
+        f" | {counts['feedback']} feedback"
+        f" | {counts['stale']} stale"
+    )
+    audit = queue["audit"]
+    print(
+        f"  audit         {audit['facts_scanned']} facts"
+        f" | {audit['pairs_scanned']} pairs"
+        + (" | truncated" if audit["truncated"] else "")
+    )
+    if not queue["items"]:
+        print("  nothing needs a decision")
+        return 0
+    for item in queue["items"]:
+        print(
+            f"  {item['kind']:<8} {item['title'][:64]:<64}  "
+            f"{item['reason'][:80]}"
+        )
     return 0
 
 
@@ -3694,8 +3838,59 @@ def register_cli(subparser: Any) -> None:
     _add_scope_args(keywords)
     keywords.set_defaults(func=_keywords)
 
-    backup = subs.add_parser("backup", help="Run a verified SQLite backup now")
-    backup.add_argument("--force", action="store_true")
+    backup = subs.add_parser(
+        "backup", help="Create, list, verify, or restore verified SQLite backups"
+    )
+    backup_action = backup.add_mutually_exclusive_group()
+    backup_action.add_argument(
+        "--force", action="store_true", help="create a backup even if one is fresh"
+    )
+    backup_action.add_argument(
+        "--list",
+        action="store_true",
+        dest="list_backups",
+        help="list backups without hashing them",
+    )
+    backup_action.add_argument(
+        "--verify",
+        nargs="?",
+        const="latest",
+        default=None,
+        metavar="FILE",
+        help="verify a backup by path, name, or latest (default)",
+    )
+    backup_action.add_argument(
+        "--restore",
+        default=None,
+        metavar="FILE",
+        help="restore a backup by path, name, or latest",
+    )
+    backup.add_argument(
+        "--to",
+        default=None,
+        metavar="PATH",
+        help="write the restored database to PATH instead of replacing live",
+    )
+    backup.add_argument(
+        "--replace",
+        action="store_true",
+        help="replace the live database after a verified pre-restore safety backup",
+    )
+    backup.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="show the restore plan without writing (restore defaults to dry-run)",
+    )
+    backup.add_argument(
+        "--yes",
+        action="store_true",
+        help="confirm a restore that writes a database",
+    )
+    backup.add_argument(
+        "--allow-unverified",
+        action="store_true",
+        help="allow a backup with a missing or mismatched checksum sidecar",
+    )
     backup.set_defaults(func=_backup)
 
     list_facts = subs.add_parser("list", help="List active facts without loading embeddings")
@@ -3738,6 +3933,42 @@ def register_cli(subparser: Any) -> None:
     )
     _add_output_args(stats)
     stats.set_defaults(func=_stats_overview)
+
+    review = subs.add_parser(
+        "review",
+        help="Show one read-only queue of decisions that need attention",
+    )
+    review.add_argument(
+        "--peer",
+        default="local-user",
+        help="peer id to review (default: local-user)",
+    )
+    _add_workspace_arg(review)
+    review.add_argument(
+        "--scope",
+        default=None,
+        help="exact scope filter (default: review every scope)",
+    )
+    review.add_argument(
+        "--limit",
+        type=int,
+        default=60,
+        help="maximum items per signal (default: 60)",
+    )
+    review.add_argument(
+        "--facts-limit",
+        type=int,
+        default=500,
+        help="maximum active facts to audit for conflicts (default: 500)",
+    )
+    review.add_argument(
+        "--max-pairs",
+        type=int,
+        default=15000,
+        help="maximum conflict pairs to compare (default: 15000)",
+    )
+    _add_output_args(review)
+    review.set_defaults(func=_review)
 
     conflicts = subs.add_parser(
         "conflicts",

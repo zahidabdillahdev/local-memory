@@ -1,0 +1,466 @@
+"""Deterministic review queue for the TUI and read-only CLI.
+
+The review queue is a sorting desk, not a second memory store.  It gathers
+signals that already exist in SQLite (pending observations, conflict audit
+pairs, stale candidates, and harmful feedback) and presents them in one place.
+Building the queue never calls an LLM, never loads embeddings, never writes, and
+never expands the schema.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Sequence
+
+try:
+    from .conflict import audit_fact_conflicts
+    from .dream import STALE_AGE_DAYS, STALE_MIN_IMPORTANCE
+    from .extraction import ObservationResolver
+except ImportError:  # direct import from the plugin directory
+    from core.conflict import audit_fact_conflicts
+    from core.dream import STALE_AGE_DAYS, STALE_MIN_IMPORTANCE
+    from core.extraction import ObservationResolver
+
+_KIND_ORDER = {"conflict": 0, "pending": 1, "feedback": 2, "stale": 3}
+_SUBKIND_ORDER = {"duplicate": 0, "conflict": 1, "review": 2}
+_PROTECTED_CATEGORIES = {"user_pref", "decision", "outcome"}
+_MAX_TEXT = 160
+
+
+def _age_days(value: Any) -> float:
+    try:
+        stamp = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        return max(0.0, (datetime.now(timezone.utc) - stamp).total_seconds() / 86400.0)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+
+
+def _short(text: Any, limit: int = _MAX_TEXT) -> str:
+    value = " ".join(str(text or "").split())
+    if len(value) <= limit:
+        return value
+    return value[: max(0, limit - 3)].rstrip() + "..."
+
+
+def _float(value: Any, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _fact_ref(fact: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": _int(fact.get("id")),
+        "text": str(fact.get("text") or ""),
+        "category": str(fact.get("category") or "general"),
+        "scope_id": str(fact.get("scope_id") or ""),
+        "workspace_id": str(fact.get("workspace_id") or ""),
+        "peer_id": str(fact.get("peer_id") or ""),
+        "pinned": bool(fact.get("pinned")),
+        "importance": _float(fact.get("importance")),
+        "confidence": _float(fact.get("confidence")),
+        "recall_count": _int(fact.get("recall_count")),
+        "created_at": str(fact.get("created_at") or ""),
+    }
+
+
+def _pending_item(row: dict[str, Any]) -> dict[str, Any]:
+    subkind = str(row.get("_kind") or "observation")
+    text = _short(row.get("text") or row.get("summary") or "")
+    if subkind == "lesson":
+        reason = "session lesson needs a decision"
+    else:
+        reason = "observation needs a decision"
+        if str(row.get("conflicts_with") or "").strip():
+            reason = "possible conflict with an existing fact"
+    return {
+        "key": f"pending:{subkind}:{_int(row.get('id'))}",
+        "kind": "pending",
+        "subkind": subkind,
+        "title": text,
+        "reason": reason,
+        "fact_id": None,
+        "pending": row,
+        "actions": ["approve", "reject"],
+        "text": str(row.get("text") or row.get("summary") or ""),
+    }
+
+
+def _conflict_item(pair: dict[str, Any], group: dict[str, Any]) -> dict[str, Any]:
+    left = pair.get("left") or {}
+    right = pair.get("right") or {}
+    left_id = _int(left.get("id"))
+    right_id = _int(right.get("id"))
+    subkind = str(group.get("kind") or "conflict")
+    scope_relation = str(pair.get("scope_relation") or "")
+    category_relation = str(pair.get("category_relation") or "")
+    protected = bool(left.get("pinned")) or bool(right.get("pinned"))
+    actions = ["coexist"]
+    if scope_relation == "same_scope" and not protected:
+        actions = ["keep_left", "keep_right", "coexist"]
+    reason = str(pair.get("reason") or "facts need review")
+    if protected:
+        reason += " (pinned fact protected)"
+    if scope_relation != "same_scope":
+        reason += f" ({scope_relation.replace('_', '-')})"
+    if category_relation != "same_category":
+        reason += f" ({category_relation.replace('_', '-')})"
+    return {
+        "key": f"conflict:{left_id}:{right_id}",
+        "kind": "conflict",
+        "subkind": subkind,
+        "title": f"#{left_id} vs #{right_id}",
+        "reason": reason,
+        "fact_id": left_id,
+        "left": left,
+        "right": right,
+        "scope_relation": scope_relation,
+        "category_relation": category_relation,
+        "evidence": pair.get("evidence") or {},
+        "actions": actions,
+        "text": str(left.get("text") or ""),
+        "conflicting_text": str(right.get("text") or ""),
+    }
+
+
+def _stale_item(fact: dict[str, Any]) -> dict[str, Any]:
+    age = _age_days(fact.get("created_at"))
+    importance = _float(fact.get("importance"))
+    reason = (
+        f"{age:.0f} days old, never recalled, importance {importance:.2f}"
+    )
+    return {
+        "key": f"stale:{_int(fact.get('id'))}",
+        "kind": "stale",
+        "subkind": "stale",
+        "title": _short(fact.get("text")),
+        "reason": reason,
+        "fact_id": _int(fact.get("id")),
+        "fact": _fact_ref(fact),
+        "age_days": round(age, 1),
+        "actions": ["inspect"] if fact.get("pinned") else ["archive", "inspect"],
+        "text": str(fact.get("text") or ""),
+    }
+
+
+def _feedback_item(fact: dict[str, Any], summary: dict[str, int]) -> dict[str, Any]:
+    harmful = _int(summary.get("harmful"))
+    unhelpful = _int(summary.get("unhelpful"))
+    stale = _int(summary.get("stale"))
+    if harmful:
+        reason = f"marked harmful {harmful} time(s)"
+    elif unhelpful:
+        reason = f"marked unhelpful {unhelpful} time(s)"
+    else:
+        reason = f"marked stale {stale} time(s)"
+    return {
+        "key": f"feedback:{_int(fact.get('id'))}",
+        "kind": "feedback",
+        "subkind": "feedback",
+        "title": _short(fact.get("text")),
+        "reason": reason,
+        "fact_id": _int(fact.get("id")),
+        "fact": _fact_ref(fact),
+        "feedback": dict(summary),
+        "actions": ["inspect"] if fact.get("pinned") else ["archive", "inspect"],
+        "text": str(fact.get("text") or ""),
+    }
+
+
+def build_review_queue(
+    store: Any,
+    *,
+    peer_id: str = "local-user",
+    workspace_id: str = "",
+    scope_id: str = "",
+    scope_ids: Sequence[str] | None = None,
+    all_scopes: bool = False,
+    item_limit: int = 60,
+    facts_limit: int = 500,
+    max_pairs: int = 15000,
+) -> dict[str, Any]:
+    """Build one deterministic review queue from existing SQLite signals."""
+
+    item_limit = max(1, min(_int(item_limit, 60), 200))
+    facts_limit = max(2, min(_int(facts_limit, 500), 2000))
+    scope_kwargs: dict[str, Any] = {}
+    if all_scopes:
+        scope_kwargs["all_scopes"] = True
+    elif scope_ids is not None:
+        scope_kwargs["scope_ids"] = list(scope_ids)
+    elif scope_id:
+        scope_kwargs["scope_ids"] = [str(scope_id)]
+    else:
+        scope_kwargs["scope_ids"] = [""]
+
+    observations = store.list_observations(
+        status="candidate",
+        limit=item_limit,
+        workspace_id=workspace_id,
+        **scope_kwargs,
+    )
+    lessons = store.list_session_learnings(status="candidate", limit=item_limit)
+    if not all_scopes and workspace_id:
+        lessons = [
+            row
+            for row in lessons
+            if not str(row.get("workspace_id") or "")
+            or str(row.get("workspace_id") or "") == workspace_id
+        ]
+    pending_items = [
+        _pending_item({**row, "_kind": "observation"}) for row in observations
+    ] + [_pending_item({**row, "_kind": "lesson"}) for row in lessons]
+
+    facts = store.list_active_facts(
+        peer_id=peer_id,
+        workspace_id=workspace_id,
+        limit=facts_limit,
+        **scope_kwargs,
+    )
+    resolved_pairs: set[frozenset[int]] = set()
+    for fact in facts:
+        fact_id = _int(fact.get("id"))
+        for resolution in store.conflict_resolutions_for_fact(fact_id):
+            if str(resolution.get("resolution") or "") == "coexist":
+                other = _int(resolution.get("conflicting_fact_id"))
+                if other:
+                    resolved_pairs.add(frozenset((fact_id, other)))
+    feedback_map = store.feedback_summary(
+        _int(row.get("id")) for row in facts
+    )
+
+    conflict_items: list[dict[str, Any]] = []
+    audit = audit_fact_conflicts(facts, max_pairs=max_pairs)
+    for group in audit.get("groups") or []:
+        for pair in group.get("pairs") or []:
+            left_id = _int((pair.get("left") or {}).get("id"))
+            right_id = _int((pair.get("right") or {}).get("id"))
+            if frozenset((left_id, right_id)) in resolved_pairs:
+                continue
+            conflict_items.append(_conflict_item(pair, group))
+
+    stale_items: list[dict[str, Any]] = []
+    feedback_items: list[dict[str, Any]] = []
+    stale_ids: set[int] = set()
+    for fact in facts:
+        fact_id = _int(fact.get("id"))
+        category = str(fact.get("category") or "general")
+        if (
+            category not in _PROTECTED_CATEGORIES
+            and _int(fact.get("recall_count")) == 0
+            and _age_days(fact.get("created_at")) >= STALE_AGE_DAYS
+            and _float(fact.get("importance")) < STALE_MIN_IMPORTANCE
+        ):
+            stale_items.append(_stale_item(fact))
+            stale_ids.add(fact_id)
+        summary = feedback_map.get(fact_id) or {}
+        harmful = _int(summary.get("harmful"))
+        unhelpful = _int(summary.get("unhelpful"))
+        stale = _int(summary.get("stale"))
+        if fact_id in stale_ids:
+            continue
+        if harmful or unhelpful or stale >= 2:
+            feedback_items.append(_feedback_item(fact, summary))
+
+    items = conflict_items + pending_items + feedback_items + stale_items
+
+    def sort_key(item: dict[str, Any]) -> tuple[int, int, int]:
+        return (
+            _KIND_ORDER.get(str(item.get("kind")), 9),
+            _SUBKIND_ORDER.get(str(item.get("subkind")), 9),
+            -_int(item.get("fact_id")),
+        )
+
+    items.sort(key=sort_key)
+    counts = {
+        "conflict": len(conflict_items),
+        "pending": len(pending_items),
+        "feedback": len(feedback_items),
+        "stale": len(stale_items),
+    }
+    counts["total"] = len(items)
+    return {
+        "read_only": True,
+        "items": items,
+        "counts": counts,
+        "audit": {
+            "facts_scanned": _int(audit.get("facts_scanned")),
+            "pairs_scanned": _int(audit.get("pairs_scanned")),
+            "truncated": bool(audit.get("truncated")),
+            "totals": audit.get("totals") or {},
+        },
+        "filters": {
+            "peer_id": peer_id,
+            "workspace_id": workspace_id,
+            "scope_id": scope_id,
+            "all_scopes": bool(all_scopes),
+        },
+    }
+
+
+def apply_review_action(
+    store: Any,
+    item: dict[str, Any],
+    action: str,
+    *,
+    peer_id: str = "local-user",
+    workspace_id: str = "",
+    actor: str = "local-ui",
+) -> dict[str, Any]:
+    """Apply one explicit review decision.  Never called automatically."""
+
+    action = str(action or "").strip().lower()
+    kind = str(item.get("kind") or "")
+    allowed = set(item.get("actions") or [])
+    if action not in allowed:
+        return {
+            "status": "invalid_action",
+            "action": action,
+            "item": item.get("key"),
+            "allowed": sorted(allowed),
+        }
+
+    if kind == "pending":
+        pending = item.get("pending") or {}
+        if action == "approve":
+            if str(pending.get("_kind")) == "lesson":
+                result = store.promote_session_learning(
+                    _int(pending.get("id")),
+                    resolved_by=actor,
+                    resolution_reason="approved in Review",
+                )
+                return {
+                    "status": "approved",
+                    "action": action,
+                    "item": item.get("key"),
+                    "result": result,
+                }
+            resolver = ObservationResolver(store)
+            result = resolver.resolve(
+                pending,
+                peer_id=str(pending.get("peer_id") or peer_id),
+                workspace_id=str(pending.get("workspace_id") or workspace_id),
+                scope_id=str(pending.get("scope_id") or ""),
+                source_event_id=pending.get("event_id"),
+                approve_conflict=True,
+                human_approved=True,
+            )
+            if str(result.get("status") or "") in {
+                "created",
+                "superseded",
+                "duplicate",
+            }:
+                store.resolve_observation(
+                    _int(pending.get("id")),
+                    "accepted",
+                    resolved_fact_id=result.get("fact_id") or result.get("id"),
+                    resolved_by=actor,
+                    resolution_reason="approved in Review",
+                )
+            return {
+                "status": "approved",
+                "action": action,
+                "item": item.get("key"),
+                "result": result,
+            }
+        if str(pending.get("_kind")) == "lesson":
+            result = store.reject_session_learning(
+                _int(pending.get("id")),
+                resolved_by=actor,
+                resolution_reason="rejected in Review",
+            )
+        else:
+            result = store.resolve_observation(
+                _int(pending.get("id")),
+                "rejected",
+                resolved_by=actor,
+                resolution_reason="rejected in Review",
+            )
+        return {
+            "status": "rejected",
+            "action": action,
+            "item": item.get("key"),
+            "result": result,
+        }
+
+    if kind == "conflict":
+        left = item.get("left") or {}
+        right = item.get("right") or {}
+        left_id = _int(left.get("id"))
+        right_id = _int(right.get("id"))
+        if action == "coexist":
+            resolution_id = store.record_conflict_resolution(
+                fact_id=left_id,
+                conflicting_fact_id=right_id,
+                resolution="coexist",
+                reason="kept both facts after Review",
+                resolved_by=actor,
+            )
+            return {
+                "status": "coexist",
+                "action": action,
+                "item": item.get("key"),
+                "resolution_id": resolution_id,
+            }
+        if action in {"keep_left", "keep_right"}:
+            if action == "keep_left":
+                winner_id, loser_id = left_id, right_id
+            else:
+                winner_id, loser_id = right_id, left_id
+            retired = store.supersede_fact(
+                loser_id,
+                winner_id,
+                reason=f"review {action}",
+                allow_pinned_override=False,
+            )
+            if retired.get("status") == "superseded":
+                store.record_conflict_resolution(
+                    fact_id=winner_id,
+                    conflicting_fact_id=loser_id,
+                    resolution=action,
+                    reason=f"retired fact {loser_id} after Review",
+                    resolved_by=actor,
+                )
+            return {
+                "status": "kept",
+                "action": action,
+                "item": item.get("key"),
+                "winner_id": winner_id,
+                "loser_id": loser_id,
+                "result": retired,
+            }
+
+    if kind in {"stale", "feedback"} and action == "archive":
+        fact_id = _int(item.get("fact_id"))
+        fact = item.get("fact") or {}
+        scope = str(fact.get("scope_id") or "")
+        result = store.forget_fact(
+            fact_id,
+            reason=f"review {kind}",
+            peer_id=str(fact.get("peer_id") or peer_id),
+            workspace_id=str(fact.get("workspace_id") or workspace_id),
+            scope_ids=[scope],
+            allow_pinned_override=False,
+        )
+        return {
+            "status": "archived" if result.get("status") == "forgotten" else "failed",
+            "action": action,
+            "item": item.get("key"),
+            "result": result,
+        }
+
+    return {
+        "status": "unsupported",
+        "action": action,
+        "item": item.get("key"),
+    }

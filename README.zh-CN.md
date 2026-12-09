@@ -12,7 +12,7 @@
   Hermes Agent 的本地优先持久记忆 · 仅一个 SQLite 文件，本地优先存储，可选 LLM 功能
 </p>
 <p align="center">
-  <img src="https://img.shields.io/badge/RELEASE-V1.0.5-fabd2f?style=for-the-badge&labelColor=282828" alt="Release v1.0.5" />
+  <img src="https://img.shields.io/badge/RELEASE-V1.1.0-fabd2f?style=for-the-badge&labelColor=282828" alt="Release v1.1.0" />
   <img src="https://img.shields.io/badge/PYTHON-3.10%2B-d5c4a1?style=for-the-badge&labelColor=282828" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/STORAGE-SQLITE-504945?style=for-the-badge&labelColor=282828" alt="SQLite" />
   <img src="https://img.shields.io/badge/LICENSE-MIT-d5c4a1?style=for-the-badge&labelColor=282828" alt="MIT License" />

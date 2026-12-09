@@ -8675,6 +8675,10 @@ class ReadOnlyStore:
     _fill_scope_facts = MemoryStore._fill_scope_facts
     _decorate_outcomes = MemoryStore._decorate_outcomes
     list_active_facts = MemoryStore.list_active_facts
+    list_observations = MemoryStore.list_observations
+    list_session_learnings = MemoryStore.list_session_learnings
+    feedback_summary = MemoryStore.feedback_summary
+    conflict_resolutions_for_fact = MemoryStore.conflict_resolutions_for_fact
 
     def close(self) -> None:
         self._conn.close()

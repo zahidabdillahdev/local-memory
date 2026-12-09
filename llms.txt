@@ -128,7 +128,10 @@ hermes local-memory session purge <id> --json # dry-run; add --yes to delete
 hermes local-memory trace "some query" --json   # channels, gates, feedback modifier
 hermes local-memory list --json       # active facts without embeddings
 hermes local-memory preview "query" --json  # exact next-turn context + budget
-hermes local-memory tui               # 6-tab UI (includes Context Preview)
+hermes local-memory review --json     # read-only Review Center queue
+hermes local-memory backup --verify latest   # checksum + schema + integrity
+hermes local-memory backup --restore latest  # dry run; add --yes to write
+hermes local-memory tui               # 7-tab UI, Review first, Context last
 hermes local-memory export --format jsonl --output ./memory-export.jsonl
 hermes local-memory export --redact-pii --output ./shareable.jsonl  # masks PII in output/logs only
 ```

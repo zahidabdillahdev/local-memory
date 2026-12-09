@@ -232,15 +232,15 @@ class TrashTUITests(unittest.IsolatedAsyncioTestCase):
             async with app.run_test(size=(140, 40)) as pilot:
                 await pilot.pause()
                 tabs = app.query_one("#tabs", TabbedContent)
-                self.assertIn("5 Trash (0)", str(tabs.get_tab("trash").label))
+                self.assertIn("6 Trash (0)", str(tabs.get_tab("trash").label))
 
                 app.model.fact_index = 0
                 await pilot.press("d")
                 await pilot.pause()
                 self.assertIn("Moved Fact", app.model.message)
-                self.assertIn("5 Trash (1)", str(tabs.get_tab("trash").label))
+                self.assertIn("6 Trash (1)", str(tabs.get_tab("trash").label))
 
-                await pilot.press("2")
+                await pilot.press("3")
                 await pilot.pause()
                 app.model.session_index = 0
                 await pilot.press("d")
@@ -249,13 +249,13 @@ class TrashTUITests(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("escape")
                 await pilot.pause()
                 self.assertEqual(len(app.model.session_rows), 1)
-                self.assertIn("5 Trash (1)", str(tabs.get_tab("trash").label))
+                self.assertIn("6 Trash (1)", str(tabs.get_tab("trash").label))
 
                 # The palette keeps the reversible session-to-Trash action.
                 app.action_delete_selected()
                 await pilot.pause()
                 self.assertIn("Moved Session", app.model.message)
-                self.assertIn("5 Trash (2)", str(tabs.get_tab("trash").label))
+                self.assertIn("6 Trash (2)", str(tabs.get_tab("trash").label))
                 self.assertEqual(app.model.session_rows, [])
 
                 await pilot.press("t")
@@ -275,7 +275,7 @@ class TrashTUITests(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("u")
                 await pilot.pause()
                 self.assertIn("Restored", app.model.message)
-                self.assertIn("5 Trash (1)", str(tabs.get_tab("trash").label))
+                self.assertIn("6 Trash (1)", str(tabs.get_tab("trash").label))
 
                 await pilot.press("X")
                 await pilot.pause()
@@ -283,7 +283,7 @@ class TrashTUITests(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("enter")
                 await pilot.pause()
                 self.assertIn("Emptied Trash", app.model.message)
-                self.assertIn("5 Trash (0)", str(tabs.get_tab("trash").label))
+                self.assertIn("6 Trash (0)", str(tabs.get_tab("trash").label))
                 await pilot.press("ctrl+c")
 
     async def test_enter_restores_trashed_fact(self) -> None:
@@ -297,7 +297,7 @@ class TrashTUITests(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 await pilot.press("d")
                 await pilot.pause()
-                await pilot.press("5")
+                await pilot.press("6")
                 await pilot.pause()
                 self.assertEqual(app.model.trash_count, 1)
                 await pilot.press("enter")
@@ -337,7 +337,7 @@ class TrashTUITests(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 await pilot.press("d")
                 await pilot.pause()
-                await pilot.press("5")
+                await pilot.press("6")
                 await pilot.pause()
                 self.assertEqual(app.model.trash_count, 1)
 

@@ -10,12 +10,19 @@ from textual.widgets import Button, Static
 
 HELP_TEXT = """\
 Navigation
-  1-6             switch tabs (Facts, Sessions, Pending, Health, Trash, Context)
+  1-7             switch tabs (Review, Facts, Sessions, Pending, Health, Trash, Context)
   Tab / Shift+Tab next / previous tab
-  j/k or arrows   move selection
+  arrows          move selection
   /               focus live search
   r               refresh data (also in Ctrl+P)
   Ctrl+R          preview context (also in Ctrl+P)
+
+Review Center
+  a / x           approve / reject a pending observation or lesson
+  k / K           conflict: keep the left / right fact
+  b               conflict: both facts are valid (coexist)
+  A               archive a stale or harmful fact
+  CLI             hermes local-memory review --json
 
 Facts
   n               add a fact
@@ -34,7 +41,7 @@ Health
   c               compact the SQLite database safely
 
 Trash
-  t / 5           jump to/from the Trash tab
+  t / 6           jump to/from the Trash tab
   u / Enter       restore the selected item
   x / d           delete the selected item forever (confirmation)
   X (Shift+X)     empty Trash (confirmation)
@@ -44,6 +51,7 @@ Pending
   x               reject the selected observation
 
 CLI & Maintenance
+  hermes local-memory review
   hermes local-memory doctor
   hermes local-memory doctor --fix
   hermes local-memory status --verbose

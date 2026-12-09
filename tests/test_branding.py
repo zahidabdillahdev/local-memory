@@ -148,7 +148,7 @@ class BrandingTests(unittest.TestCase):
             readme,
         )
         for badge in (
-            "RELEASE-V1.0.5-fabd2f",
+            "RELEASE-V1.1.0-fabd2f",
             "PYTHON-3.10%2B-d5c4a1",
             "STORAGE-SQLITE-504945",
             "LICENSE-MIT-d5c4a1",
@@ -191,7 +191,7 @@ class BrandingTests(unittest.TestCase):
         for name, needles in (
             (
                 "tui-preview.svg",
-                ("local-memory", "Gruvbox", "Facts", "Sessions", "#282828", "#3c3836"),
+                ("local-memory", "Review", "Facts", "Sessions", "#282828", "#3c3836"),
             ),
             (
                 "trace-preview.svg",

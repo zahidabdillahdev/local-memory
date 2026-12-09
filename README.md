@@ -12,7 +12,7 @@
   Local-first persistent memory for Hermes Agent · One SQLite file, local-first storage, optional LLM features
 </p>
 <p align="center">
-  <img src="https://img.shields.io/badge/RELEASE-V1.0.5-fabd2f?style=for-the-badge&labelColor=282828" alt="Release v1.0.5" />
+  <img src="https://img.shields.io/badge/RELEASE-V1.1.0-fabd2f?style=for-the-badge&labelColor=282828" alt="Release v1.1.0" />
   <img src="https://img.shields.io/badge/PYTHON-3.10%2B-d5c4a1?style=for-the-badge&labelColor=282828" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/STORAGE-SQLITE-504945?style=for-the-badge&labelColor=282828" alt="SQLite" />
   <img src="https://img.shields.io/badge/LICENSE-MIT-d5c4a1?style=for-the-badge&labelColor=282828" alt="MIT License" />
@@ -45,7 +45,7 @@ write goes through duplicate/conflict/quarantine checks.
 
 - **7 default agent tools** — search, add, update, forget, outcomes, sessions, events. No tool-schema bloat.
 - **<100 ms cold start** — measured on this codebase: ~88 ms for a recall in a fresh process, ~61 ms for `doctor`; no `torch`, `numpy`, `rich`, or `textual` on plugin/remember/recall/status paths.
-- **Inspectable by design** — `trace`, `preview`, `quality`, `stats`, and the 6-tab TUI expose channels, scores, gates, and health; `preview` shows the exact next-turn block with section budgets and exclusions.
+- **Inspectable by design** — `trace`, `preview`, `quality`, `stats`, the `review` queue, and the 7-tab TUI expose channels, scores, gates, conflicts, and health; `preview` shows the exact next-turn block with section budgets and exclusions.
 - **Portable** — JSONL/Markdown export and idempotent import for Git and dotfiles sync.
 
 ## Using an AI Agent?
@@ -299,7 +299,7 @@ The TUI and trace output are generated headlessly from a seeded demo database
 using the real widgets and rendering paths.
 
 <p align="center">
-  <img src="assets/tui-preview.svg" alt="local-memory TUI: facts, sessions, pending, health, trash" width="900" />
+  <img src="assets/tui-preview.svg" alt="local-memory TUI Review Center: conflict, pending observations, feedback, and stale facts with resolution keys" width="900" />
 </p>
 
 <p align="center">
@@ -317,19 +317,28 @@ using the real widgets and rendering paths.
 | `trace <query> [--json]` | Per-channel score breakdown, gate decisions, fallback/embedding status. |
 | `preview [query] [--scope SCOPE] [--budget CHARS] [--session ID] [--historical] [--json] [--raw]` | Read-only, terminal-width-aware preview of the exact next-turn prefetch block plus per-section budget bars, historical-gate, active/retired, exclusion and omission diagnostics. Empty query previews the baseline profile + pinned rules. `--raw` prints the verbatim block exactly as sent to the LLM. |
 | `quality [--json]` | Recall quality metrics, feedback counts, fallback rate, conflicts. |
+| `review [--json]` | Read-only Review Center queue: pending observations/lessons, conflict pairs, harmful feedback, and stale facts. |
+| `backup [--force] [--list] [--verify [FILE]] [--restore FILE] [--to PATH\|--replace] [--dry-run] [--yes]` | Create, list, verify, or restore a checksum-verified SQLite backup. Restore is a dry run by default; `--replace` needs `--yes` and a verified pre-restore safety backup. |
 | `search <query> [--json]` | Hybrid search with scopes, temporal filters, and evidence metadata. |
 | `export [--format jsonl\|markdown] [--output PATH] [--redact-secrets] [--redact-pii]` | Deterministic 0600 export for Git/dotfiles sync. `--redact-pii` masks personal identifiers in export output and logs only, never in the database. |
 | `import PATH [--dry-run] [--conflicts POLICY]` | Idempotent JSONL import with explicit conflict policy. |
-| `tui` | 6-tab terminal UI: Facts, Sessions, Pending, Health, Trash, Context Preview. |
+| `tui` | 7-tab terminal UI: Review, Facts, Sessions, Pending, Health, Trash, Context Preview. |
 | `setup [--embedding ...] [--preset ...]` | Configure FTS5/BYOK/local embedding modes. |
 | `scopes`, `promote-scope`, `list`, `reindex`, `forget`, `restore` | Operator workflows. |
 
-The TUI keys: `s` scope switcher, `/` search, `f` facts, `e` sessions, `p`
-pending, `h` health, `t` trash, `6` Context Preview, `ctrl+r` run the preview,
-`?` help, `q` quit. In the Context tab, type a query and press Enter (or
-`ctrl+r`) to render the exact next-turn prefetch block, budget bars, historical
-gate, and selection/exclusion reasons. The budget field defaults to
-`prefetch_char_limit` and can be edited per preview.
+The TUI opens on Facts with seven numbered tabs: `1` Review, `2` Facts, `3`
+Sessions, `4` Pending, `5` Health, `6` Trash, and `7` Context Preview. Use
+arrows to move, `/` to search, `?` for help, and `q` to quit. In Review, `k` and
+`K` keep the left or right fact, `b` marks both valid, `A` archives a stale or
+harmful fact, and `a`/`x` approve or reject pending observations. In the Context
+tab, type a query and press Enter (or `ctrl+r`) to render the exact next-turn
+prefetch block, budget bars, historical gate, and selection/exclusion reasons.
+The budget field defaults to `prefetch_char_limit` and can be edited per preview.
+
+`hermes local-memory backup --restore latest` prints a restore plan without
+writing. Add `--to ./restored.db --yes` to write a side copy, or `--replace
+--yes` to swap the live database after a verified safety backup. Close Hermes
+first: the restore refuses while any process holds the database file.
 
 ## Removing a session
 

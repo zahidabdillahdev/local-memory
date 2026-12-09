@@ -109,6 +109,41 @@ class TrashTable(DataTable):
             )
 
 
+class ReviewTable(DataTable):
+    def __init__(self, *, id: str = "review-table") -> None:
+        super().__init__(
+            id=id,
+            cursor_type="row",
+            zebra_stripes=True,
+            show_row_labels=False,
+        )
+
+    def on_mount(self) -> None:
+        self.add_column("Signal", width=15)
+        self.add_column("Ref", width=8)
+        self.add_column("Item", width=38)
+
+    def show_review(self, rows: list[dict[str, Any]]) -> None:
+        self.clear()
+        for row in rows:
+            signal = str(row.get("kind") or "")
+            subkind = str(row.get("subkind") or "")
+            if subkind and subkind != signal:
+                short = "obs" if subkind == "observation" else subkind
+                signal = f"{signal} {short}"
+            ref = (
+                f"#{row.get('fact_id')}"
+                if row.get("fact_id") not in (None, "")
+                else "-"
+            )
+            self.add_row(
+                signal,
+                ref,
+                _clip(row.get("title", ""), 38),
+                key=str(row.get("key") or ""),
+            )
+
+
 class PendingTable(DataTable):
     def __init__(self, *, id: str = "pending-table") -> None:
         super().__init__(

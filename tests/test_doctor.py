@@ -147,7 +147,7 @@ class DoctorTests(unittest.TestCase):
         plugin = checks["runtime:plugin-version"]
         schema = checks["database:schema"]
         self.assertEqual(plugin.status, doctor.OK)
-        self.assertEqual(plugin.details["expected"], "1.0.5")
+        self.assertEqual(plugin.details["expected"], "1.1.0")
         self.assertEqual(schema.status, doctor.OK)
         self.assertEqual(schema.details["version"], 21)
         self.assertEqual(schema.details["expected"], 21)
@@ -538,7 +538,7 @@ class DoctorTUITests(unittest.IsolatedAsyncioTestCase):
             async with app.run_test(size=(130, 40)) as pilot:
                 await pilot.pause()
                 await self._wait_for_doctor(app, pilot)
-                await pilot.press("4")
+                await pilot.press("5")
                 await pilot.pause()
                 pane = app.query_one(DoctorPane)
                 text = "\n".join(

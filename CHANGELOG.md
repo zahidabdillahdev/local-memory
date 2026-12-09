@@ -4,10 +4,33 @@ All notable changes to `local-memory` are documented here. The project follows
 [Semantic Versioning](https://semver.org/); the SQLite schema version is
 independent of the package version and is called out explicitly.
 
-## [Unreleased]
+## [1.1.0] — 2026-12-09
 
 SQLite schema remains **v21**; the seven default agent tools and the zero-LLM
 hot path are unchanged.
+
+### Review Center
+
+- Added a read-only `review` queue that aggregates pending observations and
+  session lessons, conflict-audit pairs, harmful feedback, and stale facts. It
+  makes no LLM calls, loads no embeddings, writes nothing, and needs no schema
+  change.
+- Added a seventh TUI tab, `1 Review`, with resolution keys: `k` keep left,
+  `K` keep right, `b` both valid, `A` archive, `a` approve, and `x` reject. The
+  detail pane shows both sides of a conflict plus the audit evidence.
+- `hermes local-memory review --json` exposes the same deterministic queue for
+  scripts and audits.
+
+### Verified restore
+
+- `backup --restore` now stages the backup, verifies the staged copy, and only
+  then swaps it into place with an atomic replace. A failed or tampered backup
+  never touches the live database.
+- Replacing the live database requires `--replace --yes`, refuses while Hermes
+  or another process holds the database file, and creates a fresh verified
+  safety backup first.
+- Restoring to a side file (`--to PATH`) remains the safe default and leaves the
+  live database untouched.
 
 ### Documentation
 
