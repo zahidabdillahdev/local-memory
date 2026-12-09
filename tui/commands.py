@@ -55,9 +55,9 @@ class MemoryCommandProvider(Provider):
                 (
                     "Move to Trash",
                     "Move the selected fact or session to Trash",
-                    app.action_delete_fact,
+                    app.action_delete_selected,
                 ),
-                ("Undo delete", "Restore the last trashed item", app.action_undo_delete),
+                ("Undo delete", "Restore the last trashed item", app.action_undo_selected),
                 (
                     "Go to / from Trash",
                     "Jump to the Trash tab, or back to Facts",
@@ -80,6 +80,31 @@ class MemoryCommandProvider(Provider):
                 ),
                 ("Approve observation", "Approve the selected pending observation", app.action_approve_pending),
                 ("Reject observation", "Reject the selected pending observation", app.action_reject_pending),
+                (
+                    "Inspect session",
+                    "Show the selected session in the detail pane",
+                    app.action_inspect_session,
+                ),
+                (
+                    "Purge session",
+                    "Confirm and permanently delete the selected session",
+                    app.action_purge_session,
+                ),
+                (
+                    "Compact database",
+                    "Reclaim space safely in Health",
+                    app.action_compact_database,
+                ),
+                (
+                    "Preview context",
+                    "Preview the exact next-turn prefetch block",
+                    app.action_preview_context,
+                ),
+                (
+                    "Mark fact helpful",
+                    "Record helpful retrieval feedback",
+                    app.action_feedback_helpful,
+                ),
                 ("Run Doctor Check", "Refresh environment diagnostics in Health", app.action_doctor_check),
                 ("Refresh", "Reload facts, sessions, and health", app.action_refresh),
                 ("Keyboard help", "Show all key bindings", app.action_help),

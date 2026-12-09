@@ -447,6 +447,10 @@ ConfirmScreen {
     margin-bottom: 1;
 }
 
+#purge-include-facts {
+    margin: 0 0 1 0;
+}
+
 #confirm-buttons {
     height: auto;
     align-horizontal: right;

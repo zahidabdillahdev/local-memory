@@ -10,19 +10,28 @@ from textual.widgets import Button, Static
 
 HELP_TEXT = """\
 Navigation
-  1-5             switch tabs (Facts, Sessions, Pending, Health, Trash)
+  1-6             switch tabs (Facts, Sessions, Pending, Health, Trash, Context)
   Tab / Shift+Tab next / previous tab
   j/k or arrows   move selection
   /               focus live search
-  r               refresh data
+  r               refresh data (also in Ctrl+P)
+  Ctrl+R          preview context (also in Ctrl+P)
 
-Facts / Sessions
+Facts
   n               add a fact
   e               edit the selected fact (text, category, scope)
-  U               un-supersede the stale fact replaced by this fact
-  d               move the selected fact or session to Trash
-                  (session facts are kept)
+  P               pin or unpin a fact
+  d               move the selected fact to Trash
   u               undo the last delete
+  U               un-supersede the stale fact replaced by this fact
+  l / o           toggle links / outcomes in the fact detail
+
+Sessions
+  Enter           inspect the selected session
+  d               purge the selected session (confirmation, include-facts toggle)
+
+Health
+  c               compact the SQLite database safely
 
 Trash
   t / 5           jump to/from the Trash tab
@@ -41,7 +50,7 @@ CLI & Maintenance
   hermes local-memory pending
 
 Global
-  Ctrl+P          command palette
+  Ctrl+P          command palette (all actions, including hidden shortcuts)
   ?               this help
   q / Ctrl+C      quit gracefully
   Esc             clear/exit search or close a dialog

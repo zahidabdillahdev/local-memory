@@ -21,11 +21,17 @@ from core.store import MemoryStore
 
 try:
     from textual.command import SearchIcon
-    from textual.widgets import Footer, Input, Static, TabbedContent
+    from textual.widgets import Checkbox, Footer, Input, Static, TabbedContent
     from textual.widgets._footer import FooterKey
 
+    from core.sessions import SessionRecall
     from tui.app import MemoryTUIApp, _emit_terminal_title, _short_path
-    from tui.screens import FactEditorScreen, HelpScreen, ThemePickerScreen
+    from tui.screens import (
+        FactEditorScreen,
+        HelpScreen,
+        SessionPurgeScreen,
+        ThemePickerScreen,
+    )
     from tui.theme import LOCAL_MEMORY_THEME, THEME_NAME
     from tui.widgets import BrandBanner
     from tui.widgets.banner import BANNER_TEXT
@@ -61,8 +67,8 @@ class TUITests(unittest.TestCase):
     def test_title_uses_dynamic_plugin_version(self) -> None:
         from tui.version import PLUGIN_VERSION, TUI_TITLE
 
-        self.assertEqual(PLUGIN_VERSION, "1.0.4")
-        self.assertEqual(TUI_TITLE, "local-memory v1.0.4")
+        self.assertEqual(PLUGIN_VERSION, "1.0.5")
+        self.assertEqual(TUI_TITLE, "local-memory v1.0.5")
 
     def test_soft_delete_and_undo(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lm-tui-") as tmp:
@@ -117,7 +123,7 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(predicate(), "Textual state did not settle before timeout")
 
     def test_app_title_and_tty_only_osc_sequence(self) -> None:
-        self.assertEqual(MemoryTUIApp.TITLE, "local-memory v1.0.4")
+        self.assertEqual(MemoryTUIApp.TITLE, "local-memory v1.0.5")
 
         class TTY(io.StringIO):
             def isatty(self) -> bool:
@@ -125,13 +131,13 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
 
         tty = TTY()
         self.assertTrue(
-            _emit_terminal_title("local-memory v1.0.4", stream=tty)
+            _emit_terminal_title("local-memory v1.0.5", stream=tty)
         )
-        self.assertEqual(tty.getvalue(), "\033]0;local-memory v1.0.4\007")
+        self.assertEqual(tty.getvalue(), "\033]0;local-memory v1.0.5\007")
 
         plain = io.StringIO()
         self.assertFalse(
-            _emit_terminal_title("local-memory v1.0.4", stream=plain)
+            _emit_terminal_title("local-memory v1.0.5", stream=plain)
         )
         self.assertEqual(plain.getvalue(), "")
 
@@ -357,6 +363,208 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 self.assertEqual(list(app.query(BrandBanner)), [])
                 await pilot.press("ctrl+c")
+
+    def _seed_purge_session(self, db_path: Path, *, session_id: str = "s1") -> None:
+        store = MemoryStore(db_path)
+        try:
+            store.archive_turn(
+                session_id,
+                "We discussed a durable project convention for the TUI.",
+                "Noted, that convention is durable and specific.",
+                turn_id="turn-1",
+            )
+            store.add_fact(
+                "Session-linked durable fact",
+                source_session_id=session_id,
+            )
+            sessions = SessionRecall(db_path, store=store)
+            sessions.upsert_summary(
+                session_id,
+                "We discussed a durable project convention.",
+                title="Purge test session",
+                message_count=2,
+            )
+        finally:
+            store.close()
+
+    async def test_footer_is_compact_and_contextual(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-tui-footer-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            store = MemoryStore(db_path)
+            store.add_fact("User suka kopi")
+            store.close()
+            app = MemoryTUIApp(db_path)
+            async with app.run_test(size=(80, 24)) as pilot:
+                await pilot.pause()
+
+                def entries() -> set[tuple[str, str]]:
+                    return {
+                        (key.key_display, key.description)
+                        for key in app.query_one(Footer).query(FooterKey)
+                    }
+
+                global_entries = {
+                    ("q", "Quit"),
+                    ("?", "Help"),
+                    ("/", "Search"),
+                    ("^p", "Palette"),
+                }
+                facts = entries()
+                self.assertEqual(
+                    facts,
+                    global_entries
+                    | {
+                        ("n", "Add"),
+                        ("e", "Edit"),
+                        ("P", "Pin"),
+                        ("d", "Delete"),
+                        ("u", "Undo"),
+                    },
+                )
+                self.assertEqual(
+                    len(
+                        [
+                            key
+                            for key in app.query_one(Footer).query(FooterKey)
+                            if key.key == "ctrl+p"
+                        ]
+                    ),
+                    1,
+                )
+                footer = app.query_one(Footer)
+                self.assertLessEqual(footer.virtual_size.width, footer.size.width)
+
+                tabs = app.query_one("#tabs", TabbedContent)
+                await pilot.press("2")
+                await self._wait_until(pilot, lambda: tabs.active == "sessions")
+                await pilot.pause()
+                self.assertEqual(
+                    entries(),
+                    global_entries
+                    | {("⏎", "Inspect"), ("d", "Purge session")},
+                )
+
+                await pilot.press("4")
+                await self._wait_until(pilot, lambda: tabs.active == "health")
+                await pilot.pause()
+                self.assertEqual(
+                    entries(), global_entries | {("c", "Compact DB")}
+                )
+
+                await pilot.press("1")
+                await self._wait_until(pilot, lambda: tabs.active == "facts")
+                descriptions = {description for _, description in entries()}
+                for hidden in (
+                    "Refresh",
+                    "Preview context",
+                    "Un-supersede",
+                    "Helpful",
+                    "Trace/Trash",
+                ):
+                    self.assertNotIn(hidden, descriptions)
+                await pilot.press("ctrl+c")
+                await self._wait_until(pilot, lambda: not app.is_running)
+
+    async def test_session_purge_modal_defaults_to_keeping_facts(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-tui-purge-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            self._seed_purge_session(db_path)
+            app = MemoryTUIApp(db_path)
+            async with app.run_test(size=(120, 40)) as pilot:
+                await pilot.press("2")
+                await pilot.pause()
+                await pilot.press("d")
+                await self._wait_until(
+                    pilot, lambda: isinstance(app.screen, SessionPurgeScreen)
+                )
+                checkbox = app.screen.query_one(
+                    "#purge-include-facts", Checkbox
+                )
+                self.assertFalse(checkbox.value)
+                await pilot.press("enter")
+                await self._wait_until(
+                    pilot, lambda: len(app.model.session_rows) == 0
+                )
+                facts = app.model.store.list_facts(limit=10)
+                self.assertEqual(
+                    [row["text"] for row in facts],
+                    ["Session-linked durable fact"],
+                )
+                await pilot.press("ctrl+c")
+                await self._wait_until(pilot, lambda: not app.is_running)
+
+    async def test_session_purge_modal_can_include_facts(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-tui-purge-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            self._seed_purge_session(db_path)
+            app = MemoryTUIApp(db_path)
+            async with app.run_test(size=(120, 40)) as pilot:
+                await pilot.press("2")
+                await pilot.pause()
+                await pilot.press("d")
+                await self._wait_until(
+                    pilot, lambda: isinstance(app.screen, SessionPurgeScreen)
+                )
+                checkbox = app.screen.query_one(
+                    "#purge-include-facts", Checkbox
+                )
+                checkbox.value = True
+                await pilot.pause()
+                await pilot.press("enter")
+                await self._wait_until(
+                    pilot, lambda: len(app.model.session_rows) == 0
+                )
+                self.assertEqual(app.model.store.list_facts(limit=10), [])
+                await pilot.press("ctrl+c")
+                await self._wait_until(pilot, lambda: not app.is_running)
+
+    async def test_session_purge_cancel_changes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-tui-purge-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            self._seed_purge_session(db_path)
+            app = MemoryTUIApp(db_path)
+            async with app.run_test(size=(120, 40)) as pilot:
+                await pilot.press("2")
+                await pilot.pause()
+                await pilot.press("d")
+                await self._wait_until(
+                    pilot, lambda: isinstance(app.screen, SessionPurgeScreen)
+                )
+                await pilot.press("escape")
+                await self._wait_until(
+                    pilot, lambda: not isinstance(app.screen, SessionPurgeScreen)
+                )
+                self.assertEqual(len(app.model.session_rows), 1)
+                self.assertEqual(
+                    [row["text"] for row in app.model.store.list_facts(limit=10)],
+                    ["Session-linked durable fact"],
+                )
+                await pilot.press("ctrl+c")
+                await self._wait_until(pilot, lambda: not app.is_running)
+
+    async def test_health_compact_action_reports_result(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-tui-compact-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            store = MemoryStore(db_path)
+            store.add_fact("User suka kopi")
+            store.close()
+            app = MemoryTUIApp(db_path)
+            async with app.run_test(size=(120, 40)) as pilot:
+                await pilot.press("4")
+                tabs = app.query_one("#tabs", TabbedContent)
+                await self._wait_until(pilot, lambda: tabs.active == "health")
+                await pilot.press("c")
+                await self._wait_until(
+                    pilot, lambda: "Compacted database" in app.model.message
+                )
+                status = app.query_one("#status-line", Static)
+                self.assertIn(
+                    "Compacted database",
+                    str(getattr(status, "visual", "")),
+                )
+                self.assertEqual(app.model.store.quick_check(), "ok")
+                await pilot.press("ctrl+c")
+                await self._wait_until(pilot, lambda: not app.is_running)
 
     async def test_numbered_tabs_help_palette_and_graceful_quit(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lm-tui-") as tmp:

@@ -9,10 +9,10 @@ from typing import Any, Sequence
 
 try:  # package import from the provider
     from .retrieval import has_expansion_intent
-    from .store import normalize_text, query_terms
+    from .store import fact_is_active, normalize_text, query_terms, utc_now
 except ImportError:  # direct import from the plugin directory
     from core.retrieval import has_expansion_intent
-    from core.store import normalize_text, query_terms
+    from core.store import fact_is_active, normalize_text, query_terms, utc_now
 
 PROFILE_RE = re.compile(
     r"(?i)\b(profile|profil|tentang aku|about me|siapa aku|who am i|"
@@ -50,7 +50,10 @@ def select_facts(
     skip_builtin_imports: bool = False,
 ) -> list[dict[str, Any]]:
     selected: list[dict[str, Any]] = []
+    now = utc_now()
     for row in rows:
+        if not fact_is_active(row, now=now) and not row.get("superseded_by"):
+            continue
         if float(row.get("trust", 0.0)) < min_trust:
             continue
         source = str(row.get("source") or "")
@@ -71,9 +74,12 @@ def _fact_line(row: dict[str, Any], *, include_id: bool = False) -> str:
     if len(text) > 400:
         text = text[:397] + "..."
     retired = str(row.get("valid_to") or "")[:10]
+    live = fact_is_active(row)
     conflict_status = str(row.get("conflict_status") or "").strip().lower()
-    if retired:
+    if retired and not live:
         suffix = f" [superseded; valid_to {retired}]"
+    elif retired:
+        suffix = f" [expires {retired}]"
     elif conflict_status in {"conflicting", "conflict"}:
         suffix = " [conflicting]"
     elif conflict_status in {"current", "accepted"}:
@@ -368,6 +374,7 @@ def filter_profile_for_prefetch(
     profile: str,
     *,
     mirror_texts: Sequence[str] | None = None,
+    exclude_texts: Sequence[str] | None = None,
 ) -> str:
     """Return complete, non-mirror Profile lines only.
 
@@ -382,6 +389,11 @@ def filter_profile_for_prefetch(
         for value in (mirror_texts or [])
         if normalize_text(value).strip()
     ]
+    excluded = [
+        normalize_text(value).casefold()
+        for value in (exclude_texts or [])
+        if normalize_text(value).strip()
+    ]
     kept: list[str] = []
     for raw_line in str(profile or "").splitlines():
         line = raw_line.strip()
@@ -390,6 +402,14 @@ def filter_profile_for_prefetch(
         if _PROFILE_TRUNCATED_LINE_RE.search(line):
             continue
         bullet = _profile_bullet_key(line)
+        if bullet and excluded:
+            if any(
+                bullet == item
+                or bullet.startswith(item)
+                or (len(bullet) >= 24 and item.startswith(bullet))
+                for item in excluded
+            ):
+                continue
         if bullet and mirrors:
             if any(
                 bullet == mirror

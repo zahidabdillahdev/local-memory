@@ -4,17 +4,41 @@ All notable changes to `local-memory` are documented here. The project follows
 [Semantic Versioning](https://semver.org/); the SQLite schema version is
 independent of the package version and is called out explicitly.
 
-## [Unreleased]
+## [1.0.5] — 2026-12-09
+
+Release polish for the CLI, TUI, and time-bound facts. SQLite schema remains
+**v21**; the seven default agent tools and the zero-LLM hot path are unchanged.
 
 ### CLI experience
 
-- `hermes local-memory --help` now carries the plugin description in green,
-  grouped command sections, and a Gruvbox-toned Guide and Examples block, with
-  a plain fallback for non-TTY or `NO_COLOR` output.
+- `hermes local-memory --help` now carries the plugin description in Gruvbox
+  green, grouped command sections, and a Gruvbox-toned Guide and Examples block.
+  ANSI styling survives Hermes's speculative stdout redirect and falls back to
+  plain text for non-TTY output, `NO_COLOR`, and `TERM=dumb`.
 - Human `setup` output distinguishes first-run initialization from an already
-  active install and prints the ready message.
+  active install and prints the exact ready message.
 - `doctor` prints the exact healthy summary when every check passes, or a single
   actionable needs-attention line otherwise.
+
+### TUI
+
+- Decluttered the persistent footer to `q Quit`, `? Help`, `/ Search`, and
+  `^p Palette`, with contextual actions for Facts (`n Add`, `e Edit`, `P Pin`,
+  `d Delete`, `u Undo`), Sessions (`Enter Inspect`, `d Purge session`), and
+  Health (`c Compact DB`). Refresh, context preview, un-supersede, helpful
+  feedback, and trace/trash moved to Help and the command palette.
+- Sessions now have an interactive purge confirmation showing the session ID,
+  event/summary counts, and an `Include facts` checkbox that defaults to off.
+- Health's `c Compact DB` runs safe SQLite compaction and reports the result.
+
+### Time-bound facts
+
+- Extraction can populate `valid_to` for clear one-off events and schedules,
+  with malformed dates discarded safely. Recurring and durable facts keep
+  `valid_to` NULL.
+- Active recall, profile/facts prefetch, and search include future time-bound
+  facts and exclude facts whose `valid_to` has passed. Expired rows remain in
+  SQLite for history/inspection and are kept separate from Trash.
 
 ### Dependencies
 
@@ -22,8 +46,10 @@ independent of the package version and is called out explicitly.
   `numpy`) is part of the base dependency set in `pyproject.toml` and
   `plugin.yaml`, so Hermes installs it into the plugin runtime environment. CI
   installs the project without dependencies and adds only its lightweight test
-  tools, so the release checks do not download CUDA wheels. Version stays
-  **1.0.4** and schema stays **v21**.
+  tools, so the release checks do not download CUDA wheels. Version remains
+  **1.0.5** and schema stays **v21**.
+
+## [Unreleased]
 
 ### Phase 3: documentation and invariants polish
 
@@ -35,7 +61,7 @@ independent of the package version and is called out explicitly.
   paths are stated directly.
 - AGENTS.md now requires destructive data operations to expose a CLI surface,
   default to dry-run, and require explicit `--yes` confirmation. Scoped repair
-  flags remain explicit. Version stays **1.0.4** and schema stays **v21**.
+  flags remain explicit. Version stays **1.0.5** and schema stays **v21**.
 
 ### Phase 2: full session deletion contract and stronger doctor checks
 
@@ -58,7 +84,7 @@ independent of the package version and is called out explicitly.
   (plugin.yaml, pyproject.toml, `__init__.py`, and CHANGELOG agreement).
 - New explicit `hermes local-memory doctor --fix-orphans` repair, including
   `--json` and `--dry-run`; ordinary doctor runs remain read-only. SQLite schema
-  remains **v21** and the package remains **1.0.4**.
+  remains **v21** and the package remains **1.0.5**.
 
 ### Catalog review fixes
 
@@ -74,7 +100,7 @@ independent of the package version and is called out explicitly.
   package checks now direct operators to Hermes plugin enablement instead.
 - Hermes-home resolution uses injected `hermes_home` or
   `hermes_constants.get_hermes_home()` rather than bare `HERMES_HOME` or
-  `~/.hermes` fallbacks. SQLite schema remains **v21**; version remains **1.0.4**.
+  `~/.hermes` fallbacks. SQLite schema remains **v21**; version remains **1.0.5**.
 
 ### Session CLI and defensive purge
 
@@ -92,7 +118,7 @@ independent of the package version and is called out explicitly.
   sessions cleaned by any deletion counter, not only events/summaries.
 - Add an explicit `cleanup_orphan_chunks()` maintenance helper for chunks
   whose event no longer exists; normal reads never run it implicitly.
-  SQLite schema remains **v21**; package version remains **1.0.4**.
+  SQLite schema remains **v21**; package version remains **1.0.5**.
 
 ## [1.0.4] — 2026-12-08
 

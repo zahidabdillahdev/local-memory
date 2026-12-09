@@ -17,7 +17,7 @@ try:
     from textual.widgets import TabbedContent
 
     from tui.app import MemoryTUIApp
-    from tui.screens import ConfirmScreen
+    from tui.screens import ConfirmScreen, SessionPurgeScreen
     from tui.widgets import TrashTable
 
     TEXTUAL_AVAILABLE = True
@@ -208,6 +208,15 @@ class TrashTUITests(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 app.model.session_index = 0
                 await pilot.press("d")
+                await pilot.pause()
+                self.assertIsInstance(app.screen, SessionPurgeScreen)
+                await pilot.press("escape")
+                await pilot.pause()
+                self.assertEqual(len(app.model.session_rows), 1)
+                self.assertIn("5 Trash (1)", str(tabs.get_tab("trash").label))
+
+                # The palette keeps the reversible session-to-Trash action.
+                app.action_delete_selected()
                 await pilot.pause()
                 self.assertIn("Moved Session", app.model.message)
                 self.assertIn("5 Trash (2)", str(tabs.get_tab("trash").label))

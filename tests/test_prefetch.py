@@ -165,7 +165,7 @@ class StatsAndProfileTests(unittest.TestCase):
         provider._llm = None
         stats = json.loads(provider._tool_stats())
         self.assertTrue(stats["ok"])
-        self.assertEqual(stats["plugin_version"], "1.0.4")
+        self.assertEqual(stats["plugin_version"], "1.0.5")
         provider._store.close()
 
     def test_stats_includes_embedding_timeout_seconds(self) -> None:

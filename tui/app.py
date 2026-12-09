@@ -20,6 +20,7 @@ from .screens import (
     ConfirmScreen,
     FactEditorScreen,
     HelpScreen,
+    SessionPurgeScreen,
     SplashScreen,
     ThemePickerScreen,
     TraceScreen,
@@ -79,6 +80,14 @@ class MemoryTUIApp(App[None]):
         Binding("ctrl+c", "quit", "Quit", show=False, priority=True),
         Binding("escape", "escape", "Back", show=False),
         Binding("q", "quit", "Quit"),
+        Binding(
+            "ctrl+p",
+            "app.command_palette",
+            "Palette",
+            show=False,
+            priority=True,
+            key_display="^p",
+        ),
         Binding("question_mark", "help", "Help", priority=True),
         Binding("?", "help", "Help", show=False, priority=True),
         Binding("1", "show_tab('facts')", "Facts", show=False),
@@ -87,49 +96,55 @@ class MemoryTUIApp(App[None]):
         Binding("4", "show_tab('health')", "Health", show=False),
         Binding("5", "show_tab('trash')", "Trash", show=False),
         Binding("6", "show_tab('context')", "Context", show=False),
-        Binding("ctrl+r", "preview_context", "Preview context"),
-        Binding("D", "doctor_check", "Doctor"),
-        Binding("shift+d", "doctor_check", "Doctor", show=False),
         Binding("tab", "next_tab", "Next tab", show=False),
         Binding("shift+tab", "previous_tab", "Previous tab", show=False),
         Binding("slash", "focus_search", "Search"),
         Binding("/", "focus_search", "Search", show=False),
-        Binding("r", "refresh", "Refresh"),
-        Binding("n", "add_fact", "Add"),
-        Binding("e", "edit_fact", "Edit"),
-        Binding("U", "unsupersede_fact", "Un-supersede"),
+        # Hidden global and contextual actions remain in Help and the palette.
+        Binding("ctrl+r", "preview_context", "Preview context", show=False),
+        Binding("D", "doctor_check", "Doctor", show=False),
+        Binding("shift+d", "doctor_check", "Doctor", show=False),
+        Binding("r", "refresh", "Refresh", show=False),
+        Binding("U", "unsupersede_fact", "Un-supersede", show=False),
         Binding("shift+u", "unsupersede_fact", "Un-supersede", show=False),
-        Binding("P", "toggle_pin", "Pin"),
-        Binding("d", "delete_fact", "Delete"),
-        Binding("d", "delete_forever", "Delete Forever"),
-        Binding("u", "undo_delete", "Undo"),
-        Binding("u", "restore_trash", "Restore"),
-        Binding(
-            "enter",
-            "restore_trash_enter",
-            "Restore",
-            show=True,
-            priority=True,
-        ),
-        Binding("t", "trace_or_trash", "Trace/Trash"),
+        Binding("t", "trace_or_trash", "Trace/Trash", show=False),
         Binding("l", "toggle_links", "Links", show=False),
         Binding("o", "toggle_outcomes", "Outcomes", show=False),
         Binding("s", "focus_scopes", "Scopes", show=False),
         Binding("i", "improve_dry_run", "Improve dry-run", show=False),
         Binding("I", "improve_run", "Improve", show=False),
-        Binding("c", "consolidate_dry_run", "Consolidate dry-run", show=False),
+        Binding("g", "consolidate_dry_run", "Consolidate dry-run", show=False),
         Binding("C", "consolidate_run", "Consolidate", show=False),
         Binding("z", "dream_dry_run", "Dream dry-run", show=False),
         Binding("Z", "dream_run", "Dream", show=False),
-        Binding("a", "approve_pending", "Approve", show=False),
-        Binding("x", "reject_pending", "Reject", show=False),
-        Binding("x", "delete_forever_x", "Delete Forever"),
-        Binding("X", "empty_trash", "Empty Trash"),
-        Binding("shift+x", "empty_trash", "Empty Trash", show=False),
-        Binding("h", "feedback_helpful", "Helpful"),
+        Binding("h", "feedback_helpful", "Helpful", show=False),
         Binding("H", "feedback_harmful", "Harmful", show=False),
         Binding("J", "feedback_unhelpful", "Unhelpful", show=False),
         Binding("S", "feedback_stale", "Stale", show=False),
+        # Compact, contextual footer.
+        Binding("n", "add_fact", "Add", show=True),
+        Binding("e", "edit_fact", "Edit", show=True),
+        Binding("P", "toggle_pin", "Pin", show=True),
+        Binding("d", "delete_fact", "Delete", show=True),
+        Binding("u", "undo_delete", "Undo", show=True),
+        Binding("enter", "inspect_session", "Inspect", show=True, priority=True),
+        Binding("d", "purge_session", "Purge session", show=True),
+        Binding("c", "compact_database", "Compact DB", show=True),
+        # Hidden actions retained for help, palette, and Trash/Pending.
+        Binding("d", "delete_forever", "Delete Forever", show=False),
+        Binding("u", "restore_trash", "Restore", show=False),
+        Binding(
+            "enter",
+            "restore_trash_enter",
+            "Restore",
+            show=False,
+            priority=True,
+        ),
+        Binding("a", "approve_pending", "Approve", show=False),
+        Binding("x", "reject_pending", "Reject", show=False),
+        Binding("x", "delete_forever_x", "Delete Forever", show=False),
+        Binding("X", "empty_trash", "Empty Trash", show=False),
+        Binding("shift+x", "empty_trash", "Empty Trash", show=False),
     ]
 
     def __init__(
@@ -513,15 +528,25 @@ class MemoryTUIApp(App[None]):
             "empty_trash",
         }:
             return active == "trash"
-        if action in {"undo_delete", "delete_fact"}:
+        if action in {
+            "add_fact",
+            "edit_fact",
+            "toggle_pin",
+            "delete_fact",
+            "undo_delete",
+            "unsupersede_fact",
+            "toggle_links",
+            "toggle_outcomes",
+        }:
+            return active == "facts"
+        if action in {"delete_selected", "undo_selected"}:
             return active in {"facts", "sessions"}
-        if action == "unsupersede_fact":
-            return active == "facts"
-        if action in {"add_fact", "edit_fact", "toggle_pin", "toggle_links", "toggle_outcomes"}:
-            return active == "facts"
+        if action in {"inspect_session", "purge_session"}:
+            return active == "sessions"
         if action in {"approve_pending", "reject_pending"}:
             return active == "pending"
         if action in {
+            "compact_database",
             "doctor_check",
             "trace_inspector",
             "improve_dry_run",
@@ -782,6 +807,62 @@ class MemoryTUIApp(App[None]):
             _done,
         )
 
+    def action_inspect_session(self) -> None:
+        row = self.model.selected_session()
+        if not row:
+            self._set_status("No session selected")
+            return
+        self._update_details()
+        session_id = str(row.get("session_id") or "")
+        title = str(row.get("title") or session_id)
+        self._set_status(f"Session {session_id} — {title}")
+
+    def action_purge_session(self) -> None:
+        row = self.model.selected_session()
+        if not row:
+            self._set_status("No session selected")
+            return
+        session_id = str(row.get("session_id") or "")
+        try:
+            preview = self.model.session_purge_preview(session_id)
+        except Exception as exc:
+            self._set_status(f"Could not preview session: {exc}")
+            return
+
+        def _confirmed(result: dict[str, Any] | None) -> None:
+            if not result:
+                return
+            include_facts = bool(result.get("include_facts"))
+            try:
+                self.model.purge_session(
+                    session_id, include_facts=include_facts
+                )
+            except Exception as exc:
+                self._set_status(f"Session purge failed: {exc}")
+                return
+            self.refresh_all()
+            self._set_status(self.model.message)
+            self.notify(self.model.message, timeout=5)
+
+        self.push_screen(
+            SessionPurgeScreen(
+                session_id=session_id,
+                title=str(row.get("title") or session_id),
+                counts=preview,
+            ),
+            _confirmed,
+        )
+
+    def action_compact_database(self) -> None:
+        try:
+            self.model.compact_database()
+        except Exception as exc:
+            self._set_status(f"Database compaction failed: {exc}")
+            return
+        self.refresh_all(include_health=True)
+        self._set_status(self.model.message)
+        self.notify(self.model.message, timeout=5)
+
     def action_unsupersede_fact(self) -> None:
         self.model.unsupersede_selected()
         self.refresh_all(reload=False)
@@ -789,6 +870,16 @@ class MemoryTUIApp(App[None]):
     def action_toggle_pin(self) -> None:
         self.model.toggle_pin_selected()
         self.refresh_all(reload=False)
+
+    def action_delete_selected(self) -> None:
+        """Palette alias: trash a fact, or soft-delete a session."""
+
+        self.action_delete_fact()
+
+    def action_undo_selected(self) -> None:
+        """Palette alias: undo the last fact or session delete."""
+
+        self.action_undo_delete()
 
     def action_delete_fact(self) -> None:
         active = self.query_one("#tabs", TabbedContent).active

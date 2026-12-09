@@ -135,6 +135,7 @@ from .core.store import (
     CATEGORIES,
     OUTCOME_STATUSES,
     MemoryStore,
+    fact_is_active,
     looks_like_secret,
     normalize_temporal_time,
     normalize_text,
@@ -160,7 +161,7 @@ PROVIDER_NAME = "local-memory"
 # Release metadata source of truth for the loaded plugin. doctor's
 # release:metadata check compares this literal against plugin.yaml,
 # pyproject.toml, and CHANGELOG.md so drift is caught before release.
-_PLUGIN_VERSION = "1.0.4"
+_PLUGIN_VERSION = "1.0.5"
 
 _ACTIVE_READY_MESSAGE = (
     "Your local-memory is active and ready. Run 'hermes local-memory doctor' "
@@ -1065,7 +1066,8 @@ class LocalMemoryProvider(MemoryProvider):
                     recency = 0.0
             return 0.65 * overlap + 0.25 * importance + 0.10 * recency
 
-        active = [row for row in facts if not row.get("valid_to")]
+        now = utc_now()
+        active = [row for row in facts if fact_is_active(row, now=now)]
         active_keys = {
             normalize_text(str(row.get("text") or "")).casefold(): row
             for row in active
@@ -1110,7 +1112,7 @@ class LocalMemoryProvider(MemoryProvider):
             seen.add(fact_id)
             marked = dict(row)
             marked["_temporal_status"] = (
-                "superseded" if marked.get("valid_to") else "current"
+                "current" if fact_is_active(marked, now=now) else "superseded"
             )
             marked["conflict_status"] = marked["_temporal_status"]
             merged.append(marked)
@@ -1119,7 +1121,8 @@ class LocalMemoryProvider(MemoryProvider):
         # retired row. Identical retired duplicates were removed above.
         merged.sort(
             key=lambda row: (
-                relevance(row) + (0.02 if not row.get("valid_to") else 0.0)
+                relevance(row)
+                + (0.02 if fact_is_active(row, now=now) else 0.0)
             ),
             reverse=True,
         )
@@ -1927,6 +1930,7 @@ class LocalMemoryProvider(MemoryProvider):
                     conflict_reason=(
                         decision.reason if needs_review and decision is not None else ""
                     ),
+                    valid_to=observation.get("valid_to") or "",
                 )
             except ValueError as exc:
                 logger.debug("local-memory: observation skipped: %s", exc)
@@ -2785,25 +2789,46 @@ class LocalMemoryProvider(MemoryProvider):
     def _filter_cached_profile(
         self, profile: str, *, read_scope: dict[str, Any]
     ) -> str:
-        """Drop stale mirror/truncated bullets from a cached representation."""
+        """Drop stale mirror, expired, and truncated profile bullets."""
 
-        if not profile or not bool(self._config.get("skip_builtin_mirrors", True)):
+        if not profile:
             return filter_profile_for_prefetch(profile)
-        try:
-            rows = self._store.list_active_facts(  # type: ignore[union-attr]
-                peer_id=self._peer_id,
-                workspace_id=self._workspace_id,
-                limit=5000,
-                **read_scope,
-            )
-        except Exception:
-            rows = []
-        mirrors = [
-            str(row.get("text") or "")
-            for row in rows
-            if str(row.get("source") or "") == "builtin-memory"
-        ]
-        return filter_profile_for_prefetch(profile, mirror_texts=mirrors)
+        rows: list[dict[str, Any]] = []
+        expired: list[dict[str, Any]] = []
+        if self._store is not None:
+            try:
+                rows = self._store.list_active_facts(
+                    peer_id=self._peer_id,
+                    workspace_id=self._workspace_id,
+                    limit=5000,
+                    **read_scope,
+                )
+            except Exception:
+                rows = []
+            try:
+                expired = self._store.list_expired_facts(
+                    peer_id=self._peer_id,
+                    workspace_id=self._workspace_id,
+                    limit=1000,
+                    **read_scope,
+                )
+            except Exception:
+                expired = []
+        mirrors = (
+            [
+                str(row.get("text") or "")
+                for row in rows
+                if str(row.get("source") or "") == "builtin-memory"
+            ]
+            if bool(self._config.get("skip_builtin_mirrors", True))
+            else []
+        )
+        expired_texts = [str(row.get("text") or "") for row in expired]
+        return filter_profile_for_prefetch(
+            profile,
+            mirror_texts=mirrors,
+            exclude_texts=expired_texts,
+        )
 
     def _prefetch_session_ids(self) -> list[str]:
         ids = set(getattr(self, "_active_session_ids", set()) or set())

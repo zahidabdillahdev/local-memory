@@ -2426,7 +2426,11 @@ class SessionRecall:
         return {"status": "restored", "session_id": sid, "title": title}
 
     def purge_session(
-        self, session_id: str, *, include_facts: bool = False
+        self,
+        session_id: str,
+        *,
+        include_facts: bool = False,
+        dry_run: bool = False,
     ) -> dict[str, Any]:
         """Remove every row owned by one archived session.
 
@@ -2448,6 +2452,14 @@ class SessionRecall:
             preview = _session_purge_counts(
                 self._conn, sid, include_facts=include_facts
             )
+        if dry_run:
+            with self._lock:
+                orphans = _foreign_key_orphans(self._conn)
+            return {
+                **preview,
+                "dry_run": True,
+                "orphans": orphans,
+            }
         with self._lock, self._conn:
             chunks_deleted = _delete_rows(
                 self._conn, "event_chunks", "session_id = ?", (sid,)
@@ -2581,6 +2593,7 @@ class SessionRecall:
         return {
             "session_id": sid,
             "session_found": bool(preview["session_found"]),
+            "dry_run": False,
             "events_deleted": events_deleted,
             "summaries_deleted": summaries_deleted,
             "facts_deleted": facts_deleted,

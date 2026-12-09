@@ -945,6 +945,46 @@ class MemoryTUI:
         self.refresh()
         return result
 
+    def session_purge_preview(self, session_id: str) -> dict[str, Any]:
+        """Return a read-only purge preview for the Sessions tab."""
+
+        return self.sessions.purge_session(
+            str(session_id or ""), dry_run=True
+        )
+
+    def purge_session(
+        self, session_id: str, *, include_facts: bool = False
+    ) -> dict[str, Any]:
+        """Permanently purge one session and refresh the TUI data."""
+
+        result = self.sessions.purge_session(
+            str(session_id or ""),
+            include_facts=bool(include_facts),
+            dry_run=False,
+        )
+        events = int(result.get("events_deleted") or 0)
+        chunks = int(result.get("turn_chunks_deleted") or 0)
+        facts = int(result.get("facts_deleted") or 0)
+        self.message = (
+            f"Purged session {session_id}: {events} events, {chunks} chunks, "
+            f"{facts} facts"
+        )
+        self.refresh()
+        return result
+
+    def compact_database(self) -> dict[str, Any]:
+        """Run safe SQLite compaction and refresh the health view."""
+
+        report = self.store.compact_database(dry_run=False)
+        saved = int(report.get("saved_bytes") or 0)
+        orphans = int(report.get("orphaned_embeddings_removed") or 0)
+        self.message = (
+            f"Compacted database: {saved} bytes reclaimed, "
+            f"{orphans} orphan embeddings removed"
+        )
+        self.refresh()
+        return report
+
     def hard_delete_selected_trash(self) -> dict[str, Any] | None:
         row = self.selected_trash()
         if not row:

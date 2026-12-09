@@ -20,6 +20,7 @@ except ImportError:  # direct import from the plugin directory
 try:
     from .store import (
         looks_like_secret,
+        normalize_temporal_time,
         normalize_text,
         redact_secrets,
         redacted_text_has_content,
@@ -27,6 +28,7 @@ try:
 except ImportError:  # direct import from the plugin directory
     from core.store import (
         looks_like_secret,
+        normalize_temporal_time,
         normalize_text,
         redact_secrets,
         redacted_text_has_content,
@@ -68,6 +70,13 @@ EXTRACTION_SCHEMA = {
                         "type": "string",
                         "description": "Short quote or paraphrase from the turn.",
                     },
+                    "valid_to": {
+                        "type": ["string", "null"],
+                        "description": (
+                            "ISO-8601 date or timestamp after a one-off event "
+                            "ends; null for durable or recurring facts."
+                        ),
+                    },
                 },
                 "required": ["text", "type", "confidence", "evidence"],
             },
@@ -101,6 +110,10 @@ Rules:
 - One short, self-contained sentence per observation, in the user's language.
 - Prefer the user's own wording; do not invent facts.
 - If the assistant confirmed a durable fact the user stated, you may record it.
+- For a clear one-off event or schedule, set `valid_to` to an ISO date or
+  timestamp after the event ends. For example, "Meeting on January 8, 2027"
+  can use `2027-01-09` or `2027-01-09T00:00:00Z`. Recurring or durable facts
+  leave `valid_to` null.
 - If nothing durable was said, return {"observations": []}.
 - Maximum 8 observations.
 - Return only the JSON object requested by the schema.
@@ -257,12 +270,22 @@ def parse_extraction_result(value: Any, *, max_observations: int = 8) -> list[di
         except (TypeError, ValueError):
             confidence = 0.7
         evidence = redact_secrets(normalize_text(item.get("evidence")))
+        valid_to = ""
+        raw_valid_to = str(item.get("valid_to") or "").strip()
+        if raw_valid_to:
+            try:
+                valid_to = normalize_temporal_time(raw_valid_to)
+            except (TypeError, ValueError):
+                logger.debug(
+                    "local-memory: dropped malformed extraction valid_to"
+                )
         result.append(
             {
                 "text": text,
                 "type": kind,
                 "confidence": confidence,
                 "evidence": evidence,
+                "valid_to": valid_to or None,
             }
         )
         if len(result) >= max(1, int(max_observations)):
@@ -498,6 +521,7 @@ class ObservationResolver:
                 workspace_id=workspace_id,
                 scope_id=scope_id,
                 source_session_id=str(observation.get("session_id") or ""),
+                valid_to=observation.get("valid_to") or "",
                 trust_tier=(
                     "human_direct" if human_approved else "agent_extracted"
                 ),

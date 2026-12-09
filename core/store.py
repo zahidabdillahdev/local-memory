@@ -564,6 +564,32 @@ def normalize_temporal_time(value: Any, *, date_end: bool = False) -> str:
     return parsed.isoformat(timespec="seconds")
 
 
+EXPIRY_REASON = "valid_to_expiry"
+
+
+def _active_fact_sql(alias: str) -> str:
+    """SQL predicate for facts that are currently active.
+
+    A NULL ``valid_to`` is durable. A future ``valid_to`` is a time-bound fact
+    that remains active until its expiry instant. Past values are Trash,
+    superseded history, or expired time-bound facts.
+    """
+
+    return f"({alias}.valid_to IS NULL OR {alias}.valid_to > ?)"
+
+
+def fact_is_active(row: Mapping[str, Any], *, now: str = "") -> bool:
+    """Python-side counterpart of :func:`_active_fact_sql`."""
+
+    if row.get("superseded_by") not in (None, "", 0, "0"):
+        return False
+    raw = str(row.get("valid_to") or "").strip()
+    if not raw:
+        return True
+    current = str(now or utc_now())
+    return raw > current
+
+
 def _guard_verdict(text: Any, trust_tier: Any) -> Any:
     try:
         from .guard import guard_should_quarantine
@@ -578,9 +604,11 @@ def _fact_visibility_predicate(
     include_superseded: bool = False,
     as_of: str = "",
     belief_as_of: str = "",
+    now: str = "",
 ) -> tuple[str, list[Any]]:
     clauses: list[str] = []
     params: list[Any] = []
+    current = str(now or utc_now())
     if as_of:
         clauses.append(
             f"{alias}.valid_from <= ? AND "
@@ -594,12 +622,16 @@ def _fact_visibility_predicate(
         )
         params.extend([belief_as_of, belief_as_of])
     if as_of or belief_as_of:
-        # Trash is excluded even when a historical window predates deletion.
+        # Trash is excluded even when a historical window predates deletion;
+        # future time-bound facts remain visible in the present window.
         clauses.append(
-            f"({alias}.valid_to IS NULL OR {alias}.superseded_by IS NOT NULL)"
+            f"({alias}.valid_to IS NULL OR {alias}.valid_to > ? "
+            f"OR {alias}.superseded_by IS NOT NULL)"
         )
+        params.append(current)
     elif not include_superseded:
-        clauses.append(f"{alias}.valid_to IS NULL")
+        clauses.append(_active_fact_sql(alias))
+        params.append(current)
     else:
         clauses.append(
             f"({alias}.valid_to IS NULL OR {alias}.superseded_by IS NOT NULL)"
@@ -1565,8 +1597,11 @@ class MemoryStore:
                     keyword_list.append(keyword)
         keywords_text = " ".join(dict.fromkeys(keyword_list))
         with self._lock, self._conn:
-            sql = "SELECT id FROM facts WHERE id = ? AND valid_to IS NULL"
-            params: list[Any] = [int(fact_id)]
+            sql = (
+                "SELECT id FROM facts "
+                "WHERE id = ? AND (valid_to IS NULL OR valid_to > ?)"
+            )
+            params: list[Any] = [int(fact_id), utc_now()]
             if workspace_id:
                 sql += " AND workspace_id = ?"
                 params.append(str(workspace_id))
@@ -1605,6 +1640,7 @@ class MemoryStore:
         scope_id: str = "",
         occurred_at: Any = "",
         learned_at: Any = "",
+        valid_to: Any = "",
         allow_scope_move: bool = False,
         trust_tier: str = DEFAULT_TRUST_TIER,
         pinned: bool = False,
@@ -1656,6 +1692,11 @@ class MemoryStore:
             str(supersede_reason or reason or "")
         )[:500]
         valid_from = normalize_temporal_time(reference_time) or now
+        valid_to_time = ""
+        if str(valid_to or "").strip():
+            valid_to_time = normalize_temporal_time(valid_to)
+        if valid_to_time and not effective_reason:
+            effective_reason = EXPIRY_REASON
         recorded_at = now
         verdict = _guard_verdict(clean, tier)
         if verdict is not None and not quarantine_reason:
@@ -1692,8 +1733,8 @@ class MemoryStore:
                     old = self._conn.execute(
                         "SELECT id, peer_id, workspace_id, scope_id, valid_from, "
                         "pinned, trust_tier FROM facts "
-                        "WHERE id = ? AND valid_to IS NULL",
-                        (int(supersedes_id),),
+                        "WHERE id = ? AND (valid_to IS NULL OR valid_to > ?)",
+                        (int(supersedes_id), now),
                     ).fetchone()
                     if old is None:
                         raise ValueError(
@@ -1721,11 +1762,13 @@ class MemoryStore:
                     "SELECT f.id, f.pinned, f.trust_tier, f.category, "
                     "o.outcome_status AS existing_outcome_status "
                     "FROM facts f LEFT JOIN fact_outcomes o ON o.fact_id = f.id "
-                    "WHERE f.text = ? AND f.valid_to IS NULL "
+                    "WHERE f.text = ? "
+                    "AND (f.valid_to IS NULL OR f.valid_to > ?) "
                     "AND f.peer_id = ? AND f.workspace_id = ? AND f.scope_id = ? "
                     "ORDER BY f.id DESC LIMIT 1",
                     (
                         clean,
+                        now,
                         str(peer_id or "local-user"),
                         str(workspace_id or "hermes"),
                         str(scope_id or ""),
@@ -1782,8 +1825,8 @@ class MemoryStore:
                         old = self._conn.execute(
                             "SELECT id, peer_id, workspace_id, scope_id, valid_from, "
                             "pinned, trust_tier FROM facts "
-                            "WHERE id = ? AND valid_to IS NULL",
-                            (existing_id,),
+                            "WHERE id = ? AND (valid_to IS NULL OR valid_to > ?)",
+                            (existing_id, utc_now()),
                         ).fetchone()
                         if old is not None:
                             old_id = existing_id
@@ -1834,11 +1877,12 @@ class MemoryStore:
                     """
                     INSERT INTO facts (
                         category, peer_id, workspace_id, scope_id, text, keywords,
-                        importance, confidence, trust, valid_from, source_event_id,
-                        source, created_at, updated_at, occurred_at, learned_at,
+                        importance, confidence, trust, valid_from, valid_to,
+                        source_event_id, source, created_at, updated_at,
+                        occurred_at, learned_at,
                         trust_tier, pinned, quarantine_reason, source_session_id,
-                        recorded_at, superseded_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        recorded_at, superseded_at, supersede_reason
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         category,
@@ -1851,6 +1895,7 @@ class MemoryStore:
                         confidence_f,
                         trust_f,
                         valid_from,
+                        valid_to_time or None,
                         source_event_id,
                         source,
                         now,
@@ -1863,6 +1908,7 @@ class MemoryStore:
                         str(source_session_id or ""),
                         recorded_at,
                         None,
+                        effective_reason or None,
                     ),
                 )
                 new_id = int(cursor.lastrowid)
@@ -1886,7 +1932,7 @@ class MemoryStore:
                     retired = self._conn.execute(
                         "UPDATE facts SET valid_to = ?, superseded_by = ?, "
                         "supersede_reason = ?, superseded_at = ?, updated_at = ? "
-                        "WHERE id = ? AND valid_to IS NULL",
+                        "WHERE id = ? AND (valid_to IS NULL OR valid_to > ?)",
                         (
                             retire_at,
                             new_id,
@@ -1894,6 +1940,7 @@ class MemoryStore:
                             recorded_at,
                             now,
                             old_id,
+                            now,
                         ),
                     )
                     if retired.rowcount != 1:
@@ -1950,6 +1997,7 @@ class MemoryStore:
             "trust_tier": tier,
             "pinned": bool(pinned),
             "valid_from": valid_from,
+            "valid_to": valid_to_time or None,
             "recorded_at": recorded_at,
             "outcome_status": outcome_status_norm or None,
         }
@@ -2033,8 +2081,11 @@ class MemoryStore:
         scope_ids: Sequence[str] | None = None,
         all_scopes: bool = False,
     ) -> dict[str, Any] | None:
-        sql = "SELECT * FROM facts WHERE id = ? AND valid_to IS NULL"
-        params: list[Any] = [int(fact_id)]
+        sql = (
+            "SELECT * FROM facts WHERE id = ? AND (valid_to IS NULL OR valid_to > ?)"
+        )
+        now = utc_now()
+        params: list[Any] = [int(fact_id), now]
         if workspace_id:
             sql += " AND workspace_id = ?"
             params.append(str(workspace_id))
@@ -2146,9 +2197,9 @@ class MemoryStore:
             "SELECT id, category, peer_id, workspace_id, scope_id, text, keywords, "
             "importance, confidence, trust, source, valid_to, superseded_by, "
             "supersede_reason, created_at, updated_at, last_recalled_at, recall_count "
-            "FROM facts WHERE valid_to IS NULL"
+            "FROM facts WHERE (valid_to IS NULL OR valid_to > ?)"
         )
-        params: list[Any] = []
+        params: list[Any] = [utc_now()]
         if category in CATEGORIES:
             recent_sql += " AND category = ?"
             params.append(category)
@@ -2185,9 +2236,10 @@ class MemoryStore:
         if not clean:
             return None
         sql = (
-            "SELECT id FROM facts WHERE text = ? AND valid_to IS NULL"
+            "SELECT id FROM facts WHERE text = ? "
+            "AND (valid_to IS NULL OR valid_to > ?)"
         )
-        params: list[Any] = [clean]
+        params: list[Any] = [clean, utc_now()]
         if peer_id:
             sql += " AND peer_id = ?"
             params.append(peer_id)
@@ -2242,10 +2294,12 @@ class MemoryStore:
             return None
         threshold = max(0.5, min(1.0, float(threshold)))
         sql = (
-            "SELECT id, text, category FROM facts WHERE valid_to IS NULL "
+            "SELECT id, text, category FROM facts "
+            "WHERE (valid_to IS NULL OR valid_to > ?) "
             "AND peer_id = ? AND workspace_id = ?"
         )
         params: list[Any] = [
+            utc_now(),
             str(peer_id or "local-user"),
             str(workspace_id or "hermes"),
         ]
@@ -2338,9 +2392,11 @@ class MemoryStore:
                 return result
 
             self._conn.execute(
-                "UPDATE facts SET valid_to = ?, updated_at = ? "
-                "WHERE id = ? AND valid_to IS NULL",
-                (now, now, int(fact_id)),
+                "UPDATE facts SET valid_to = ?, updated_at = ?, "
+                "supersede_reason = CASE WHEN supersede_reason = ? "
+                "THEN NULL ELSE supersede_reason END "
+                "WHERE id = ? AND (valid_to IS NULL OR valid_to > ?)",
+                (now, now, EXPIRY_REASON, int(fact_id), utc_now()),
             )
             self._conn.execute(
                 "DELETE FROM embeddings WHERE owner_type = 'fact' AND owner_id = ?",
@@ -2386,9 +2442,9 @@ class MemoryStore:
         now = utc_now()
         sql = (
             "SELECT id, importance, trust, confidence, recall_count, pinned "
-            "FROM facts WHERE id = ? AND valid_to IS NULL"
+            "FROM facts WHERE id = ? AND (valid_to IS NULL OR valid_to > ?)"
         )
-        params: list[Any] = [int(fact_id)]
+        params: list[Any] = [int(fact_id), utc_now()]
         if peer_id:
             sql += " AND peer_id = ?"
             params.append(str(peer_id))
@@ -3276,8 +3332,8 @@ class MemoryStore:
         with self._lock, self._conn:
             row = self._conn.execute(
                 "SELECT id, pinned, trust_tier FROM facts "
-                "WHERE id = ? AND valid_to IS NULL",
-                (int(fact_id),),
+                "WHERE id = ? AND (valid_to IS NULL OR valid_to > ?)",
+                (int(fact_id), utc_now()),
             ).fetchone()
             if row is None:
                 return {"status": "not_found", "id": int(fact_id)}
@@ -3332,7 +3388,8 @@ class MemoryStore:
         now = utc_now()
         sql = (
             "SELECT id, text FROM facts WHERE id = ? AND valid_to IS NOT NULL "
-            "AND superseded_by IS NULL"
+            "AND superseded_by IS NULL "
+            "AND COALESCE(supersede_reason, '') <> 'valid_to_expiry'"
         )
         params: list[Any] = [int(fact_id)]
         if peer_id:
@@ -3822,18 +3879,25 @@ class MemoryStore:
     def stats(self) -> dict[str, Any]:
         with self._lock:
             total = self._conn.execute("SELECT COUNT(*) AS n FROM facts").fetchone()["n"]
+            stat_now = utc_now()
             active = self._conn.execute(
-                "SELECT COUNT(*) AS n FROM facts WHERE valid_to IS NULL"
+                "SELECT COUNT(*) AS n FROM facts "
+                "WHERE valid_to IS NULL OR valid_to > ?",
+                (stat_now,),
             ).fetchone()["n"]
             retired = int(total) - int(active)
             builtin_mirrors = self._conn.execute(
                 "SELECT COUNT(*) AS n FROM facts "
-                "WHERE valid_to IS NULL AND source = 'builtin-import'"
+                "WHERE (valid_to IS NULL OR valid_to > ?) "
+                "AND source = 'builtin-import'",
+                (stat_now,),
             ).fetchone()["n"]
             dynamic = int(active) - int(builtin_mirrors)
             builtin_mirrors = self._conn.execute(
                 "SELECT COUNT(*) AS n FROM facts "
-                "WHERE valid_to IS NULL AND source = 'builtin-import'"
+                "WHERE (valid_to IS NULL OR valid_to > ?) "
+                "AND source = 'builtin-import'",
+                (stat_now,),
             ).fetchone()["n"]
             dynamic = int(active) - int(builtin_mirrors)
             events = self._conn.execute(
@@ -3881,14 +3945,20 @@ class MemoryStore:
                 dict(row)
                 for row in self._conn.execute(
                     "SELECT category, COUNT(*) AS count FROM facts "
-                    "WHERE valid_to IS NULL GROUP BY category ORDER BY count DESC"
+                    "WHERE valid_to IS NULL OR valid_to > ? "
+                    "GROUP BY category ORDER BY count DESC",
+                    (stat_now,),
                 ).fetchall()
             ]
             oldest = self._conn.execute(
-                "SELECT MIN(created_at) AS value FROM facts WHERE valid_to IS NULL"
+                "SELECT MIN(created_at) AS value FROM facts "
+                "WHERE valid_to IS NULL OR valid_to > ?",
+                (stat_now,),
             ).fetchone()["value"]
             newest = self._conn.execute(
-                "SELECT MAX(created_at) AS value FROM facts WHERE valid_to IS NULL"
+                "SELECT MAX(created_at) AS value FROM facts "
+                "WHERE valid_to IS NULL OR valid_to > ?",
+                (stat_now,),
             ).fetchone()["value"]
 
         size_bytes = 0
@@ -4783,6 +4853,7 @@ class MemoryStore:
         conflicts_with: int | None = None,
         conflict_reason: str = "",
         quarantine_reason: str = "",
+        valid_to: Any = "",
     ) -> dict[str, Any]:
         clean = redact_for_storage(text, field="observation text")
         if not clean:
@@ -4840,6 +4911,7 @@ class MemoryStore:
             "conflicts_with": int(conflicts_with) if conflicts_with is not None else None,
             "conflict_reason": redact_secrets(str(conflict_reason or ""))[:500],
             "quarantine_reason": quarantine,
+            "valid_to": str(valid_to or "") or None,
         }
 
     def get_observation(self, observation_id: int) -> dict[str, Any] | None:
@@ -5090,7 +5162,8 @@ class MemoryStore:
         limit = max(1, min(int(limit), 1000))
         sql = (
             "SELECT * FROM facts WHERE valid_to IS NOT NULL "
-            "AND superseded_by IS NULL"
+            "AND superseded_by IS NULL "
+            "AND COALESCE(supersede_reason, '') <> 'valid_to_expiry'"
         )
         params: list[Any] = []
         if peer_id:
@@ -5121,7 +5194,8 @@ class MemoryStore:
     ) -> int:
         sql = (
             "SELECT COUNT(*) AS n FROM facts WHERE valid_to IS NOT NULL "
-            "AND superseded_by IS NULL"
+            "AND superseded_by IS NULL "
+            "AND COALESCE(supersede_reason, '') <> 'valid_to_expiry'"
         )
         params: list[Any] = []
         if peer_id:
@@ -5139,6 +5213,46 @@ class MemoryStore:
             row = self._conn.execute(sql, tuple(params)).fetchone()
         return int(row["n"] if row is not None else 0)
 
+    def list_expired_facts(
+        self,
+        *,
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Return time-bound facts whose ``valid_to`` has passed.
+
+        Expired facts stay in SQLite and are separate from Trash and from
+        superseded lineage, so history and inspection views can find them.
+        """
+
+        limit = max(1, min(int(limit), 1000))
+        sql = (
+            "SELECT * FROM facts WHERE valid_to IS NOT NULL "
+            "AND valid_to <= ? AND superseded_by IS NULL "
+            "AND COALESCE(supersede_reason, '') = ?"
+        )
+        params: list[Any] = [utc_now(), EXPIRY_REASON]
+        if peer_id:
+            sql += " AND peer_id = ?"
+            params.append(str(peer_id))
+        if workspace_id:
+            sql += " AND workspace_id = ?"
+            params.append(str(workspace_id))
+        scope_sql, scope_params = _scope_predicate(
+            "scope_id", scope_id=scope_id, scope_ids=scope_ids, all_scopes=all_scopes
+        )
+        sql += scope_sql
+        params.extend(scope_params)
+        sql += " ORDER BY valid_to DESC, id DESC LIMIT ?"
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(sql, tuple(params)).fetchall()
+        return self._decorate_outcomes([dict(row) for row in rows])
+
     def supersede_fact(
         self,
         old_id: int,
@@ -5155,8 +5269,9 @@ class MemoryStore:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 row = self._conn.execute(
-                    "SELECT text, pinned FROM facts WHERE id = ? AND valid_to IS NULL",
-                    (old_id,),
+                    "SELECT text, pinned FROM facts "
+                    "WHERE id = ? AND (valid_to IS NULL OR valid_to > ?)",
+                    (old_id, now),
                 ).fetchone()
                 if row is None:
                     self._conn.rollback()
