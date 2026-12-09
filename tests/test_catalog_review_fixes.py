@@ -147,9 +147,21 @@ class RedirectSafetyTests(unittest.TestCase):
 class DoctorDependencyTests(unittest.TestCase):
     def test_manifest_declares_runtime_python_dependencies(self) -> None:
         manifest = (ROOT / "plugin.yaml").read_text(encoding="utf-8")
+        pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        base_project = pyproject.split(
+            "[project.optional-dependencies]", 1
+        )[0]
         self.assertIn("python_dependencies:", manifest)
-        self.assertIn("textual", manifest)
-        self.assertIn("rich", manifest)
+        for package in (
+            "textual",
+            "rich",
+            "torch",
+            "transformers",
+            "sentence-transformers",
+            "numpy",
+        ):
+            self.assertIn(package, manifest)
+            self.assertIn(package, base_project)
 
     def test_apply_repairs_ignores_legacy_install_actions(self) -> None:
         with mock.patch("subprocess.run") as run:

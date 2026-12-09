@@ -37,7 +37,12 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[dev]"
+          # Hermes owns the heavy embedding stack; CI exercises the lightweight
+          # test path without downloading CUDA wheels.
+          python -m pip install --no-deps -e ".[dev]"
+          python -m pip install \
+            "textual>=0.86,<9.0" "rich>=13.7,<15.0" \
+            "pytest>=8,<10" "ruff>=0.6,<1.0" "build>=1.2,<2.0"
       - name: Ruff
         run: ruff check .
       - name: Unit tests (unittest)
@@ -67,8 +72,8 @@ jobs:
       - name: Install with minimum Textual
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[dev]"
-          python -m pip install "textual==0.86.3"
+          python -m pip install --no-deps -e ".[dev]"
+          python -m pip install "pytest>=8,<10" "textual==0.86.3"
       - name: Test
         working-directory: tests
         run: python -m pytest -c pytest.ini
@@ -91,7 +96,9 @@ jobs:
         run: |
           python -m venv /tmp/lm-smoke
           /tmp/lm-smoke/bin/python -m pip install --upgrade pip
-          /tmp/lm-smoke/bin/python -m pip install dist/*.whl
+          /tmp/lm-smoke/bin/python -m pip install --no-deps dist/*.whl
+          /tmp/lm-smoke/bin/python -m pip install \
+            "textual>=0.86,<9.0" "rich>=13.7,<15.0"
           /tmp/lm-smoke/bin/python -c "import hermes_local_memory; from hermes_local_memory.core import config_schema, embeddings, cli; print('imports ok')"
           HERMES_HOME=/tmp/lm-smoke-home /tmp/lm-smoke/bin/local-memory-tui --smoke-test
       - name: Secret hygiene

@@ -9,11 +9,11 @@ independent of the package version and is called out explicitly.
 ### Dependencies
 
 - The local embedding stack (`torch`, `transformers`, `sentence-transformers`,
-  `numpy`) is declared in `plugin.yaml` `python_dependencies`, so Hermes
-  installs it into the plugin runtime environment. `pyproject.toml` keeps the
-  same stack in the `[embeddings]` extra for development installs that want it,
-  while CI tests the optional-backend path without downloading CUDA wheels.
-  Version stays **1.0.4** and schema stays **v21**.
+  `numpy`) is part of the base dependency set in `pyproject.toml` and
+  `plugin.yaml`, so Hermes installs it into the plugin runtime environment. CI
+  installs the project without dependencies and adds only its lightweight test
+  tools, so the release checks do not download CUDA wheels. Version stays
+  **1.0.4** and schema stays **v21**.
 
 ### Phase 3: documentation and invariants polish
 

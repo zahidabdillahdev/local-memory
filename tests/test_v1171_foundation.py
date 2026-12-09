@@ -130,9 +130,25 @@ class SetupCLITests(unittest.TestCase):
     def test_huggingface_requires_consent_without_packages(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)
-            code, _, stderr = run_cli(
-                home, "setup", "--embedding", "huggingface"
-            )
+            original_find_spec = importlib.util.find_spec
+            missing = {
+                "torch",
+                "transformers",
+                "sentence_transformers",
+                "numpy",
+            }
+
+            def find_spec(name, *args, **kwargs):
+                if name in missing:
+                    return None
+                return original_find_spec(name, *args, **kwargs)
+
+            with mock.patch(
+                "core.cli.importlib.util.find_spec", side_effect=find_spec
+            ):
+                code, _, stderr = run_cli(
+                    home, "setup", "--embedding", "huggingface"
+                )
             self.assertEqual(code, 2)
             self.assertIn("embeddings", stderr)
             code, out, _ = run_cli(
