@@ -25,6 +25,7 @@ from .screens import (
     TraceScreen,
 )
 from .theme import LOCAL_MEMORY_THEME, THEME_NAME
+from .version import TUI_TITLE
 from .widgets import (
     DetailPane,
     DoctorPane,
@@ -53,11 +54,25 @@ def _short_path(path: str | Path) -> str:
         return str(value)
 
 
+def _emit_terminal_title(title: str, *, stream: Any = None) -> bool:
+    """Set the terminal title only for an interactive TTY stream."""
+
+    output = sys.stdout if stream is None else stream
+    isatty = getattr(output, "isatty", None)
+    if not callable(isatty) or not isatty():
+        return False
+    output.write(f"\033]0;{title}\007")
+    flush = getattr(output, "flush", None)
+    if callable(flush):
+        flush()
+    return True
+
+
 class MemoryTUIApp(App[None]):
     """Keyboard-first local-memory browser with numbered tabs."""
 
     CSS_PATH = "styles.tcss"
-    TITLE = "local-memory"
+    TITLE = TUI_TITLE
     COMMAND_PALETTE_BINDING = "ctrl+p"
     COMMANDS = set(App.COMMANDS) | {MemoryCommandProvider}
     BINDINGS = [
@@ -233,8 +248,10 @@ class MemoryTUIApp(App[None]):
         yield Footer()
 
     def on_mount(self) -> None:
-        self.title = "local-memory"
+        self.title = TUI_TITLE
         self.sub_title = _short_path(self.model.db_path)
+        if not self.is_headless:
+            _emit_terminal_title(self.title)
         self.refresh_all(include_health=True)
         self._start_doctor_check(reveal=False)
         if self._theme_fallback:

@@ -24,7 +24,7 @@ try:
     from textual.widgets import Footer, Input, Static, TabbedContent
     from textual.widgets._footer import FooterKey
 
-    from tui.app import MemoryTUIApp, _short_path
+    from tui.app import MemoryTUIApp, _emit_terminal_title, _short_path
     from tui.screens import FactEditorScreen, HelpScreen, ThemePickerScreen
     from tui.theme import LOCAL_MEMORY_THEME, THEME_NAME
     from tui.widgets import BrandBanner
@@ -56,6 +56,13 @@ class TUITests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         payload = json.loads(completed.stdout)
         self.assertEqual(payload["status"], "ok")
+        self.assertNotIn("\033]0;", completed.stdout)
+
+    def test_title_uses_dynamic_plugin_version(self) -> None:
+        from tui.version import PLUGIN_VERSION, TUI_TITLE
+
+        self.assertEqual(PLUGIN_VERSION, "1.0.4")
+        self.assertEqual(TUI_TITLE, "local-memory v1.0.4")
 
     def test_soft_delete_and_undo(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lm-tui-") as tmp:
@@ -108,6 +115,25 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
                 return
             await pilot.pause(0.05)
         self.assertTrue(predicate(), "Textual state did not settle before timeout")
+
+    def test_app_title_and_tty_only_osc_sequence(self) -> None:
+        self.assertEqual(MemoryTUIApp.TITLE, "local-memory v1.0.4")
+
+        class TTY(io.StringIO):
+            def isatty(self) -> bool:
+                return True
+
+        tty = TTY()
+        self.assertTrue(
+            _emit_terminal_title("local-memory v1.0.4", stream=tty)
+        )
+        self.assertEqual(tty.getvalue(), "\033]0;local-memory v1.0.4\007")
+
+        plain = io.StringIO()
+        self.assertFalse(
+            _emit_terminal_title("local-memory v1.0.4", stream=plain)
+        )
+        self.assertEqual(plain.getvalue(), "")
 
     def test_short_path_and_compact_timestamps(self) -> None:
         self.assertEqual(

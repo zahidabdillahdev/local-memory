@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from .data import MemoryTUI, smoke_test
+from .version import PLUGIN_VERSION, TUI_TITLE, plugin_version
 
 KEYMAP = (
     ("1-4", "switch tabs"),
@@ -74,7 +75,10 @@ __all__ = [
     "KEYMAP",
     "MemoryTUI",
     "MemoryTUIApp",
+    "PLUGIN_VERSION",
+    "TUI_TITLE",
     "main",
+    "plugin_version",
     "run_tui",
     "smoke_test",
 ]
