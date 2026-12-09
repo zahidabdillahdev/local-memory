@@ -190,7 +190,11 @@ the reason is visible in `trace` and `quality`.
 }
 ```
 
-Install the optional stack with `pip install 'hermes-local-memory[embeddings]'`.
+The local embedding stack (`torch`, `transformers`, `sentence-transformers`,
+`numpy`) is part of the plugin's base dependencies, so
+`hermes plugins enable local-memory` installs it into the Hermes runtime
+environment. The `[embeddings]` extra stays as an alias for existing dev
+setups.
 Use `embedding_device: "cpu"` and `embedding_dtype: "float32"` on machines
 without Apple Silicon. The model is loaded from the local Hugging Face cache
 when `embedding_local_files_only` is true; setup never triggers a silent
@@ -292,9 +296,9 @@ import, and compares the release version in `plugin.yaml`, `pyproject.toml`,
 
 `doctor --fix` repairs file permissions, missing backup checksums, and orphaned
 v18/v19 side rows only. It never installs Python packages and never runs pip in
-Hermes's environment. Hermes installs the plugin's declared
-`python_dependencies` (`textual`, `rich`) when the plugin is enabled; optional
-local-HF packages remain a separate, explicit install.
+Hermes's environment. Hermes installs the plugin's declared dependencies
+(`textual`, `rich`, `torch`, `transformers`, `sentence-transformers`, `numpy`)
+when the plugin is enabled.
 
 `doctor --fix-orphans` is the explicit repair for orphan `event_chunks` and
 side rows. Normal `doctor` runs never remove them. Add `--dry-run` to preview

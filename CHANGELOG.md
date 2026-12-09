@@ -6,6 +6,14 @@ independent of the package version and is called out explicitly.
 
 ## [Unreleased]
 
+### Dependencies
+
+- The local embedding stack (`torch`, `transformers`, `sentence-transformers`,
+  `numpy`) is now part of the base dependency set in `pyproject.toml` and
+  `plugin.yaml`, so Hermes installs it into every fresh runtime environment.
+  The `[embeddings]` extra stays as an alias for existing dev setups. Version
+  stays **1.0.4** and schema stays **v21**.
+
 ### Phase 3: documentation and invariants polish
 
 - README and README.zh-CN now document session inspection and hard deletion,
