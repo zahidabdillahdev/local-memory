@@ -103,6 +103,23 @@ def _prune_backups(backup_dir: Path, keep: int) -> int:
     return removed
 
 
+def backup_now(
+    db_path: str | Path,
+    backup_dir: str | Path,
+    *,
+    keep: int = 7,
+) -> dict[str, Any]:
+    """Create one verified backup immediately, even if a recent one exists."""
+
+    return backup_if_due(
+        db_path,
+        backup_dir,
+        interval_hours=0,
+        keep=keep,
+        now_ts=time.time(),
+    )
+
+
 def backup_if_due(
     db_path: str | Path,
     backup_dir: str | Path,

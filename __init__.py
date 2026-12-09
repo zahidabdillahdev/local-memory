@@ -2079,11 +2079,16 @@ class LocalMemoryProvider(MemoryProvider):
             return
         try:
             result = self._sessions.prune_events(
-                older_than_days=days, max_events=max_events
+                older_than_days=days,
+                max_events=max_events,
+                summarize_missing=True,
             )
             if result.get("events_deleted"):
                 logger.info(
-                    "local-memory: pruned %s old events", result["events_deleted"]
+                    "local-memory: pruned %s old events (%s summaries created, %s skipped)",
+                    result["events_deleted"],
+                    result.get("summaries_created", 0),
+                    result.get("summaries_skipped", 0),
                 )
         except Exception as exc:
             logger.warning("local-memory: event prune failed: %s", exc)

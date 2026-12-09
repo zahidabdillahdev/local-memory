@@ -87,12 +87,13 @@ class CLITests(unittest.TestCase):
         for line in (
             "Guide:",
             "  Start with 'hermes local-memory doctor' to verify your runtime and database, or open 'hermes local-memory tui' for an interactive view.",
-            "  Session purges default to dry-run; pass --yes to apply changes.",
+            "  Session prunes and purges default to dry-run; pass --yes to apply changes.",
             "Examples:",
             "  hermes local-memory tui",
             "  hermes local-memory doctor",
             '  hermes local-memory search "release checklist"',
             "  hermes local-memory session list",
+            "  hermes local-memory session prune --older-than 90 --dry-run",
             "  hermes local-memory session purge <session_id> --yes",
         ):
             self.assertIn(line, help_text)

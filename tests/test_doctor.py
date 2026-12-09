@@ -29,6 +29,7 @@ from core.config import _coerce_config, _load_config
 from core.hardening import checksum_path_for, verify_checksum
 from core.maintenance import backup_if_due
 from core.render import doctor_summary_line  # noqa: E402
+from core.sessions import SessionRecall
 from core.store import MemoryStore
 
 try:
@@ -459,6 +460,47 @@ class DoctorTests(unittest.TestCase):
         self.assertFalse(bounded.details["unbounded"])
         self.assertEqual(bounded.details["event_retention_days"], 90)
         self.assertEqual(bounded.details["max_events"], 50000)
+
+    def test_events_retention_reports_archive_and_missing_summaries(self) -> None:
+        store = MemoryStore(self.db_path)
+        try:
+            store.archive_turn(
+                "s-events",
+                "I prefer PostgreSQL 16 for the analytics archive.",
+                "Noted; PostgreSQL 16 it is.",
+                turn_id="events-t1",
+            )
+        finally:
+            store.close()
+
+        check = doctor._events_retention_check(
+            self.db_path,
+            {"event_retention_days": 0, "max_events": 0},
+        )
+        self.assertEqual(check.status, doctor.OK)
+        self.assertTrue(check.details["read_only"])
+        self.assertEqual(check.details["events"], 2)
+        self.assertEqual(check.details["sessions"], 1)
+        self.assertEqual(check.details["sessions_without_summary"], 1)
+        self.assertGreater(check.details["archive_bytes"], 0)
+        self.assertGreater(check.details["database_bytes"], 0)
+        self.assertIn("without a summary", check.message)
+        self.assertIn("B", check.details["archive_size"])
+
+        store = MemoryStore(self.db_path)
+        sessions = SessionRecall(self.db_path, store=store)
+        try:
+            sessions.upsert_summary(
+                "s-events",
+                "Discussed PostgreSQL 16 for analytics.",
+                title="Postgres archive",
+                source="test",
+            )
+        finally:
+            sessions.close()
+            store.close()
+        check = doctor._events_retention_check(self.db_path, {})
+        self.assertEqual(check.details["sessions_without_summary"], 0)
 
     def test_doctor_report_includes_llm_and_retention_checks(self) -> None:
         with mock.patch.object(

@@ -47,7 +47,12 @@ try:
         resolve_secret_value,
     )
     from .extraction import ObservationResolver
-    from .maintenance import backup_if_due, backup_status, resolve_backup_dir
+    from .maintenance import (
+        backup_if_due,
+        backup_now,
+        backup_status,
+        resolve_backup_dir,
+    )
     from .portability import (
         CONFLICT_POLICIES,
         OUTPUT_MODES,
@@ -81,6 +86,7 @@ try:
     from .sessions import (
         SessionRecall,
         display_session_counts,
+        preview_event_prune,
         preview_session_purge,
         read_session,
         read_sessions,
@@ -131,7 +137,12 @@ except ImportError:  # direct import from the plugin directory
         resolve_secret_value,
     )
     from core.extraction import ObservationResolver
-    from core.maintenance import backup_if_due, backup_status, resolve_backup_dir
+    from core.maintenance import (
+        backup_if_due,
+        backup_now,
+        backup_status,
+        resolve_backup_dir,
+    )
     from core.portability import (
         CONFLICT_POLICIES,
         OUTPUT_MODES,
@@ -164,6 +175,7 @@ except ImportError:  # direct import from the plugin directory
     from core.sessions import (
         SessionRecall,
         display_session_counts,
+        preview_event_prune,
         preview_session_purge,
         read_session,
         read_sessions,
@@ -2394,7 +2406,7 @@ def _compact(args: argparse.Namespace) -> int:
 
 def _session_usage(args: argparse.Namespace) -> int:
     print(
-        "Usage: hermes local-memory session <list|show|purge> [options]",
+        "Usage: hermes local-memory session <list|show|prune|purge> [options]",
         file=sys.stderr,
     )
     return 2
@@ -2675,6 +2687,165 @@ def _session_purge(args: argparse.Namespace) -> int:
         print_json(payload)
     else:
         _print_session_purge(payload)
+    return 0
+
+
+def _session_prune_payload(
+    preview: dict[str, Any],
+    *,
+    dry_run: bool,
+    summarize_first: bool,
+    backup: dict[str, Any] | None = None,
+    result: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "ok": True,
+        "status": "dry_run" if dry_run else "pruned",
+        "dry_run": bool(dry_run),
+        "read_only": bool(dry_run),
+        "summarize_first": bool(summarize_first),
+        **preview,
+    }
+    if backup is not None:
+        payload["backup"] = backup
+        payload["backup_path"] = str(backup.get("path") or "")
+        payload["backup_checksum"] = str(backup.get("sha256") or "")
+    if result is not None:
+        payload.update(result)
+    payload["dry_run"] = bool(dry_run)
+    payload["read_only"] = bool(dry_run)
+    return payload
+
+
+def _print_session_prune(payload: dict[str, Any]) -> None:
+    suffix = "dry-run" if payload.get("dry_run") else "pruned"
+    print(f"local-memory session prune ({suffix})")
+    days = int(payload.get("older_than_days") or 0)
+    max_events = int(payload.get("max_events") or 0)
+    if days:
+        cutoff = str(payload.get("cutoff") or "")
+        print(f"  older than    {days} days" + (f" (before {cutoff})" if cutoff else ""))
+    if max_events:
+        print(f"  max events    {max_events}")
+    print(
+        f"  events        {int(payload.get('events') or 0):>6} "
+        f"in {int(payload.get('sessions') or 0)} sessions"
+    )
+    missing = int(payload.get("sessions_without_summary") or 0)
+    hint = " (use --summarize-first)" if payload.get("dry_run") and missing else ""
+    print(f"  no summary    {missing:>6} sessions{hint}")
+    print(
+        f"  archive       {_human_bytes(int(payload.get('archive_bytes') or 0))} "
+        f"(database {_human_bytes(int(payload.get('database_bytes') or 0))})"
+    )
+    backup_path = str(payload.get("backup_path") or "")
+    if backup_path:
+        print(f"  backup        {_display_path(backup_path)}")
+    if payload.get("dry_run"):
+        print("  no rows written; re-run with --yes to apply")
+        return
+    print(
+        f"  summaries     {int(payload.get('summaries_created') or 0)} created, "
+        f"{int(payload.get('summaries_skipped') or 0)} skipped"
+    )
+    print(
+        f"  deleted       {int(payload.get('events_deleted') or 0)} events "
+        f"in {int(payload.get('sessions_affected') or 0)} sessions"
+    )
+    skipped_events = int(payload.get("skipped_events") or 0)
+    if skipped_events:
+        print(
+            f"  kept          {skipped_events} events "
+            "(summary unavailable; no transcript deleted)"
+        )
+
+
+def _session_prune(args: argparse.Namespace) -> int:
+    home = _home()
+    config = _config(home)
+    db_path = _db_path(home, config)
+    older_than_days = max(0, int(getattr(args, "older_than", 0) or 0))
+    max_events = max(0, int(getattr(args, "max_events", 0) or 0))
+    summarize_first = bool(getattr(args, "summarize_first", False))
+    dry_run = bool(getattr(args, "dry_run", False) or not getattr(args, "yes", False))
+    if older_than_days <= 0 and max_events <= 0:
+        print(
+            "local-memory session prune: pass --older-than <days> "
+            "and/or --max-events <count>",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        preview = preview_event_prune(
+            db_path, older_than_days=older_than_days, max_events=max_events
+        )
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        return _storage_error(args, "local-memory session prune", exc)
+
+    if dry_run:
+        payload = _session_prune_payload(
+            preview,
+            dry_run=True,
+            summarize_first=summarize_first,
+        )
+        if getattr(args, "json", False):
+            print_json(payload)
+        else:
+            _print_session_prune(payload)
+        return 0
+
+    if not db_path.exists():
+        return _storage_error(
+            args,
+            "local-memory session prune",
+            FileNotFoundError(f"database not found: {db_path}"),
+        )
+    backup_dir = resolve_backup_dir(home, str(config.get("backup_dir") or ""))
+    try:
+        backup = backup_now(
+            db_path,
+            backup_dir,
+            keep=int(config.get("backup_keep", 7) or 7),
+        )
+    except (sqlite3.Error, OSError, RuntimeError, ValueError) as exc:
+        return _storage_error(args, "local-memory session prune", exc)
+    if backup.get("status") != "created" or not backup.get("path"):
+        return _storage_error(
+            args,
+            "local-memory session prune",
+            RuntimeError("verified backup was not created; prune aborted"),
+        )
+
+    try:
+        store = MemoryStore(db_path)
+    except (sqlite3.Error, SchemaVersionError, OSError) as exc:
+        return _storage_error(args, "local-memory session prune", exc)
+    try:
+        sessions = SessionRecall(store.db_path, store=store)
+        try:
+            result = sessions.prune_events(
+                older_than_days=older_than_days,
+                max_events=max_events,
+                summarize_missing=summarize_first,
+            )
+        finally:
+            sessions.close()
+    except (sqlite3.Error, SchemaVersionError, OSError, ValueError) as exc:
+        return _storage_error(args, "local-memory session prune", exc)
+    finally:
+        store.close()
+
+    payload = _session_prune_payload(
+        preview,
+        dry_run=False,
+        summarize_first=summarize_first,
+        backup=backup,
+        result=result,
+    )
+    if getattr(args, "json", False):
+        print_json(payload)
+    else:
+        _print_session_prune(payload)
     return 0
 
 
@@ -3018,13 +3189,14 @@ LOCAL_MEMORY_DESCRIPTION = (
 
 LOCAL_MEMORY_GUIDE = """Guide:
   Start with 'hermes local-memory doctor' to verify your runtime and database, or open 'hermes local-memory tui' for an interactive view.
-  Session purges default to dry-run; pass --yes to apply changes.
+  Session prunes and purges default to dry-run; pass --yes to apply changes.
 
 Examples:
   hermes local-memory tui
   hermes local-memory doctor
   hermes local-memory search "release checklist"
   hermes local-memory session list
+  hermes local-memory session prune --older-than 90 --dry-run
   hermes local-memory session purge <session_id> --yes
 """
 
@@ -3724,7 +3896,7 @@ def register_cli(subparser: Any) -> None:
     status.set_defaults(func=_status)
 
     session = subs.add_parser(
-        "session", help="List, inspect, or purge archived sessions"
+        "session", help="List, inspect, prune, or purge archived sessions"
     )
     session_subs = session.add_subparsers(dest="local_memory_session_cmd")
     session.set_defaults(func=_session_usage)
@@ -3744,6 +3916,46 @@ def register_cli(subparser: Any) -> None:
     session_show.add_argument("session_id")
     _add_output_args(session_show)
     session_show.set_defaults(func=_session_show)
+
+    session_prune = session_subs.add_parser(
+        "prune",
+        help="Prune old events (dry-run by default; backup before applying)",
+    )
+    session_prune.add_argument(
+        "--older-than",
+        type=int,
+        default=0,
+        metavar="DAYS",
+        help="delete events older than DAYS (0 disables age pruning)",
+    )
+    session_prune.add_argument(
+        "--max-events",
+        type=int,
+        default=0,
+        metavar="COUNT",
+        help="keep only the newest COUNT events (0 disables the cap)",
+    )
+    session_prune.add_argument(
+        "--summarize-first",
+        action="store_true",
+        help=(
+            "write deterministic offline summaries for affected sessions "
+            "that have none before deleting their raw events"
+        ),
+    )
+    prune_mode = session_prune.add_mutually_exclusive_group()
+    prune_mode.add_argument(
+        "--yes",
+        action="store_true",
+        help="apply the prune; a verified backup is created first",
+    )
+    prune_mode.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="explicitly request the default read-only preview",
+    )
+    session_prune.add_argument("--json", action="store_true")
+    session_prune.set_defaults(func=_session_prune)
 
     session_purge = session_subs.add_parser(
         "purge",

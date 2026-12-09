@@ -557,6 +557,112 @@ def _retention_check(db_path: Path, config: dict[str, Any]) -> Check:
     )
 
 
+def _format_bytes(count: int | float) -> str:
+    value = max(0.0, float(count or 0))
+    units = ("B", "KB", "MB", "GB", "TB")
+    for unit in units:
+        if value < 1024.0 or unit == units[-1]:
+            return f"{value:.1f} {unit}" if unit != "B" else f"{int(value)} B"
+        value /= 1024.0
+    return f"{int(value)} B"
+
+
+def _events_retention_check(db_path: Path, config: dict[str, Any]) -> Check:
+    """Report event archive size and sessions that have no summary yet."""
+
+    try:
+        days = max(0, int(float(config.get("event_retention_days", 0) or 0)))
+    except (TypeError, ValueError):
+        days = 0
+    try:
+        max_events = max(0, int(float(config.get("max_events", 0) or 0)))
+    except (TypeError, ValueError):
+        max_events = 0
+    events = 0
+    sessions = 0
+    sessions_without_summary = 0
+    archive_bytes = 0
+    database_bytes = db_path.stat().st_size if db_path.is_file() else 0
+    oldest_event_at = ""
+    newest_event_at = ""
+    error = ""
+    if db_path.is_file():
+        try:
+            uri = db_path.resolve().as_uri() + "?mode=ro"
+            connection = sqlite3.connect(uri, uri=True, timeout=2.0)
+            try:
+                connection.execute("PRAGMA query_only=ON")
+                has_events = connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'"
+                ).fetchone()
+                if has_events:
+                    row = connection.execute(
+                        "SELECT COUNT(*), COUNT(DISTINCT session_id), "
+                        "COALESCE(SUM(LENGTH(CAST(content AS BLOB))), 0), "
+                        "MIN(created_at), MAX(created_at) FROM events"
+                    ).fetchone()
+                    if row:
+                        events = int(row[0] or 0)
+                        sessions = int(row[1] or 0)
+                        archive_bytes = int(row[2] or 0)
+                        oldest_event_at = str(row[3] or "")
+                        newest_event_at = str(row[4] or "")
+                    has_summaries = connection.execute(
+                        "SELECT 1 FROM sqlite_master "
+                        "WHERE type='table' AND name='session_summaries'"
+                    ).fetchone()
+                    if has_summaries and sessions:
+                        row = connection.execute(
+                            "SELECT COUNT(DISTINCT e.session_id) FROM events e "
+                            "LEFT JOIN session_summaries s "
+                            "ON s.session_id=e.session_id AND s.deleted_at IS NULL "
+                            "WHERE s.session_id IS NULL"
+                        ).fetchone()
+                        sessions_without_summary = int(row[0] or 0) if row else 0
+                    elif sessions:
+                        sessions_without_summary = sessions
+            finally:
+                connection.close()
+        except (sqlite3.Error, OSError, TypeError, ValueError) as exc:
+            error = str(exc)
+    if error:
+        message = f"Could not inspect the event archive: {error}"
+    elif not events:
+        message = "Event archive is empty; no sessions are missing summaries."
+    else:
+        event_word = "event" if events == 1 else "events"
+        session_word = "session" if sessions == 1 else "sessions"
+        message = (
+            f"{events} {event_word} across {sessions} {session_word}; "
+            f"{sessions_without_summary} sessions without a summary; "
+            f"event content {_format_bytes(archive_bytes)} "
+            f"(database {_format_bytes(database_bytes)})."
+        )
+    return Check(
+        id="events:retention",
+        category="Database Health & Permissions",
+        name="Event archive & summaries",
+        status=WARN if error else OK,
+        message=message,
+        details={
+            "events": events,
+            "sessions": sessions,
+            "sessions_without_summary": sessions_without_summary,
+            "archive_bytes": archive_bytes,
+            "archive_size": _format_bytes(archive_bytes),
+            "database_bytes": database_bytes,
+            "database_size": _format_bytes(database_bytes),
+            "oldest_event_at": oldest_event_at,
+            "newest_event_at": newest_event_at,
+            "event_retention_days": days,
+            "max_events": max_events,
+            "read_only": True,
+            "informational": True,
+            **({"error": error} if error else {}),
+        },
+    )
+
+
 def _dependency_checks() -> list[Check]:
     return [
         _check_package("rich", minimum=MIN_RICH, label="Rich"),
@@ -2043,6 +2149,7 @@ def collect_checks(
     )
     checks.extend(_db_checks(database, config))
     checks.append(_retention_check(database, config))
+    checks.append(_events_retention_check(database, config))
     checks.append(_pipeline_check(database))
     checks.extend(_backup_checks(backups, verbose=verbose))
     return DoctorReport(checks=checks)

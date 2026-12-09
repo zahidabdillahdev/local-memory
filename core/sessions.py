@@ -644,6 +644,148 @@ def preview_session_purge(
         conn.close()
 
 
+def _event_prune_plan(
+    conn: sqlite3.Connection,
+    *,
+    older_than_days: int,
+    max_events: int,
+    alias: str = "",
+) -> tuple[str, list[Any], str, int | None]:
+    """Return a safe SQL predicate for age and/or global event-cap pruning."""
+
+    days = max(0, int(older_than_days or 0))
+    cap = max(0, int(max_events or 0))
+    prefix = f"{alias}." if alias else ""
+    clauses: list[str] = []
+    params: list[Any] = []
+    cutoff = ""
+    cap_event_id: int | None = None
+    if days > 0:
+        cutoff = (
+            datetime.now(timezone.utc) - timedelta(days=days)
+        ).isoformat(timespec="seconds")
+        clauses.append(f"{prefix}created_at < ?")
+        params.append(cutoff)
+    if cap > 0:
+        alias_sql = f"events {alias}" if alias else "events"
+        cap_where = f"{prefix}created_at >= ?" if days > 0 else "1=1"
+        cap_params: list[Any] = [cutoff] if days > 0 else []
+        cap_params.append(cap)
+        row = conn.execute(
+            f"SELECT {prefix}id FROM {alias_sql} WHERE {cap_where} "
+            f"ORDER BY {prefix}id DESC LIMIT 1 OFFSET ?",
+            cap_params,
+        ).fetchone()
+        if row is not None:
+            cap_event_id = int(row[0])
+            clauses.append(f"{prefix}id <= ?")
+            params.append(cap_event_id)
+    if not clauses:
+        return "", [], cutoff, cap_event_id
+    return "(" + " OR ".join(clauses) + ")", params, cutoff, cap_event_id
+
+
+def preview_event_prune(
+    db_path: str | Path,
+    *,
+    older_than_days: int = 0,
+    max_events: int = 0,
+) -> dict[str, Any]:
+    """Read-only preview of ``session prune`` with no writes or migrations."""
+
+    path = Path(db_path).expanduser()
+    empty = {
+        "read_only": True,
+        "dry_run": True,
+        "older_than_days": max(0, int(older_than_days or 0)),
+        "max_events": max(0, int(max_events or 0)),
+        "events": 0,
+        "sessions": 0,
+        "sessions_without_summary": 0,
+        "sessions_with_summary": 0,
+        "events_total": 0,
+        "sessions_total": 0,
+        "archive_bytes": 0,
+        "candidate_bytes": 0,
+        "database_bytes": path.stat().st_size if path.is_file() else 0,
+        "cutoff": "",
+        "cap_event_id": None,
+        "oldest_event_at": "",
+        "newest_event_at": "",
+    }
+    if not path.is_file():
+        return empty
+    conn = _open_readonly_connection(path)
+    try:
+        if not _table_exists(conn, "events"):
+            return empty
+        where, params, cutoff, cap_event_id = _event_prune_plan(
+            conn,
+            older_than_days=older_than_days,
+            max_events=max_events,
+        )
+        total = conn.execute(
+            "SELECT COUNT(*), COUNT(DISTINCT session_id), "
+            "COALESCE(SUM(LENGTH(CAST(content AS BLOB))), 0) FROM events"
+        ).fetchone()
+        result = dict(empty)
+        result.update(
+            {
+                "events_total": int(total[0] or 0) if total else 0,
+                "sessions_total": int(total[1] or 0) if total else 0,
+                "archive_bytes": int(total[2] or 0) if total else 0,
+                "cutoff": cutoff,
+                "cap_event_id": cap_event_id,
+            }
+        )
+        if not where:
+            return result
+        candidate = conn.execute(
+            "SELECT COUNT(*), COUNT(DISTINCT session_id), "
+            "COALESCE(SUM(LENGTH(CAST(content AS BLOB))), 0), "
+            "MIN(created_at), MAX(created_at) FROM events "
+            f"WHERE {where}",
+            params,
+        ).fetchone()
+        if candidate is None:
+            return result
+        events = int(candidate[0] or 0)
+        sessions = int(candidate[1] or 0)
+        missing = 0
+        if sessions:
+            if _table_exists(conn, "session_summaries"):
+                alias_where, alias_params, _, _ = _event_prune_plan(
+                    conn,
+                    older_than_days=older_than_days,
+                    max_events=max_events,
+                    alias="e",
+                )
+                row = conn.execute(
+                    "SELECT COUNT(DISTINCT e.session_id) FROM events e "
+                    "LEFT JOIN session_summaries s "
+                    "ON s.session_id = e.session_id AND s.deleted_at IS NULL "
+                    f"WHERE {alias_where} AND s.session_id IS NULL",
+                    alias_params,
+                ).fetchone()
+                missing = int(row[0] or 0) if row else 0
+            else:
+                missing = sessions
+        result.update(
+            {
+                "events": events,
+                "sessions": sessions,
+                "sessions_without_summary": missing,
+                "sessions_with_summary": max(0, sessions - missing),
+                "candidate_bytes": int(candidate[2] or 0),
+                "oldest_event_at": str(candidate[3] or ""),
+                "newest_event_at": str(candidate[4] or ""),
+            }
+        )
+        return result
+    finally:
+        conn.close()
+
+
 def _blank_session_row(session_id: str) -> dict[str, Any]:
     return {
         "session_id": session_id,
@@ -1192,8 +1334,8 @@ class SessionRecall:
         if exists is None:
             return []
         rows = self._conn.execute(
-            "SELECT role, content, created_at FROM events "
-            "WHERE session_id = ? ORDER BY created_at, id",
+            "SELECT role, content, created_at, peer_id, workspace_id, scope_id "
+            "FROM events WHERE session_id = ? ORDER BY created_at, id",
             (str(session_id or ""),),
         ).fetchall()
         return [dict(row) for row in rows]
@@ -2692,38 +2834,163 @@ class SessionRecall:
 
         return self.cleanup_orphan_chunks()
 
-    def prune_events(
-        self, *, older_than_days: int = 0, max_events: int = 0
+    def summarize_session_deterministic(
+        self, session_id: str, *, source: str = "heuristic-prune"
     ) -> dict[str, Any]:
-        """Delete old events by age or keep only the newest ``max_events``."""
+        """Create an offline extractive summary if the session lacks one.
+
+        This is intentionally deterministic and never calls an LLM. It is used
+        before destructive event pruning so a session that never reached
+        ``on_session_end`` still keeps a searchable summary.
+        """
+
+        sid = _normalize_session_id(session_id)
+        existing = self.get_summary(sid)
+        if existing is not None:
+            return {
+                "status": "exists",
+                "session_id": sid,
+                "title": str(existing.get("title") or ""),
+                "summary": str(existing.get("summary") or ""),
+            }
+        events = self._events_for_session(sid)
+        if not events:
+            return {"status": "empty", "session_id": sid}
+        title = title_from_messages(events)
+        summary, topics = build_summary(events, title=title)
+        if not summary.strip():
+            return {"status": "empty", "session_id": sid}
+        first = events[0]
+        last = events[-1]
+        try:
+            row = self.upsert_summary(
+                sid,
+                summary,
+                title=title,
+                topics=topics,
+                message_count=len(events),
+                started_at=str(first.get("created_at") or ""),
+                ended_at=str(last.get("created_at") or ""),
+                source=source,
+                peer_id=str(first.get("peer_id") or "local-user"),
+                workspace_id=str(first.get("workspace_id") or "hermes"),
+                scope_id=str(first.get("scope_id") or ""),
+            )
+        except (sqlite3.Error, ValueError) as exc:
+            return {"status": "failed", "session_id": sid, "error": str(exc)}
+        if not row or row.get("deleted_at"):
+            return {"status": "deleted", "session_id": sid}
+        return {
+            "status": "created",
+            "session_id": sid,
+            "title": str(row.get("title") or ""),
+            "summary": str(row.get("summary") or ""),
+            "topics": str(row.get("topics") or ""),
+        }
+
+    def prune_events(
+        self,
+        *,
+        older_than_days: int = 0,
+        max_events: int = 0,
+        summarize_missing: bool = False,
+    ) -> dict[str, Any]:
+        """Delete old events while preserving a summary for affected sessions.
+
+        A global ``max_events`` cap can remove a whole session, so cap pruning
+        always attempts the deterministic summary path first. Sessions whose
+        summary cannot be written are skipped instead of silently losing their
+        only transcript.
+        """
 
         older_than_days = max(0, int(older_than_days))
         max_events = max(0, int(max_events))
-        age_deleted = 0
-        cap_deleted = 0
+        safe_summaries = bool(summarize_missing or max_events > 0)
+        with self._lock:
+            where, params, cutoff, cap_event_id = _event_prune_plan(
+                self._conn,
+                older_than_days=older_than_days,
+                max_events=max_events,
+            )
+            if not where:
+                return {
+                    "events_deleted": 0,
+                    "age_deleted": 0,
+                    "cap_deleted": 0,
+                    "sessions_affected": 0,
+                    "summaries_created": 0,
+                    "summaries_skipped": 0,
+                    "skipped_sessions": [],
+                    "skipped_events": 0,
+                    "older_than_days": older_than_days,
+                    "max_events": max_events,
+                    "cutoff": cutoff,
+                    "cap_event_id": cap_event_id,
+                }
+            rows = self._conn.execute(
+                "SELECT session_id, COUNT(*) AS n FROM events "
+                f"WHERE {where} GROUP BY session_id",
+                params,
+            ).fetchall()
+        candidates = {
+            str(row["session_id"]): int(row["n"]) for row in rows
+        }
+        summaries_created = 0
+        summaries_skipped = 0
+        skipped_sessions: list[str] = []
+        if safe_summaries:
+            for sid in sorted(candidates):
+                if self.get_summary(sid) is not None:
+                    continue
+                outcome = self.summarize_session_deterministic(sid)
+                status = outcome.get("status")
+                if status == "created":
+                    summaries_created += 1
+                elif status == "exists":
+                    continue
+                else:
+                    summaries_skipped += 1
+                    skipped_sessions.append(sid)
+        skipped = set(skipped_sessions)
+        skipped_events = sum(candidates[sid] for sid in skipped)
+
         with self._lock, self._conn:
             if older_than_days > 0:
-                cutoff = (
-                    datetime.now(timezone.utc) - timedelta(days=older_than_days)
-                ).isoformat(timespec="seconds")
-                cursor = self._conn.execute(
-                    "DELETE FROM events WHERE created_at < ?", (cutoff,)
-                )
-                age_deleted = max(0, int(cursor.rowcount))
-            if max_events > 0:
-                row = self._conn.execute(
-                    "SELECT id FROM events ORDER BY id DESC LIMIT 1 OFFSET ?",
-                    (max_events,),
-                ).fetchone()
-                if row is not None:
-                    cursor = self._conn.execute(
-                        "DELETE FROM events WHERE id <= ?", (int(row["id"]),)
-                    )
-                    cap_deleted = max(0, int(cursor.rowcount))
+                age_sql = "SELECT COUNT(*) FROM events WHERE created_at < ?"
+                age_params: list[Any] = [cutoff]
+                if skipped:
+                    placeholders = ",".join("?" for _ in skipped)
+                    age_sql += f" AND session_id NOT IN ({placeholders})"
+                    age_params.extend(sorted(skipped))
+                age_row = self._conn.execute(age_sql, age_params).fetchone()
+                age_candidate = int(age_row[0] or 0) if age_row else 0
+            else:
+                age_candidate = 0
+            delete_sql = f"DELETE FROM events WHERE {where}"
+            delete_params: list[Any] = list(params)
+            if skipped:
+                placeholders = ",".join("?" for _ in skipped)
+                delete_sql += f" AND session_id NOT IN ({placeholders})"
+                delete_params.extend(sorted(skipped))
+            cursor = self._conn.execute(delete_sql, delete_params)
+            events_deleted = max(0, int(cursor.rowcount))
+        age_deleted = min(events_deleted, age_candidate) if older_than_days > 0 else 0
+        cap_deleted = (
+            max(0, events_deleted - age_deleted) if max_events > 0 else 0
+        )
         return {
-            "events_deleted": age_deleted + cap_deleted,
+            "events_deleted": events_deleted,
             "age_deleted": age_deleted,
             "cap_deleted": cap_deleted,
+            "sessions_affected": max(0, len(candidates) - len(skipped)),
+            "summaries_created": summaries_created,
+            "summaries_skipped": summaries_skipped,
+            "skipped_sessions": sorted(skipped),
+            "skipped_events": skipped_events,
+            "older_than_days": older_than_days,
+            "max_events": max_events,
+            "cutoff": cutoff,
+            "cap_event_id": cap_event_id,
         }
 
     # -- backfill ----------------------------------------------------------

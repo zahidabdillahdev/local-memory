@@ -219,6 +219,131 @@ class SessionCLITests(unittest.TestCase):
         self.assertEqual(data["counts"]["facts"], 1)
         self.assertEqual(self._table_count("SELECT COUNT(*) FROM facts"), 1)
 
+    def _seed_old_session(self, session_id: str = "s-old") -> None:
+        store = MemoryStore(self.db_path)
+        try:
+            store.archive_turn(
+                session_id, USER_TURN, ASSISTANT_TURN, turn_id="old-turn"
+            )
+            store._conn.execute(
+                "UPDATE events SET created_at = ? WHERE session_id = ?",
+                ("2020-01-01T00:00:00+00:00", session_id),
+            )
+            store._conn.commit()
+        finally:
+            store.close()
+
+    def test_session_prune_dry_run_reports_without_writes(self) -> None:
+        self._seed_old_session()
+        before = self._table_count("SELECT COUNT(*) FROM events")
+
+        code, human, _ = self._run(
+            "session", "prune", "--older-than", "30", "--dry-run"
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("session prune (dry-run)", human)
+        self.assertIn("no summary", human)
+        self.assertIn("no rows written", human)
+        self.assertNotIn("backup", human)
+
+        code, payload, _ = self._run(
+            "session", "prune", "--older-than", "30", "--json"
+        )
+        self.assertEqual(code, 0)
+        data = json.loads(payload)
+        self.assertTrue(data["dry_run"])
+        self.assertEqual(data["status"], "dry_run")
+        self.assertEqual(data["events"], 2)
+        self.assertEqual(data["sessions"], 1)
+        self.assertEqual(data["sessions_without_summary"], 1)
+        self.assertNotIn("backup_path", data)
+        self.assertEqual(
+            self._table_count("SELECT COUNT(*) FROM events"), before
+        )
+
+    def test_session_prune_summarize_first_creates_backup_and_summary(self) -> None:
+        self._seed_old_session()
+
+        code, payload, _ = self._run(
+            "session",
+            "prune",
+            "--older-than",
+            "30",
+            "--summarize-first",
+            "--yes",
+            "--json",
+        )
+        self.assertEqual(code, 0)
+        data = json.loads(payload)
+        self.assertFalse(data["dry_run"])
+        self.assertEqual(data["status"], "pruned")
+        self.assertEqual(data["events_deleted"], 2)
+        self.assertEqual(data["summaries_created"], 1)
+        self.assertTrue(Path(data["backup_path"]).is_file())
+        self.assertTrue(data["backup_checksum"])
+
+        store = MemoryStore(self.db_path)
+        sessions = SessionRecall(self.db_path, store=store)
+        try:
+            summary = sessions.get_summary("s-old")
+            self.assertIsNotNone(summary)
+            assert summary is not None
+            self.assertEqual(summary["source"], "heuristic-prune")
+            self.assertTrue(summary["summary"])
+            self.assertEqual(
+                store._conn.execute(
+                    "SELECT COUNT(*) FROM events WHERE session_id = ?", ("s-old",)
+                ).fetchone()[0],
+                0,
+            )
+        finally:
+            sessions.close()
+            store.close()
+
+    def test_session_prune_human_output_names_backup(self) -> None:
+        self._seed_old_session()
+        code, human, _ = self._run(
+            "session", "prune", "--older-than", "30", "--yes"
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("session prune (pruned)", human)
+        self.assertIn("backup", human)
+        self.assertIn("summaries", human)
+
+    def test_session_prune_max_events_summarizes_before_deleting(self) -> None:
+        self._seed_old_session()
+        store = MemoryStore(self.db_path)
+        try:
+            store.archive_turn("s-new", USER_TURN, ASSISTANT_TURN, turn_id="new-turn")
+        finally:
+            store.close()
+
+        code, payload, _ = self._run(
+            "session", "prune", "--max-events", "2", "--yes", "--json"
+        )
+        self.assertEqual(code, 0)
+        data = json.loads(payload)
+        self.assertEqual(data["events_deleted"], 4)
+        self.assertEqual(data["summaries_created"], 1)
+        self.assertTrue(Path(data["backup_path"]).is_file())
+
+        store = MemoryStore(self.db_path)
+        sessions = SessionRecall(self.db_path, store=store)
+        try:
+            summary = sessions.get_summary("s-old")
+            self.assertIsNotNone(summary)
+            assert summary is not None
+            self.assertEqual(summary["source"], "heuristic-prune")
+            self.assertEqual(
+                store._conn.execute(
+                    "SELECT COUNT(*) FROM events WHERE session_id = ?", ("s-old",)
+                ).fetchone()[0],
+                0,
+            )
+        finally:
+            sessions.close()
+            store.close()
+
     def test_session_purge_requires_yes_and_keeps_facts_by_default(self) -> None:
         code, payload, _ = self._run(
             "session", "purge", "s1", "--yes", "--json"
