@@ -4,10 +4,12 @@ Two layers:
 1. Hermetic: stage the working tree as a local git repo, copy it into a fresh
    ``HERMES_HOME/plugins/local-memory`` install layout, and run the new
    ``stats`` + ``compact`` commands from the installed copy.
-2. Host E2E (when ``hermes`` is available): ``hermes plugins install
-   file://... --no-deps --no-enable`` into a fresh isolated HERMES_HOME,
-   ``hermes plugins validate <installed_dir> --json``, enable the plugin, then
-   run ``stats`` and ``compact --dry-run`` through the installed host.
+2. Host E2E (opt in with ``LOCAL_MEMORY_HOST_E2E=1`` when ``hermes`` is
+   available): ``hermes plugins install file://... --no-deps --no-enable`` into
+   a fresh isolated HERMES_HOME, ``hermes plugins validate <installed_dir>
+   --json``, enable the plugin, then run ``stats`` and ``compact --dry-run``
+   through the installed host. Enabling installs the plugin's declared local
+   embedding stack, so this stays opt-in.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 HERMES = shutil.which("hermes")
+HOST_E2E = bool(HERMES) and os.environ.get("LOCAL_MEMORY_HOST_E2E") == "1"
 IGNORE = shutil.ignore_patterns(
     ".git",
     ".venv",
@@ -141,7 +144,10 @@ print(json.dumps(out))
             self.assertTrue(payload["compact"]["payload"]["dry_run"])
 
 
-@unittest.skipUnless(HERMES, "hermes CLI is not available in this environment")
+@unittest.skipUnless(
+    HOST_E2E,
+    "set LOCAL_MEMORY_HOST_E2E=1 to run the heavyweight host install test",
+)
 class HermesInstallE2ETests(unittest.TestCase):
     def test_plugins_install_validate_enable_and_maintenance(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lm-v102-host-e2e-") as tmp:
@@ -186,7 +192,9 @@ class HermesInstallE2ETests(unittest.TestCase):
                 ],
                 cwd=home,
                 env=env,
-                timeout=180,
+                # Enabling prepares the plugin's declared local embedding stack
+                # in this fresh home, which can exceed the usual command budget.
+                timeout=600,
             )
             self.assertEqual(enable.returncode, 0, enable.stderr[-3000:])
 

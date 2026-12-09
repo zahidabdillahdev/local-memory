@@ -2851,6 +2851,7 @@ Examples:
 _GRUVBOX_GREEN = "\033[38;2;184;187;38m"
 _GRUVBOX_FG = "\033[38;2;235;219;178m"
 _GRUVBOX_YELLOW = "\033[38;2;250;189;47m"
+_GRUVBOX_GRAY = "\033[2m\033[38;2;146;131;116m"
 _GRUVBOX_AQUA = "\033[38;2;142;192;124m"
 _GRUVBOX_PURPLE = "\033[38;2;211;134;155m"
 _ANSI_RESET = "\033[0m"
@@ -2905,13 +2906,24 @@ _SUBCOMMAND_GROUPS = (
 
 
 def _help_color_enabled() -> bool:
-    """True only for an interactive, color-enabled help stream."""
+    """True only for an interactive, color-enabled help stream.
+
+    Hermes speculatively parses arguments with stdout redirected to a
+    ``StringIO`` so it can replay ``--help`` after routing subcommands.  The
+    real terminal is still available as ``sys.__stdout__``, so use it as the
+    fallback without forcing color into actual pipes or files.
+    """
 
     if os.environ.get("NO_COLOR"):
         return False
     if str(os.environ.get("TERM") or "").strip().lower() == "dumb":
         return False
-    return bool(getattr(sys.stdout, "isatty", lambda: False)())
+    for stream in (sys.stdout, getattr(sys, "__stdout__", None)):
+        if stream is not None and bool(
+            getattr(stream, "isatty", lambda: False)()
+        ):
+            return True
+    return False
 
 
 def _paint(text: str, color: str) -> str:
@@ -2939,7 +2951,7 @@ def _style_help_guide(text: str) -> str:
         if not stripped:
             lines.append("")
         elif stripped in {"Guide:", "Examples:"}:
-            lines.append(prefix + _paint(stripped, _GRUVBOX_YELLOW))
+            lines.append(prefix + _paint(stripped, _GRUVBOX_GRAY))
         elif stripped.startswith("hermes local-memory"):
             lines.append(prefix + _paint_command(stripped))
         else:

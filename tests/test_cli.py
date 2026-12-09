@@ -102,7 +102,9 @@ class CLITests(unittest.TestCase):
             def isatty(self) -> bool:
                 return True
 
-        with mock.patch.object(cli.sys, "stdout", io.StringIO()):
+        with mock.patch.object(
+            cli.sys, "stdout", io.StringIO()
+        ), mock.patch.object(cli.sys, "__stdout__", io.StringIO()):
             self.assertFalse(cli._help_color_enabled())
         with mock.patch.object(
             cli.sys, "stdout", TTY()
@@ -119,14 +121,67 @@ class CLITests(unittest.TestCase):
             os.environ.pop("NO_COLOR", None)
             self.assertFalse(cli._help_color_enabled())
 
+    def test_help_colors_survive_hermes_speculative_stdout_redirect(self) -> None:
+        class TTY(io.StringIO):
+            def isatty(self) -> bool:
+                return True
+
+        parser = argparse.ArgumentParser(prog="hermes")
+        subs = parser.add_subparsers()
+        local_memory = subs.add_parser("local-memory")
+        cli.register_cli(local_memory)
+        with mock.patch.object(
+            cli.sys, "stdout", io.StringIO()
+        ), mock.patch.object(
+            cli.sys, "__stdout__", TTY()
+        ), mock.patch.dict(
+            os.environ, {"TERM": "xterm-256color"}, clear=False
+        ):
+            os.environ.pop("NO_COLOR", None)
+            help_text = local_memory.format_help()
+        self.assertIn("\033[38;2;184;187;38m", help_text)
+        self.assertIn(
+            "\033[2m\033[38;2;146;131;116mGuide:\033[0m", help_text
+        )
+
     def test_help_uses_gruvbox_colors_when_styled(self) -> None:
         help_text = self._help_text(styled=True)
-        self.assertIn("\033[38;2;184;187;38m", help_text)
+        self.assertIn(
+            "\033[38;2;184;187;38m" + cli.LOCAL_MEMORY_DESCRIPTION,
+            help_text,
+        )
+        self.assertIn(
+            "\033[2m\033[38;2;146;131;116mGuide:\033[0m", help_text
+        )
+        self.assertIn(
+            "\033[2m\033[38;2;146;131;116mExamples:\033[0m", help_text
+        )
         self.assertIn("\033[38;2;250;189;47m", help_text)
         self.assertIn("\033[38;2;235;219;178m", help_text)
         self.assertIn("\033[38;2;142;192;124m", help_text)
         self.assertIn("\033[38;2;211;134;155m", help_text)
-        self.assertIn(cli.LOCAL_MEMORY_DESCRIPTION, help_text)
+
+    def test_help_has_no_ansi_for_non_tty_or_no_color(self) -> None:
+        class TTY(io.StringIO):
+            def isatty(self) -> bool:
+                return True
+
+        parser = argparse.ArgumentParser(prog="hermes")
+        subs = parser.add_subparsers()
+        local_memory = subs.add_parser("local-memory")
+        cli.register_cli(local_memory)
+
+        with mock.patch.object(
+            cli.sys, "stdout", io.StringIO()
+        ), mock.patch.object(cli.sys, "__stdout__", io.StringIO()):
+            plain = local_memory.format_help()
+        self.assertNotIn("\033[", plain)
+
+        with mock.patch.object(cli.sys, "stdout", TTY()), mock.patch.dict(
+            os.environ, {"NO_COLOR": "1", "TERM": "xterm-256color"}, clear=False
+        ):
+            no_color = local_memory.format_help()
+        self.assertNotIn("\033[", no_color)
 
     def test_setup_prints_active_ready_message(self) -> None:
         code, output = self._run("setup", "--embedding", "fts-only")
