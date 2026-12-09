@@ -90,6 +90,11 @@ class ForgetPurgeTests(unittest.TestCase):
                 self.assertEqual(purged["events_deleted"], 1)
                 self.assertEqual(purged["observations"], 1)
                 self.assertEqual(purged["jobs_redacted"], 1)
+                self.assertEqual(result["source_event_id"], event_id)
+                self.assertFalse(result["source_event_retained"])
+                self.assertFalse(result["source_event_shared"])
+                self.assertFalse(result["source_event_redacted"])
+                self.assertTrue(result["source_event_purged"])
                 self.assertEqual(
                     store._conn.execute(
                         "SELECT COUNT(*) FROM events WHERE id = ?", (event_id,)
@@ -172,6 +177,11 @@ class ForgetPurgeTests(unittest.TestCase):
                 )
                 self.assertEqual(result["purged"]["events_deleted"], 0)
                 self.assertEqual(result["purged"]["events_redacted"], 1)
+                self.assertEqual(result["source_event_id"], event_id)
+                self.assertTrue(result["source_event_retained"])
+                self.assertTrue(result["source_event_shared"])
+                self.assertTrue(result["source_event_redacted"])
+                self.assertFalse(result["source_event_purged"])
                 self.assertEqual(
                     store.get_fact(int(other["id"]))["scope_id"], ""
                 )
@@ -185,6 +195,30 @@ class ForgetPurgeTests(unittest.TestCase):
                 ).fetchall()
                 self.assertTrue(chunks)
                 self.assertTrue(all(row["content"] == "[REDACTED]" for row in chunks))
+            finally:
+                sessions.close()
+                store.close()
+
+    def test_hard_delete_without_purge_reports_retained_source_event(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-purge-retained-") as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            sessions = SessionRecall(store.db_path, store=store)
+            try:
+                event_id, fact_id = _seed_event_fact(
+                    store, text="Retained source event fact"
+                )
+                result = store.forget_fact(fact_id, hard=True)
+                self.assertNotIn("purged", result)
+                self.assertEqual(result["source_event_id"], event_id)
+                self.assertTrue(result["source_event_retained"])
+                self.assertFalse(result["source_event_shared"])
+                self.assertFalse(result["source_event_redacted"])
+                self.assertFalse(result["source_event_purged"])
+                self.assertIsNotNone(
+                    store._conn.execute(
+                        "SELECT content FROM events WHERE id = ?", (event_id,)
+                    ).fetchone()
+                )
             finally:
                 sessions.close()
                 store.close()

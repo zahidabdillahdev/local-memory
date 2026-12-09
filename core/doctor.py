@@ -685,6 +685,11 @@ def _embedding_index_state(
         connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
         connection.row_factory = sqlite3.Row
         try:
+            try:
+                from .embeddings import embedding_index_coverage
+            except ImportError:
+                from core.embeddings import embedding_index_coverage
+
             meta: dict[str, str] = {}
             for row in connection.execute("SELECT key, value FROM meta").fetchall():
                 meta[str(row["key"])] = str(row["value"])
@@ -694,12 +699,14 @@ def _embedding_index_state(
             ).fetchone()
             if row is not None:
                 stored = int(row["dim"] or 0)
+            coverage = embedding_index_coverage(connection, model)
             return {
                 "stored_dimensions": stored,
                 "meta_provider": meta.get("embedding_index_provider", ""),
                 "meta_model": meta.get("embedding_index_model", ""),
                 "meta_dimensions": int(meta.get("embedding_index_dimensions", "0") or 0),
                 "updated_at": meta.get("embedding_index_updated_at", ""),
+                "coverage": coverage,
             }
         finally:
             connection.close()
@@ -749,6 +756,12 @@ def _embedding_status(
         return "fts_only", details
     state = _embedding_index_state(db_path, model)
     details.update(state)
+    meta_model = str(state.get("meta_model") or "")
+    meta_provider = str(state.get("meta_provider") or "")
+    details["model_changed"] = bool(meta_model and meta_model != model)
+    details["provider_changed"] = bool(
+        meta_provider and meta_provider != provider
+    )
     configured = int(config.get("embedding_dimensions") or 0)
     stored = int(state.get("stored_dimensions") or 0)
     meta_dim = int(state.get("meta_dimensions") or 0)
@@ -811,6 +824,139 @@ def _embedding_status(
     return "ready", details
 
 
+def _embedding_coverage_check(
+    status: str, details: dict[str, Any]
+) -> Check:
+    """Report model-aware vector coverage as a warning, never a hard failure."""
+
+    coverage = details.get("coverage")
+    if status == "fts_only":
+        return Check(
+            id="embedding:coverage",
+            category="Embedding Provider",
+            name="Embedding coverage",
+            status=OK,
+            message="Semantic recall is disabled; no vectors are expected",
+            details={"embedding_status": status, "coverage": coverage},
+            repairable=False,
+        )
+    if not isinstance(coverage, dict) or not coverage.get("available"):
+        return Check(
+            id="embedding:coverage",
+            category="Embedding Provider",
+            name="Embedding coverage",
+            status=OK,
+            message="Embedding index is not initialized yet",
+            details={"embedding_status": status},
+            repairable=False,
+        )
+    if status in {
+        "missing_dependencies",
+        "incomplete_model_cache",
+        "missing_api_key",
+        "dimension_mismatch",
+    }:
+        return Check(
+            id="embedding:coverage",
+            category="Embedding Provider",
+            name="Embedding coverage",
+            status=OK,
+            message="Coverage check skipped until the embedding provider is ready",
+            details={"embedding_status": status, "coverage": coverage},
+            repairable=False,
+        )
+
+    eligible = int(coverage.get("eligible_total") or 0)
+    embedded = int(coverage.get("embedded_total") or 0)
+    percent = float(coverage.get("coverage") or 0.0) * 100
+    fact_percent = float(coverage.get("fact_coverage") or 0.0) * 100
+    summary_percent = float(coverage.get("summary_coverage") or 0.0) * 100
+    stale_vectors = int(coverage.get("stale_vectors") or 0)
+    model_changed = bool(details.get("model_changed"))
+    previous_model = str(details.get("meta_model") or "")
+    active_model = str(coverage.get("model") or "")
+    base = {
+        "embedding_status": status,
+        "coverage": coverage,
+        "threshold": 0.95,
+        "model_changed": model_changed,
+        "previous_model": previous_model,
+    }
+    if eligible <= 0:
+        return Check(
+            id="embedding:coverage",
+            category="Embedding Provider",
+            name="Embedding coverage",
+            status=OK,
+            message="No active facts or summaries require vectors yet",
+            details=base,
+            repairable=False,
+        )
+    if percent < 95.0:
+        message = (
+            f"Embedding coverage is {percent:.1f}% for {active_model or 'the active model'} "
+            f"(facts {fact_percent:.1f}%, summaries {summary_percent:.1f}%)"
+        )
+        if model_changed and previous_model:
+            message += f"; previous model {previous_model} still has {stale_vectors} vectors"
+        elif stale_vectors:
+            message += f"; {stale_vectors} vectors for other models also remain"
+        message += (
+            "; run `hermes local-memory reindex --force` or a backfill, "
+            "then prune stale vectors after full coverage"
+        )
+        return Check(
+            id="embedding:coverage",
+            category="Embedding Provider",
+            name="Embedding coverage",
+            status=WARN,
+            message=message,
+            details=base,
+            repairable=False,
+        )
+    if model_changed or stale_vectors:
+        message = (
+            f"Coverage is {percent:.1f}% for {active_model or 'the active model'}, "
+            f"but {stale_vectors} vectors for other models remain; "
+            "run `hermes local-memory compact --prune-stale-embeddings`"
+        )
+        return Check(
+            id="embedding:coverage",
+            category="Embedding Provider",
+            name="Embedding coverage",
+            status=WARN,
+            message=message,
+            details=base,
+            repairable=False,
+        )
+    if embedded < eligible:
+        return Check(
+            id="embedding:coverage",
+            category="Embedding Provider",
+            name="Embedding coverage",
+            status=OK,
+            message=(
+                f"Coverage is {percent:.1f}% ({embedded}/{eligible}); "
+                "the 95% threshold is met, but full coverage is required "
+                "before stale-vector pruning"
+            ),
+            details=base,
+            repairable=False,
+        )
+    return Check(
+        id="embedding:coverage",
+        category="Embedding Provider",
+        name="Embedding coverage",
+        status=OK,
+        message=(
+            f"Embedding coverage is complete for {active_model or 'the active model'} "
+            f"({embedded}/{eligible})"
+        ),
+        details=base,
+        repairable=False,
+    )
+
+
 def _embedding_checks(
     config: dict[str, Any],
     *,
@@ -859,7 +1005,7 @@ def _embedding_checks(
         message=message,
         details={"embedding_status": status, **details},
         repairable=False,
-    ), *checks]
+    ), _embedding_coverage_check(status, details), *checks]
 
 
 _LOCAL_HF_PROVIDERS = frozenset(

@@ -1700,6 +1700,142 @@ def build_embedder(
     return None
 
 
+def embedding_index_coverage(
+    connection: sqlite3.Connection,
+    model: str,
+    *,
+    provider: str = "",
+) -> dict[str, Any]:
+    """Return model-aware vector coverage without loading an embedding model.
+
+    Coverage is measured against the same rows that ``EmbeddingIndex.backfill``
+    indexes: active facts plus session summaries.  Counting all embedding rows
+    (including orphans and vectors for a previous model) hides the exact drift
+    that a model swap creates, so the two totals are kept separate.
+    """
+
+    active_model = str(model or "")
+    result: dict[str, Any] = {
+        "available": False,
+        "model": active_model,
+        "provider": str(provider or ""),
+        "facts_total": 0,
+        "fact_vectors": 0,
+        "summaries_total": 0,
+        "summary_vectors": 0,
+        "eligible_total": 0,
+        "embedded_total": 0,
+        "coverage": 0.0,
+        "fact_coverage": 0.0,
+        "summary_coverage": 0.0,
+        "complete": False,
+        "models": [],
+        "stale_models": [],
+        "active_vectors": 0,
+        "stale_vectors": 0,
+    }
+
+    def table_exists(name: str) -> bool:
+        try:
+            row = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                (name,),
+            ).fetchone()
+        except sqlite3.Error:
+            return False
+        return row is not None
+
+    def scalar(sql: str, params: tuple[Any, ...] = ()) -> int:
+        try:
+            row = connection.execute(sql, params).fetchone()
+        except sqlite3.Error:
+            return 0
+        return int(row[0] or 0) if row is not None else 0
+
+    if not table_exists("embeddings"):
+        return result
+    result["available"] = True
+
+    if table_exists("facts"):
+        result["facts_total"] = scalar(
+            "SELECT COUNT(*) FROM facts WHERE valid_to IS NULL"
+        )
+        result["fact_vectors"] = scalar(
+            "SELECT COUNT(DISTINCT e.owner_id) FROM embeddings e "
+            "JOIN facts f ON CAST(f.id AS TEXT) = e.owner_id "
+            "WHERE e.owner_type = 'fact' AND e.model = ? "
+            "AND f.valid_to IS NULL",
+            (active_model,),
+        )
+    if table_exists("session_summaries"):
+        result["summaries_total"] = scalar(
+            "SELECT COUNT(*) FROM session_summaries"
+        )
+        result["summary_vectors"] = scalar(
+            "SELECT COUNT(DISTINCT e.owner_id) FROM embeddings e "
+            "JOIN session_summaries s ON s.session_id = e.owner_id "
+            "WHERE e.owner_type = 'summary' AND e.model = ?",
+            (active_model,),
+        )
+
+    eligible = int(result["facts_total"]) + int(result["summaries_total"])
+    embedded = int(result["fact_vectors"]) + int(result["summary_vectors"])
+    result["eligible_total"] = eligible
+    result["embedded_total"] = embedded
+    result["coverage"] = round(embedded / eligible, 4) if eligible else 0.0
+    result["fact_coverage"] = (
+        round(result["fact_vectors"] / result["facts_total"], 4)
+        if result["facts_total"]
+        else 0.0
+    )
+    result["summary_coverage"] = (
+        round(result["summary_vectors"] / result["summaries_total"], 4)
+        if result["summaries_total"]
+        else 0.0
+    )
+    result["complete"] = eligible == 0 or embedded >= eligible
+
+    by_model: dict[str, dict[str, int]] = {}
+    try:
+        rows = connection.execute(
+            "SELECT COALESCE(model, ''), owner_type, COUNT(*) "
+            "FROM embeddings GROUP BY COALESCE(model, ''), owner_type"
+        ).fetchall()
+    except sqlite3.Error:
+        rows = []
+    for row in rows:
+        name = str(row[0] or "")
+        owner_type = str(row[1] or "")
+        count = int(row[2] or 0)
+        item = by_model.setdefault(
+            name, {"model": name, "total": 0, "facts": 0, "summaries": 0, "other": 0}
+        )
+        item["total"] += count
+        if owner_type == "fact":
+            item["facts"] += count
+        elif owner_type == "summary":
+            item["summaries"] += count
+        else:
+            item["other"] += count
+    models = sorted(
+        by_model.values(), key=lambda item: (-item["total"], item["model"])
+    )
+    for item in models:
+        item["active"] = bool(active_model) and item["model"] == active_model
+    result["models"] = models
+    result["active_vectors"] = sum(
+        int(item["total"]) for item in models if item["active"]
+    )
+    if active_model:
+        result["stale_models"] = [
+            item for item in models if item["model"] != active_model
+        ]
+        result["stale_vectors"] = sum(
+            int(item["total"]) for item in result["stale_models"]
+        )
+    return result
+
+
 def _normalize(vector: Sequence[float]) -> list[float]:
     values = [float(value) for value in vector]
     norm = math.sqrt(sum(value * value for value in values))
@@ -1763,6 +1899,8 @@ class EmbeddingIndex:
             with self._lock, self._conn:
                 self._conn.executescript(EMBEDDING_TABLE_SQL)
             self._dimension_mismatch = False
+            self._model_changed = False
+            self._provider_changed = False
             self._mismatch_details: dict[str, Any] = {}
             self._refresh_dimension_state()
             # Existing v1.17.0 databases have vectors but no fingerprint rows.
@@ -1802,8 +1940,27 @@ class EmbeddingIndex:
         return bool(self._dimension_mismatch)
 
     @property
+    def model_changed(self) -> bool:
+        """True when the active model differs from the last index fingerprint."""
+
+        return bool(self._model_changed)
+
+    @property
+    def provider_changed(self) -> bool:
+        """True when the active provider differs from the last index fingerprint."""
+
+        return bool(self._provider_changed)
+
+    @property
     def mismatch_details(self) -> dict[str, Any]:
         return dict(self._mismatch_details)
+
+    def coverage(self) -> dict[str, Any]:
+        """Return model-aware fact/summary coverage without an embedding call."""
+
+        return embedding_index_coverage(
+            self._conn, self.model, provider=self.provider_name
+        )
 
     def _get_meta(self, key: str, default: str = "") -> str:
         try:
@@ -1847,6 +2004,10 @@ class EmbeddingIndex:
             meta_dim = 0
         mismatch = False
         reason = ""
+        model_changed = bool(meta_model and meta_model != self.model)
+        provider_changed = bool(
+            meta_provider and meta_provider != self.provider_name
+        )
         if expected > 0 and stored > 0 and expected != stored:
             mismatch = True
             reason = "stored vectors have a different width"
@@ -1859,12 +2020,17 @@ class EmbeddingIndex:
             mismatch = True
             reason = "embedding metadata has a different width"
         self._dimension_mismatch = mismatch
+        self._model_changed = model_changed
+        self._provider_changed = provider_changed
         self._mismatch_details = {
             "dimension_mismatch": mismatch,
+            "model_changed": model_changed,
+            "provider_changed": provider_changed,
             "reason": reason,
             "provider": self.provider_name,
             "configured_provider": meta_provider,
             "model": self.model,
+            "configured_model": meta_model,
             "configured_dimensions": expected,
             "stored_dimensions": stored or meta_dim,
             "meta_model": meta_model,
@@ -1876,6 +2042,14 @@ class EmbeddingIndex:
                 self.model,
                 expected,
                 stored or meta_dim,
+            )
+        elif model_changed:
+            logger.warning(
+                "local-memory: embedding model changed from %s to %s; "
+                "vectors for the previous model are ignored until backfill "
+                "coverage is complete",
+                meta_model,
+                self.model,
             )
 
     def refresh_fingerprint(self) -> dict[str, Any]:
@@ -1895,6 +2069,8 @@ class EmbeddingIndex:
             "model": self.model,
             "dimensions": int(self.dimensions or 0),
             "dimension_mismatch": self.dimension_mismatch,
+            "model_changed": self.model_changed,
+            "provider_changed": self.provider_changed,
             **self._mismatch_details,
         }
 

@@ -51,6 +51,21 @@ Release polish for the CLI, TUI, and time-bound facts. SQLite schema remains
 
 ## [Unreleased]
 
+### Phase 1: embedding cutover trust and delete transparency
+
+- Embedding indexes now compare provider and model metadata, not only vector
+  width, so a same-dimension model swap (for example 1024d Qwen3 to BGE-M3) is
+  detected instead of silently returning partial recall.
+- Added `embedding:coverage` to doctor: below 95% coverage is a warning, never a
+  failure. `stats` now reports vector counts per model and active-model fact and
+  summary coverage. `compact --prune-stale-embeddings` removes vectors for
+  inactive models only when the active model has 100% fact and summary
+  coverage; reindexing stays a manual `reindex --force` action.
+- Hard-delete responses now report `source_event_id`, `source_event_retained`,
+  `source_event_shared`, and `source_event_redacted`. `--purge-source` remains
+  opt-in and still defaults to false: a unique event is deleted, while an event
+  shared by another fact is redacted to `[REDACTED]` and retained.
+
 ### Multi-model local embeddings
 
 - Added tested local Hugging Face profiles for Qwen3, BGE small/base/M3,

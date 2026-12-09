@@ -24,6 +24,7 @@ try:
     from .embeddings import (
         EMBEDDING_TABLE_SQL,
         cosine,
+        embedding_index_coverage,
         pack_vector,
         unpack_vector,
     )
@@ -45,6 +46,7 @@ except ImportError:  # direct import from the plugin directory
     from core.embeddings import (
         EMBEDDING_TABLE_SQL,
         cosine,
+        embedding_index_coverage,
         pack_vector,
         unpack_vector,
     )
@@ -1112,6 +1114,51 @@ SCHEMA_SQL = (
     + V20_SCHEMA_SQL
     + V21_SCHEMA_SQL
 )
+
+
+def _embedding_prune_summary(
+    coverage: dict[str, Any], model: str
+) -> dict[str, Any]:
+    """Describe whether inactive-model vectors may be removed safely.
+
+    Pruning is allowed only when the active model covers every active fact and
+    session summary.  Empty databases are not enough: without eligible rows we
+    cannot prove that a partial backfill did not leave the active model behind.
+    """
+
+    active_model = str(model or "")
+    stale_vectors = int(coverage.get("stale_vectors") or 0)
+    eligible_total = int(coverage.get("eligible_total") or 0)
+    complete = bool(coverage.get("complete"))
+    if not active_model:
+        reason = "active embedding model is unknown"
+    elif not eligible_total:
+        reason = "no active facts or summaries to cover"
+    elif not complete:
+        reason = (
+            "active model coverage is "
+            f"{float(coverage.get('coverage') or 0.0) * 100:.1f}%; need 100%"
+        )
+    elif stale_vectors <= 0:
+        reason = "no stale embedding vectors"
+    else:
+        reason = "active model coverage is complete; stale vectors are eligible"
+    eligible = bool(active_model and eligible_total and complete and stale_vectors)
+    return {
+        "active_embedding_model": active_model,
+        "embedding_coverage": float(coverage.get("coverage") or 0.0),
+        "embedding_coverage_complete": complete,
+        "embedding_coverage_facts": float(coverage.get("fact_coverage") or 0.0),
+        "embedding_coverage_summaries": float(
+            coverage.get("summary_coverage") or 0.0
+        ),
+        "embedding_eligible_total": eligible_total,
+        "embedding_embedded_total": int(coverage.get("embedded_total") or 0),
+        "embedding_models": coverage.get("models", []),
+        "stale_embedding_vectors": stale_vectors,
+        "stale_embedding_prune_eligible": eligible,
+        "stale_embedding_prune_reason": reason,
+    }
 
 
 class MemoryStore:
@@ -2407,6 +2454,31 @@ class MemoryStore:
                 }
                 if purge_source:
                     result["purged"] = purged
+                result["source_event_id"] = (
+                    int(row["source_event_id"])
+                    if row["source_event_id"] is not None
+                    else None
+                )
+                event_id = result["source_event_id"]
+                if event_id is not None:
+                    retained = self._conn.execute(
+                        "SELECT 1 FROM events WHERE id = ?", (int(event_id),)
+                    ).fetchone()
+                    shared = self._conn.execute(
+                        "SELECT COUNT(*) AS n FROM facts WHERE source_event_id = ?",
+                        (int(event_id),),
+                    ).fetchone()["n"]
+                    result["source_event_retained"] = retained is not None
+                    result["source_event_shared"] = int(shared) > 0
+                    result["source_event_redacted"] = bool(
+                        purged.get("events_redacted", 0)
+                    )
+                    result["source_event_purged"] = retained is None
+                else:
+                    result["source_event_retained"] = False
+                    result["source_event_shared"] = False
+                    result["source_event_redacted"] = False
+                    result["source_event_purged"] = False
                 return result
 
             self._conn.execute(
@@ -4041,7 +4113,12 @@ class MemoryStore:
             )
         return (missing, orphan)
 
-    def database_overview(self) -> dict[str, Any]:
+    def database_overview(
+        self,
+        *,
+        embedding_model: str = "",
+        embedding_provider: str = "",
+    ) -> dict[str, Any]:
         """Read-only storage, memory, and retrieval overview for operators."""
 
         db_path = self.db_path
@@ -4182,7 +4259,16 @@ class MemoryStore:
             }
             for row in recalled_rows
         ]
-        coverage = (embeddings / facts_active) if facts_active else 0.0
+        coverage_detail = embedding_index_coverage(
+            self._conn,
+            embedding_model,
+            provider=embedding_provider,
+        )
+        coverage = (
+            float(coverage_detail["coverage"])
+            if embedding_model
+            else ((embeddings / facts_active) if facts_active else 0.0)
+        )
         return {
             "db": {
                 "path": str(db_path),
@@ -4207,6 +4293,10 @@ class MemoryStore:
             "retrieval": {
                 "embeddings": embeddings,
                 "embedding_coverage": round(coverage, 4),
+                "embedding_coverage_detail": coverage_detail,
+                "embeddings_by_model": coverage_detail.get("models", []),
+                "stale_embedding_vectors": coverage_detail.get("stale_vectors", 0),
+                "active_embedding_model": embedding_model,
                 "feedback": {**feedback, "total": sum(feedback.values())},
                 "top_recalled": recalled,
             },
@@ -4232,7 +4322,12 @@ class MemoryStore:
         }
 
     def compact_database(
-        self, *, dry_run: bool = False, vacuum: bool = False
+        self,
+        *,
+        dry_run: bool = False,
+        vacuum: bool = False,
+        embedding_model: str = "",
+        prune_stale_embeddings: bool = False,
     ) -> dict[str, Any]:
         """Safely remove orphaned embeddings and compact SQLite storage."""
 
@@ -4274,6 +4369,16 @@ class MemoryStore:
             "wal_truncated": False,
             "wal_checkpoint": {},
             "orphaned_embeddings_removed": 0,
+            "stale_embedding_vectors": 0,
+            "stale_embedding_vectors_removed": 0,
+            "stale_embedding_vectors_would_remove": 0,
+            "stale_embedding_prune_requested": bool(prune_stale_embeddings),
+            "stale_embedding_prune_eligible": False,
+            "stale_embedding_prune_reason": "",
+            "active_embedding_model": str(embedding_model or ""),
+            "embedding_coverage": 0.0,
+            "embedding_coverage_complete": False,
+            "embedding_models": [],
             "fts_optimized": 0,
             "fts_rebuild_recommended": False,
             "vacuumed": False,
@@ -4287,6 +4392,18 @@ class MemoryStore:
                 report["orphaned_embeddings"] = orphan_count
                 missing, orphan = self._fts_identity_counts()
                 report["fts_rebuild_recommended"] = bool(missing or orphan)
+                coverage = embedding_index_coverage(
+                    self._conn,
+                    embedding_model,
+                )
+                prune = _embedding_prune_summary(coverage, embedding_model)
+                report.update(prune)
+                report["stale_embedding_vectors_would_remove"] = (
+                    int(prune["stale_embedding_vectors"])
+                    if prune_stale_embeddings
+                    and prune["stale_embedding_prune_eligible"]
+                    else 0
+                )
                 if dry_run:
                     return report
                 try:
@@ -4301,6 +4418,25 @@ class MemoryStore:
                     )
                 except sqlite3.Error as exc:
                     errors.append(f"orphan cleanup failed: {exc}")
+                if prune_stale_embeddings:
+                    if prune["stale_embedding_prune_eligible"]:
+                        try:
+                            with self._conn:
+                                cursor = self._conn.execute(
+                                    "DELETE FROM embeddings "
+                                    "WHERE COALESCE(model, '') <> ?",
+                                    (str(embedding_model),),
+                                )
+                            report["stale_embedding_vectors_removed"] = max(
+                                0, int(cursor.rowcount or 0)
+                            )
+                        except sqlite3.Error as exc:
+                            errors.append(f"stale embedding prune failed: {exc}")
+                    else:
+                        warnings.append(
+                            "stale embedding prune skipped: "
+                            + str(prune["stale_embedding_prune_reason"])
+                        )
                 for fts in (
                     "facts_fts",
                     "events_fts",
@@ -8357,7 +8493,12 @@ class ReadOnlyStore:
     def __exit__(self, *exc: Any) -> None:
         self.close()
 
-    def compact_dry_run(self) -> dict[str, Any]:
+    def compact_dry_run(
+        self,
+        *,
+        embedding_model: str = "",
+        prune_stale_embeddings: bool = False,
+    ) -> dict[str, Any]:
         """Return what compact would do without opening a write handle."""
 
         def total_bytes() -> int:
@@ -8374,8 +8515,10 @@ class ReadOnlyStore:
             wal_size = int(Path(str(self.db_path) + "-wal").stat().st_size)
         except OSError:
             wal_size = 0
-        overview = self.database_overview()
+        overview = self.database_overview(embedding_model=embedding_model)
         health = overview["health"]
+        coverage = overview["retrieval"]["embedding_coverage_detail"]
+        prune = _embedding_prune_summary(coverage, embedding_model)
         return {
             "ok": True,
             "dry_run": True,
@@ -8389,6 +8532,15 @@ class ReadOnlyStore:
             "wal_checkpoint": {},
             "orphaned_embeddings": int(health["orphaned_embeddings"]),
             "orphaned_embeddings_removed": 0,
+            **prune,
+            "stale_embedding_vectors_removed": 0,
+            "stale_embedding_vectors_would_remove": (
+                int(prune["stale_embedding_vectors"])
+                if prune_stale_embeddings
+                and prune["stale_embedding_prune_eligible"]
+                else 0
+            ),
+            "stale_embedding_prune_requested": bool(prune_stale_embeddings),
             "fts_optimized": 0,
             "fts_rebuild_recommended": bool(
                 int(health.get("fts_missing_rows", 0))
@@ -8396,4 +8548,5 @@ class ReadOnlyStore:
             ),
             "vacuumed": False,
             "errors": [],
+            "warnings": [],
         }

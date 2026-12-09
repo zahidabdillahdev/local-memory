@@ -2050,10 +2050,25 @@ def _storage_error(args: argparse.Namespace, command: str, exc: Exception) -> in
     return 1
 
 
+def _active_embedding_identity(config: dict[str, Any]) -> tuple[str, str]:
+    """Return the configured (provider, model) only when vectors are active."""
+
+    provider = str(config.get("embedding_provider") or "none").strip().lower()
+    if not bool(config.get("semantic_recall", False)) or provider in {
+        "",
+        "none",
+        "off",
+        "disabled",
+    }:
+        return ("", "")
+    return (provider, str(config.get("embedding_model") or "").strip())
+
+
 def _stats_overview(args: argparse.Namespace) -> int:
     home = _home()
     config = _config(home)
     db_path = Path(_db_path(home, config))
+    embedding_provider, embedding_model = _active_embedding_identity(config)
     try:
         if not db_path.exists():
             raise FileNotFoundError(f"database not found: {db_path}")
@@ -2061,7 +2076,10 @@ def _stats_overview(args: argparse.Namespace) -> int:
     except (sqlite3.Error, OSError) as exc:
         return _storage_error(args, "local-memory stats", exc)
     try:
-        overview = store.database_overview()
+        overview = store.database_overview(
+            embedding_model=embedding_model,
+            embedding_provider=embedding_provider,
+        )
         scope_rows = store.scope_stats()
     except (sqlite3.Error, OSError) as exc:
         return _storage_error(args, "local-memory stats", exc)
@@ -2127,10 +2145,40 @@ def _stats_overview(args: argparse.Namespace) -> int:
             for item in scopes
         ))
     print("Retrieval & embeddings")
+    coverage_detail = retrieval.get("embedding_coverage_detail") or {}
+    coverage_target = (
+        "active facts + summaries" if retrieval.get("active_embedding_model") else "active facts"
+    )
     print(
         f"  embeddings    {retrieval['embeddings']} "
-        f"({retrieval['embedding_coverage'] * 100:.1f}% of active facts)"
+        f"({retrieval['embedding_coverage'] * 100:.1f}% of {coverage_target})"
     )
+    models = retrieval.get("embeddings_by_model") or []
+    if models:
+        active_model = str(retrieval.get("active_embedding_model") or "")
+        for item in models:
+            name = str(item.get("model") or "(unknown)")
+            marker = ""
+            if active_model:
+                marker = " active" if item.get("active") else " stale"
+            print(
+                f"    {name}  {int(item.get('total') or 0)} vectors "
+                f"(facts {int(item.get('facts') or 0)}, "
+                f"summaries {int(item.get('summaries') or 0)}{marker})"
+            )
+    stale_vectors = int(retrieval.get("stale_embedding_vectors") or 0)
+    if stale_vectors:
+        print(
+            f"  stale vectors {stale_vectors}; "
+            "`compact --prune-stale-embeddings` is allowed only at 100% coverage"
+        )
+    if coverage_detail and int(coverage_detail.get("eligible_total") or 0):
+        print(
+            "  coverage      "
+            f"facts {float(coverage_detail.get('fact_coverage') or 0) * 100:.1f}% "
+            "· summaries "
+            f"{float(coverage_detail.get('summary_coverage') or 0) * 100:.1f}%"
+        )
     feedback = retrieval["feedback"]
     print(
         f"  feedback      helpful {feedback['helpful']} · "
@@ -2160,6 +2208,10 @@ def _compact(args: argparse.Namespace) -> int:
     home = _home()
     config = _config(home)
     db_path = Path(_db_path(home, config))
+    _provider, embedding_model = _active_embedding_identity(config)
+    prune_stale_embeddings = bool(
+        getattr(args, "prune_stale_embeddings", False)
+    )
     dry_run = bool(getattr(args, "dry_run", False))
     if dry_run:
         try:
@@ -2169,7 +2221,10 @@ def _compact(args: argparse.Namespace) -> int:
         except (sqlite3.Error, OSError) as exc:
             return _storage_error(args, "local-memory compact", exc)
         try:
-            report = readonly.compact_dry_run()
+            report = readonly.compact_dry_run(
+                embedding_model=embedding_model,
+                prune_stale_embeddings=prune_stale_embeddings,
+            )
         except (sqlite3.Error, OSError) as exc:
             return _storage_error(args, "local-memory compact", exc)
         finally:
@@ -2183,6 +2238,8 @@ def _compact(args: argparse.Namespace) -> int:
             report = store.compact_database(
                 dry_run=False,
                 vacuum=bool(getattr(args, "vacuum", False)),
+                embedding_model=embedding_model,
+                prune_stale_embeddings=prune_stale_embeddings,
             )
         except (sqlite3.Error, SchemaVersionError, OSError) as exc:
             return _storage_error(args, "local-memory compact", exc)
@@ -2210,6 +2267,23 @@ def _compact(args: argparse.Namespace) -> int:
             f"{report.get('orphaned_embeddings_removed', 0)} removed "
             f"({report.get('orphaned_embeddings', 0)} found)"
         )
+        stale_vectors = int(report.get("stale_embedding_vectors") or 0)
+        if stale_vectors or report.get("stale_embedding_prune_requested"):
+            print(
+                "  stale models  "
+                f"{stale_vectors} vectors found; "
+                f"{report.get('stale_embedding_vectors_removed', 0)} removed"
+            )
+            if report.get("stale_embedding_vectors_would_remove"):
+                print(
+                    "  stale would   "
+                    f"{report.get('stale_embedding_vectors_would_remove')} removable"
+                )
+            if not report.get("stale_embedding_prune_eligible"):
+                print(
+                    "  stale skipped "
+                    f"{report.get('stale_embedding_prune_reason') or 'not eligible'}"
+                )
         print(f"  fts tables    {report.get('fts_optimized', 0)} optimized")
         print(
             "  vacuum        "
@@ -3403,6 +3477,14 @@ def register_cli(subparser: Any) -> None:
         "--vacuum",
         action="store_true",
         help="run VACUUM after maintenance (skipped gracefully if locked)",
+    )
+    compact.add_argument(
+        "--prune-stale-embeddings",
+        action="store_true",
+        help=(
+            "remove vectors for inactive embedding models, but only when the "
+            "active model has 100%% fact and summary coverage"
+        ),
     )
     _add_output_args(compact)
     compact.set_defaults(func=_compact)

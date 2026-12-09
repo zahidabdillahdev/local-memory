@@ -198,9 +198,10 @@ class DoctorTests(unittest.TestCase):
         optional = checks["embedding:local-deps"]
         self.assertEqual(optional.status, doctor.OK)
         self.assertEqual(optional.details["active_backend"], "remote")
+        self.assertEqual(checks["embedding:coverage"].status, doctor.WARN)
         self.assertEqual(
             report.status,
-            doctor.OK,
+            doctor.WARN,
             [c.id for c in report.checks if c.status == doctor.FAIL],
         )
         self.assertFalse(report.repairable)

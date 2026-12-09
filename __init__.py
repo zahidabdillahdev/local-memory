@@ -4095,7 +4095,9 @@ class LocalMemoryProvider(MemoryProvider):
                     "hard=true only when permanent deletion is explicit. With "
                     "purge_source=true and hard=true, also purge or redact the "
                     "linked source event, observations, and queued extraction "
-                    "payloads."
+                    "payloads. Hard-delete responses include source_event_id, "
+                    "source_event_retained, source_event_shared, and "
+                    "source_event_redacted so the event outcome is explicit."
                 ),
                 "parameters": {
                     "type": "object",
