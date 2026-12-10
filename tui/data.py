@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -179,6 +180,11 @@ class MemoryTUI:
         }
         self.review_queue: dict[str, Any] = {}
         self.review_coverage: dict[str, Any] = {}
+        # Health probes (PRAGMA quick_check + backup sha256) are relatively
+        # expensive; cache them so flipping through tabs stays snappy.
+        self._health_cache: dict[str, Any] = {}
+        self._health_cache_at = 0.0
+        self._health_cache_seconds = 30.0
         self.review_loaded = False
         self.review_version = -1
         self.review_error = ""
@@ -829,9 +835,21 @@ class MemoryTUI:
         stats = self.store.stats()
         stats.update(self.sessions.stats())
         stats["schema_version"] = self.store.schema_version()
-        stats["quick_check"] = self.store.quick_check()
+        now = time.monotonic()
+        cache = self._health_cache
+        if (
+            not cache
+            or now - self._health_cache_at > self._health_cache_seconds
+        ):
+            cache = {
+                "quick_check": self.store.quick_check(),
+                "backup": backup_status(self.store.db_path, self.backup_dir),
+            }
+            self._health_cache = cache
+            self._health_cache_at = now
+        stats["quick_check"] = cache["quick_check"]
+        stats["backup"] = dict(cache["backup"])
         stats["job_health"] = self.store.job_health()
-        stats["backup"] = backup_status(self.store.db_path, self.backup_dir)
         stats["trash"] = {
             "facts": self.trash_fact_count,
             "sessions": self.trash_session_count,
