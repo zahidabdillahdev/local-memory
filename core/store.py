@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 try:
+    from .accel import optional_numpy as _optional_numpy
     from .choices import CATEGORIES, LINK_RELATIONS, OUTCOME_STATUSES
     from .embeddings import (
         EMBEDDING_TABLE_SQL,
@@ -45,6 +46,7 @@ try:
     )
     from .turn_index import build_event_chunks
 except ImportError:  # direct import from the plugin directory
+    from core.accel import optional_numpy as _optional_numpy
     from core.choices import CATEGORIES, LINK_RELATIONS, OUTCOME_STATUSES
     from core.embeddings import (
         EMBEDDING_TABLE_SQL,
@@ -203,26 +205,6 @@ CREATE TABLE IF NOT EXISTS deleted_sessions (
 CREATE INDEX IF NOT EXISTS idx_deleted_sessions_scope
     ON deleted_sessions (workspace_id, scope_id, deleted_at);
 """
-
-_NUMPY: Any = None
-_NUMPY_TRIED = False
-
-
-def _optional_numpy() -> Any:
-    """Return numpy when the host already has it, else None.
-
-    The plugin remains stdlib-only; NumPy is used only as an optional
-    accelerator for turn-vector scans in the Hermes runtime.
-    """
-    global _NUMPY, _NUMPY_TRIED
-    if not _NUMPY_TRIED:
-        try:
-            import numpy as numpy_module
-        except ImportError:
-            numpy_module = None
-        _NUMPY = numpy_module
-        _NUMPY_TRIED = True
-    return _NUMPY
 
 _STOPWORDS = frozenset(
     """

@@ -34,9 +34,11 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 try:  # package import from the provider
+    from .accel import optional_numpy
     from .choices import EMBEDDING_PRESETS
     from .summarization import build_session_index_text
 except ImportError:  # direct import from the plugin directory
+    from core.accel import optional_numpy
     from core.choices import EMBEDDING_PRESETS
     from core.summarization import build_session_index_text
 
@@ -1892,6 +1894,12 @@ def _normalize(vector: Sequence[float]) -> list[float]:
     return [value / norm for value in values]
 
 
+# Below this many rows the NumPy import/marshalling cost is not worth it; the
+# scalar path is already fast for tiny corpora (and keeps "no numpy" installs
+# working unchanged).
+_NUMPY_SCORE_MIN_ROWS = 32
+
+
 def pack_vector(vector: Sequence[float]) -> bytes:
     return array("f", (float(value) for value in vector)).tobytes()
 
@@ -2282,7 +2290,12 @@ class EmbeddingIndex:
         candidate_ids: Sequence[str | int] | None = None,
         limit: int = 50,
     ) -> dict[str, float]:
-        """Return ``{owner_id: cosine}`` for stored vectors of one type."""
+        """Return ``{owner_id: cosine}`` for stored vectors of one type.
+
+        Large scans go through NumPy when the host provides it; any missing
+        module, empty result, or suspicious row falls back to the scalar path
+        so the returned ranking matches the pure-Python implementation.
+        """
         if not query_vector or self._dimension_mismatch:
             return {}
         model_name = self.model
@@ -2298,6 +2311,17 @@ class EmbeddingIndex:
             params.extend(ids)
         with self._lock:
             rows = self._conn.execute(sql, tuple(params)).fetchall()
+        accelerated = self._scores_numpy(rows, query_vector, limit)
+        if accelerated is not None:
+            return accelerated
+        return self._scores_scalar(rows, query_vector, limit)
+
+    def _scores_scalar(
+        self,
+        rows: Sequence[Any],
+        query_vector: Sequence[float],
+        limit: int,
+    ) -> dict[str, float]:
         scored: list[tuple[str, float]] = []
         for row in rows:
             if int(row["dim"]) != len(query_vector):
@@ -2309,6 +2333,66 @@ class EmbeddingIndex:
         if limit > 0:
             scored = scored[:limit]
         return dict(scored)
+
+    def _scores_numpy(
+        self,
+        rows: Sequence[Any],
+        query_vector: Sequence[float],
+        limit: int,
+    ) -> dict[str, float] | None:
+        """NumPy cosine scan; ``None`` means "use the scalar path instead".
+
+        Parity notes: vectors are decoded as float32 exactly like
+        :func:`unpack_vector`, promoted to float64 for accumulation, only
+        strictly-positive scores are kept, and a stable descending sort keeps
+        equal scores in stored-row order like the scalar path.
+        """
+        numpy = optional_numpy()
+        if numpy is None or len(rows) < _NUMPY_SCORE_MIN_ROWS:
+            return None
+        try:
+            dimension = len(query_vector)
+            valid_rows: list[Any] = []
+            vectors: list[Any] = []
+            for row in rows:
+                if int(row["dim"]) != dimension:
+                    continue
+                try:
+                    vector = numpy.frombuffer(row["vector"], dtype=numpy.float32)
+                except Exception:
+                    return None
+                if int(vector.size) != dimension:
+                    return None
+                valid_rows.append(row)
+                vectors.append(vector)
+            if not vectors:
+                return {}
+            query_array = numpy.asarray(query_vector, dtype=numpy.float64)
+            query_norm = float(numpy.linalg.norm(query_array))
+            if query_norm <= 0.0:
+                return {}
+            matrix = numpy.vstack(vectors).astype(numpy.float64, copy=False)
+            norms = numpy.linalg.norm(matrix, axis=1) * query_norm
+            scores = numpy.zeros(len(valid_rows), dtype=numpy.float64)
+            nonzero = norms > 0.0
+            if bool(numpy.any(nonzero)):
+                scores[nonzero] = (
+                    matrix[nonzero].dot(query_array) / norms[nonzero]
+                )
+            positive = scores > 0.0
+            positive_count = int(numpy.count_nonzero(positive))
+            if positive_count == 0:
+                return {}
+            order = numpy.argsort(-scores[positive], kind="stable")
+            order = numpy.flatnonzero(positive)[order]
+            if limit > 0:
+                order = order[:limit]
+            return {
+                str(valid_rows[int(index)]["owner_id"]): float(scores[index])
+                for index in order
+            }
+        except Exception:
+            return None
 
     def backfill(
         self,

@@ -19,6 +19,14 @@ independent of the package version and is called out explicitly.
 
 ### Performance
 
+- Embedding vector scans (`EmbeddingIndex.scores`) now use NumPy when the host
+  provides it, promoting stored float32 vectors to float64 and preserving the
+  scalar path's positive-only filter, stable descending ordering, zero-norm and
+  dimension-mismatch handling, and fallback when NumPy is absent or a stored
+  vector is malformed. Measured on this machine: a 480-vector/1,024-dimension
+  scan drops from ~23 ms to ~1 ms and a 2,000-vector scan from ~99 ms to ~5 ms
+  (after the one-time NumPy import, which local embedding setup normally pays
+  anyway).
 - CLI handler modules are imported lazily. Registering the
   `hermes local-memory` argparse tree now loads only a dependency-free choice
   module instead of SQLite/store, session, doctor, and embedding machinery.
