@@ -745,13 +745,20 @@ class MemoryTUIApp(App[None]):
             tabs = self._main_query("#tabs", TabbedContent)
         except Exception:
             return
-        review_label = (
-            "1 Review ("
-            + review_badge(
-                len(self.model.review_items), self.model.review_coverage
+        if self.model.review_coverage:
+            review_label = (
+                "1 Review ("
+                + review_badge(
+                    len(self.model.review_items), self.model.review_coverage
+                )
+                + ")"
             )
-            + ")"
-        )
+        else:
+            # No coverage snapshot yet: keep the static compose label so the tab
+            # bar does not relayout before the queue is actually loaded.
+            review_label = (
+                f"1 Review ({int(self.model.review_counts.get('total', 0) or 0)})"
+            )
         review_tab = tabs.get_tab("review")
         if str(review_tab.label) != review_label:
             review_tab.label = review_label

@@ -1171,6 +1171,28 @@ class TUIStartupAndNavigationTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("ctrl+c")
                 await self._wait_until(pilot, lambda: not app.is_running)
 
+    async def test_review_badge_waits_for_coverage_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-tui-badge-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            self._seed(db_path)
+            app = MemoryTUIApp(db_path)
+            async with app.run_test(size=(120, 40)) as pilot:
+                await self._wait_ready(pilot, app)
+                tabs = app.query_one("#tabs", TabbedContent)
+                self.assertEqual(
+                    str(tabs.get_tab("review").label), "1 Review (0)"
+                )
+                await pilot.press("1")
+                await self._wait_until(
+                    pilot,
+                    lambda: tabs.active == "review"
+                    and not app._review_loading
+                    and "/" in str(tabs.get_tab("review").label),
+                )
+                self.assertIn("1/1", str(tabs.get_tab("review").label))
+                await pilot.press("ctrl+c")
+                await self._wait_until(pilot, lambda: not app.is_running)
+
     async def test_mouse_tab_click_focuses_active_pane(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lm-tui-mouse-") as tmp:
             db_path = Path(tmp) / "tui.db"
