@@ -9,7 +9,7 @@ description = "Local-first SQLite memory provider for Hermes Agent: FTS5 + optio
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
-authors = [{ name = "local-memory contributors" }]
+authors = [{ name = "Zahid Abdillah" }]
 keywords = [
   "hermes-agent",
   "memory",

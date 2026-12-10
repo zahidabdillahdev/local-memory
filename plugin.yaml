@@ -2,7 +2,7 @@ name: local-memory
 version: 1.1.0
 description: Local-first SQLite memory with hybrid FTS5/vector recall, tiered session context, and evidence-sufficiency gating
 license: MIT
-author: local-memory contributors
+author: Zahid Abdillah
 requires_hermes: ">=0.21.6"
 python_dependencies:
   - "textual>=0.86,<9.0"
