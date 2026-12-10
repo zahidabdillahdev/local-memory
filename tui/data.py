@@ -831,6 +831,15 @@ class MemoryTUI:
             min(self.trash_index, len(self.trash_rows) - 1)
         ]
 
+    def invalidate_health_cache(self) -> None:
+        """Drop cached health probes so the next snapshot re-measures them.
+
+        Compaction rewrites the database file, so a cached ``quick_check``
+        result (and its WAL-related backup view) must not outlive it.
+        """
+
+        self._health_cache = {}
+
     def health_snapshot(self) -> dict[str, Any]:
         stats = self.store.stats()
         stats.update(self.sessions.stats())
@@ -1279,6 +1288,7 @@ class MemoryTUI:
         """Run safe SQLite compaction and refresh the health view."""
 
         report = self.store.compact_database(dry_run=False)
+        self.invalidate_health_cache()
         saved = int(report.get("saved_bytes") or 0)
         orphans = int(report.get("orphaned_embeddings_removed") or 0)
         self.message = (

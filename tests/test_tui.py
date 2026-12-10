@@ -288,6 +288,31 @@ class TUITests(unittest.TestCase):
             finally:
                 model.close()
 
+    def test_compaction_invalidates_cached_health_probes(self) -> None:
+        from tui.data import MemoryTUI
+
+        with tempfile.TemporaryDirectory(prefix="lm-tui-health-invalidate-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            store = MemoryStore(db_path)
+            store.add_fact("Fact kept across compaction")
+            store.close()
+            model = MemoryTUI(db_path)
+            try:
+                with mock.patch.object(
+                    model.store, "quick_check", return_value="ok"
+                ) as quick, mock.patch(
+                    "tui.data.backup_status", return_value={"ok": True}
+                ):
+                    model.health_snapshot()
+                    self.assertEqual(quick.call_count, 1)
+                    # Compaction rewrites the database file, so the cached
+                    # integrity probe must be re-measured, not served stale.
+                    model.compact_database()
+                    model.health_snapshot()
+                self.assertEqual(quick.call_count, 2)
+            finally:
+                model.close()
+
     def test_soft_delete_and_undo(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lm-tui-") as tmp:
             store = MemoryStore(Path(tmp) / "tui.db")
