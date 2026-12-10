@@ -5161,6 +5161,7 @@ class MemoryStore:
         *,
         status: str = "",
         limit: int = 50,
+        peer_id: str = "",
         workspace_id: str = "",
         scope_id: str = "",
         scope_ids: Sequence[str] | None = None,
@@ -5176,6 +5177,9 @@ class MemoryStore:
         if before_id is not None:
             sql += " AND id < ?"
             params.append(int(before_id))
+        if peer_id:
+            sql += " AND peer_id = ?"
+            params.append(str(peer_id))
         if workspace_id:
             sql += " AND workspace_id = ?"
             params.append(str(workspace_id))
@@ -5266,6 +5270,18 @@ class MemoryStore:
                 observation["conflicts_with"] if observation is not None else None
             )
             if conflict_id is not None and status in {"accepted", "rejected", "resolved"}:
+                # A rejection has no winning fact: keep fact_id NULL and record
+                # the rejected target in conflicting_fact_id.  Falling back to
+                # the target for fact_id (the historical behavior) wrote a
+                # self-pair that made the audit row meaningless.
+                if status == "rejected":
+                    resolution_fact_id: int | None = None
+                else:
+                    resolution_fact_id = int(
+                        resolved_fact_id
+                        if resolved_fact_id is not None
+                        else conflict_id
+                    )
                 self._conn.execute(
                     """
                     INSERT INTO conflict_resolutions (
@@ -5274,7 +5290,7 @@ class MemoryStore:
                     ) VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        int(resolved_fact_id) if resolved_fact_id is not None else int(conflict_id),
+                        resolution_fact_id,
                         int(conflict_id),
                         status,
                         str(resolution_reason or "")[:1000],
@@ -6782,19 +6798,32 @@ class MemoryStore:
         status: str = "",
         session_id: str = "",
         limit: int = 50,
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
     ) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit), 200))
-        sql = "SELECT * FROM session_learnings"
-        clauses: list[str] = []
+        sql = "SELECT * FROM session_learnings WHERE 1=1"
         params: list[Any] = []
         if status:
-            clauses.append("status = ?")
+            sql += " AND status = ?"
             params.append(str(status))
         if session_id:
-            clauses.append("session_id = ?")
+            sql += " AND session_id = ?"
             params.append(str(session_id))
-        if clauses:
-            sql += " WHERE " + " AND ".join(clauses)
+        if peer_id:
+            sql += " AND peer_id = ?"
+            params.append(str(peer_id))
+        if workspace_id:
+            sql += " AND workspace_id = ?"
+            params.append(str(workspace_id))
+        scope_sql, scope_params = _scope_predicate(
+            "scope_id", scope_id=scope_id, scope_ids=scope_ids, all_scopes=all_scopes
+        )
+        sql += scope_sql
+        params.extend(scope_params)
         sql += " ORDER BY id DESC LIMIT ?"
         params.append(limit)
         with self._lock:

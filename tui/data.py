@@ -11,7 +11,7 @@ from typing import Any
 try:
     from ..core.config import _load_config
     from ..core.embeddings import EmbeddingIndex, build_embedder
-    from ..core.extraction import ObservationResolver
+    from ..core.extraction import approve_observation
     from ..core.maintenance import backup_status, resolve_backup_dir
     from ..core.review import apply_review_action, build_review_queue
     from ..core.scoping import (
@@ -31,7 +31,7 @@ try:
 except ImportError:  # direct import from the plugin directory
     from core.config import _load_config
     from core.embeddings import EmbeddingIndex, build_embedder
-    from core.extraction import ObservationResolver
+    from core.extraction import approve_observation
     from core.maintenance import backup_status, resolve_backup_dir
     from core.review import apply_review_action, build_review_queue
     from core.scoping import (
@@ -547,12 +547,17 @@ class MemoryTUI:
             row["flagged_stale"] = bool(summary.get("stale"))
         observation_rows = self.store.list_observations(
             status="candidate",
-            limit=100,
+            limit=200,
+            peer_id=self.peer_id,
             workspace_id=workspace,
             **read_scope,
         )
         lesson_rows = self.store.list_session_learnings(
-            status="candidate", limit=100
+            status="candidate",
+            limit=200,
+            peer_id=self.peer_id,
+            workspace_id=workspace,
+            **read_scope,
         )
         self.pending_rows = [
             {**row, "_kind": "observation"}
@@ -739,24 +744,13 @@ class MemoryTUI:
             self.refresh()
             return result
         observation = pending
-        resolver = ObservationResolver(self.store)
-        result = resolver.resolve(
+        result = approve_observation(
+            self.store,
             observation,
-            peer_id=str(observation.get("peer_id") or self.peer_id),
-            workspace_id=str(observation.get("workspace_id") or self.workspace_id),
-            scope_id=str(observation.get("scope_id") or ""),
+            actor="tui",
+            reason="approved in TUI",
             source_event_id=observation.get("event_id"),
-            approve_conflict=True,
-            human_approved=True,
         )
-        if str(result.get("status") or "") in {"created", "superseded", "duplicate"}:
-            self.store.resolve_observation(
-                int(observation["id"]),
-                "accepted",
-                resolved_fact_id=result.get("fact_id") or result.get("id"),
-                resolved_by="tui",
-                resolution_reason="approved in TUI",
-            )
         self.message = f"Observation {observation['id']}: {result.get('status')}"
         self.refresh()
         return result

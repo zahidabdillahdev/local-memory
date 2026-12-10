@@ -175,6 +175,190 @@ class ReviewCenterTests(unittest.TestCase):
         self.assertEqual(result["result"]["status"], "durable")
 
 
+    def test_review_queue_isolates_pending_by_peer_workspace_and_scope(self) -> None:
+        alpha = "git:alpha"
+        beta = "git:beta"
+        self.store.add_observation(
+            "s1", "Alpha observation", scope_id=alpha
+        )
+        self.store.add_observation(
+            "s2", "Beta observation", scope_id=beta
+        )
+        self.store.add_observation(
+            "s3",
+            "Other peer observation",
+            peer_id="peer-b",
+            scope_id=alpha,
+        )
+        self.store.add_observation(
+            "s4",
+            "Other workspace observation",
+            workspace_id="other",
+            scope_id=alpha,
+        )
+        self.store.add_session_learning(
+            session_id="s1",
+            text="Alpha lesson",
+            content_hash="c-alpha",
+            watermark="1",
+            workspace_id="hermes",
+            scope_id=alpha,
+        )
+        self.store.add_session_learning(
+            session_id="s2",
+            text="Beta lesson",
+            content_hash="c-beta",
+            watermark="1",
+            workspace_id="hermes",
+            scope_id=beta,
+        )
+        self.store.add_session_learning(
+            session_id="s3",
+            text="Other peer lesson",
+            content_hash="c-peer",
+            watermark="1",
+            peer_id="peer-b",
+            workspace_id="hermes",
+            scope_id=alpha,
+        )
+        self.store.add_session_learning(
+            session_id="s4",
+            text="Other workspace lesson",
+            content_hash="c-workspace",
+            watermark="1",
+            workspace_id="other",
+            scope_id=alpha,
+        )
+        queue = build_review_queue(
+            self.store,
+            workspace_id="hermes",
+            scope_ids=["", alpha],
+            facts_limit=100,
+            max_pairs=1000,
+        )
+        pending_texts = [
+            item["pending"]["text"]
+            for item in queue["items"]
+            if item["kind"] == "pending"
+        ]
+        self.assertIn("Alpha observation", pending_texts)
+        self.assertIn("Alpha lesson", pending_texts)
+        self.assertNotIn("Beta observation", pending_texts)
+        self.assertNotIn("Beta lesson", pending_texts)
+        self.assertNotIn("Other peer observation", pending_texts)
+        self.assertNotIn("Other peer lesson", pending_texts)
+        self.assertNotIn("Other workspace observation", pending_texts)
+        self.assertNotIn("Other workspace lesson", pending_texts)
+
+    def test_one_conflicting_approval_writes_one_audit_row(self) -> None:
+        target = self.store.add_fact("The API port is 8080", category="tool")
+        observation = self.store.add_observation(
+            "s1",
+            "The API port is 9090",
+            conflicts_with=int(target["id"]),
+        )
+        item = next(
+            item
+            for item in self._queue()["items"]
+            if item["kind"] == "pending"
+            and item["subkind"] == "observation"
+        )
+        result = apply_review_action(
+            self.store,
+            item,
+            "approve",
+            workspace_id="",
+            actor="tui-review",
+        )
+        self.assertEqual(result["status"], "approved")
+        resolutions = self.store.conflict_resolutions_for_fact(
+            int(target["id"])
+        )
+        self.assertEqual(len(resolutions), 1)
+        resolution = resolutions[0]
+        self.assertEqual(resolution["resolved_by"], "tui-review")
+        self.assertEqual(
+            int(resolution["fact_id"]),
+            int(result["result"]["fact_id"]),
+        )
+        self.assertEqual(
+            int(resolution["conflicting_fact_id"]), int(target["id"])
+        )
+        stored = self.store.get_observation(int(observation["id"]))
+        self.assertEqual(stored["status"], "accepted")
+
+    def test_rejected_observation_records_target_without_self_pair(self) -> None:
+        target = self.store.add_fact("The API port is 8080", category="tool")
+        self.store.add_observation(
+            "s1",
+            "The API port is 9090",
+            conflicts_with=int(target["id"]),
+        )
+        item = next(
+            item
+            for item in self._queue()["items"]
+            if item["kind"] == "pending"
+            and item["subkind"] == "observation"
+        )
+        result = apply_review_action(
+            self.store,
+            item,
+            "reject",
+            workspace_id="",
+            actor="tui-review",
+        )
+        self.assertEqual(result["status"], "rejected")
+        resolutions = self.store.conflict_resolutions_for_fact(
+            int(target["id"])
+        )
+        self.assertEqual(len(resolutions), 1)
+        resolution = resolutions[0]
+        self.assertIsNone(resolution["fact_id"])
+        self.assertEqual(
+            int(resolution["conflicting_fact_id"]), int(target["id"])
+        )
+        self.assertEqual(resolution["resolution"], "rejected")
+        self.assertEqual(resolution["resolved_by"], "tui-review")
+        self.assertEqual(len(self.store.list_active_facts(limit=10)), 1)
+
+    def test_pinned_keep_returns_failed_with_reason(self) -> None:
+        left = self.store.add_fact("The API port is 8080", category="tool")
+        right = self.store.add_fact("The API port is 9090", category="tool")
+        item = next(
+            item for item in self._queue()["items"] if item["kind"] == "conflict"
+        )
+        if int(item["left"]["id"]) == int(left["id"]):
+            action = "keep_left"
+        else:
+            action = "keep_right"
+        # Simulate a stale queue: the loser is pinned after the queue was built.
+        self.store.set_fact_pinned(int(right["id"]), True)
+        result = apply_review_action(
+            self.store, item, action, workspace_id=""
+        )
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("pinned", str(result.get("reason") or "").lower())
+        self.assertEqual(len(self.store.list_active_facts(limit=10)), 2)
+        self.assertEqual(
+            self.store.conflict_resolutions_for_fact(int(left["id"])), []
+        )
+
+    def test_pinned_archive_returns_failed_with_reason(self) -> None:
+        fact = self.store.add_fact("A harmful pinned memory", category="general")
+        self.store.record_feedback(
+            int(fact["id"]), "harmful", reason="wrong", source="test"
+        )
+        item = next(
+            item for item in self._queue()["items"] if item["kind"] == "feedback"
+        )
+        # Simulate a stale queue: the fact is pinned after the queue was built.
+        self.store.set_fact_pinned(int(fact["id"]), True)
+        result = apply_review_action(self.store, item, "archive", workspace_id="")
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("pinned", str(result.get("reason") or "").lower())
+        self.assertEqual(len(self.store.list_active_facts(limit=10)), 1)
+
+
 class ReviewCliTests(unittest.TestCase):
     def test_review_json_reports_queue_read_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -203,6 +387,66 @@ class ReviewCliTests(unittest.TestCase):
             self.assertTrue(payload["read_only"])
             self.assertEqual(payload["counts"]["conflict"], 1)
             self.assertEqual(payload["items"][0]["kind"], "conflict")
+
+    def test_review_scope_alpha_excludes_beta_pending_signals(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            store = MemoryStore(home / "local_memory.db")
+            store.add_observation(
+                "s1", "Alpha observation", scope_id="git:alpha"
+            )
+            store.add_observation(
+                "s2", "Beta observation", scope_id="git:beta"
+            )
+            store.add_observation(
+                "s3",
+                "Other workspace observation",
+                workspace_id="other",
+                scope_id="git:alpha",
+            )
+            store.add_session_learning(
+                session_id="s1",
+                text="Alpha lesson",
+                content_hash="c-alpha",
+                watermark="1",
+                workspace_id="hermes",
+                scope_id="git:alpha",
+            )
+            store.add_session_learning(
+                session_id="s2",
+                text="Beta lesson",
+                content_hash="c-beta",
+                watermark="1",
+                workspace_id="hermes",
+                scope_id="git:beta",
+            )
+            store.close()
+
+            args = argparse.Namespace(
+                json=True,
+                workspace=None,
+                peer=None,
+                scope="git:alpha",
+                limit=60,
+                facts_limit=500,
+                max_pairs=15000,
+            )
+            output = io.StringIO()
+            with patch("core.cli._home", return_value=home):
+                with redirect_stdout(output):
+                    code = _review(args)
+            self.assertEqual(code, 0)
+            payload = json.loads(output.getvalue())
+            pending_texts = [
+                item["pending"]["text"]
+                for item in payload["items"]
+                if item["kind"] == "pending"
+            ]
+            self.assertIn("Alpha observation", pending_texts)
+            self.assertIn("Alpha lesson", pending_texts)
+            self.assertNotIn("Beta observation", pending_texts)
+            self.assertNotIn("Beta lesson", pending_texts)
+            self.assertNotIn("Other workspace observation", pending_texts)
 
 
 if __name__ == "__main__":

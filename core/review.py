@@ -15,15 +15,16 @@ from typing import Any, Sequence
 try:
     from .conflict import audit_fact_conflicts
     from .dream import STALE_AGE_DAYS, STALE_MIN_IMPORTANCE
-    from .extraction import ObservationResolver
+    from .extraction import approve_observation
 except ImportError:  # direct import from the plugin directory
     from core.conflict import audit_fact_conflicts
     from core.dream import STALE_AGE_DAYS, STALE_MIN_IMPORTANCE
-    from core.extraction import ObservationResolver
+    from core.extraction import approve_observation
 
 _KIND_ORDER = {"conflict": 0, "pending": 1, "feedback": 2, "stale": 3}
 _SUBKIND_ORDER = {"duplicate": 0, "conflict": 1, "review": 2}
 _PROTECTED_CATEGORIES = {"user_pref", "decision", "outcome"}
+_APPROVED_OBSERVATION_STATUSES = {"created", "superseded", "duplicate"}
 _MAX_TEXT = 160
 
 
@@ -94,6 +95,17 @@ def _pending_item(row: dict[str, Any]) -> dict[str, Any]:
         "actions": ["approve", "reject"],
         "text": str(row.get("text") or row.get("summary") or ""),
     }
+
+
+def _observation_action_status(result: dict[str, Any]) -> str:
+    """Map a resolver result onto the review action status vocabulary."""
+
+    status = str(result.get("status") or "")
+    if status in _APPROVED_OBSERVATION_STATUSES:
+        return "approved"
+    if status == "rejected":
+        return "rejected"
+    return status or "failed"
 
 
 def _conflict_item(pair: dict[str, Any], group: dict[str, Any]) -> dict[str, Any]:
@@ -206,17 +218,17 @@ def build_review_queue(
     observations = store.list_observations(
         status="candidate",
         limit=item_limit,
+        peer_id=peer_id,
         workspace_id=workspace_id,
         **scope_kwargs,
     )
-    lessons = store.list_session_learnings(status="candidate", limit=item_limit)
-    if not all_scopes and workspace_id:
-        lessons = [
-            row
-            for row in lessons
-            if not str(row.get("workspace_id") or "")
-            or str(row.get("workspace_id") or "") == workspace_id
-        ]
+    lessons = store.list_session_learnings(
+        status="candidate",
+        limit=item_limit,
+        peer_id=peer_id,
+        workspace_id=workspace_id,
+        **scope_kwargs,
+    )
     pending_items = [
         _pending_item({**row, "_kind": "observation"}) for row in observations
     ] + [_pending_item({**row, "_kind": "lesson"}) for row in lessons]
@@ -339,36 +351,26 @@ def apply_review_action(
                     resolved_by=actor,
                     resolution_reason="approved in Review",
                 )
+                status = (
+                    "approved"
+                    if str(result.get("status") or "") == "durable"
+                    else str(result.get("status") or "failed")
+                )
                 return {
-                    "status": "approved",
+                    "status": status,
                     "action": action,
                     "item": item.get("key"),
                     "result": result,
                 }
-            resolver = ObservationResolver(store)
-            result = resolver.resolve(
+            result = approve_observation(
+                store,
                 pending,
-                peer_id=str(pending.get("peer_id") or peer_id),
-                workspace_id=str(pending.get("workspace_id") or workspace_id),
-                scope_id=str(pending.get("scope_id") or ""),
+                actor=actor,
+                reason="approved in Review",
                 source_event_id=pending.get("event_id"),
-                approve_conflict=True,
-                human_approved=True,
             )
-            if str(result.get("status") or "") in {
-                "created",
-                "superseded",
-                "duplicate",
-            }:
-                store.resolve_observation(
-                    _int(pending.get("id")),
-                    "accepted",
-                    resolved_fact_id=result.get("fact_id") or result.get("id"),
-                    resolved_by=actor,
-                    resolution_reason="approved in Review",
-                )
             return {
-                "status": "approved",
+                "status": _observation_action_status(result),
                 "action": action,
                 "item": item.get("key"),
                 "result": result,
@@ -379,6 +381,11 @@ def apply_review_action(
                 resolved_by=actor,
                 resolution_reason="rejected in Review",
             )
+            status = (
+                "rejected"
+                if str(result.get("status") or "") == "rejected"
+                else str(result.get("status") or "failed")
+            )
         else:
             result = store.resolve_observation(
                 _int(pending.get("id")),
@@ -386,8 +393,9 @@ def apply_review_action(
                 resolved_by=actor,
                 resolution_reason="rejected in Review",
             )
+            status = _observation_action_status(result)
         return {
-            "status": "rejected",
+            "status": status,
             "action": action,
             "item": item.get("key"),
             "result": result,
@@ -431,10 +439,24 @@ def apply_review_action(
                     reason=f"retired fact {loser_id} after Review",
                     resolved_by=actor,
                 )
+                return {
+                    "status": "kept",
+                    "action": action,
+                    "item": item.get("key"),
+                    "winner_id": winner_id,
+                    "loser_id": loser_id,
+                    "result": retired,
+                }
+            reason = (
+                str(retired.get("reason") or "").strip()
+                or f"could not retire fact {loser_id} "
+                f"({retired.get('status') or 'unknown'})"
+            )
             return {
-                "status": "kept",
+                "status": "failed",
                 "action": action,
                 "item": item.get("key"),
+                "reason": reason,
                 "winner_id": winner_id,
                 "loser_id": loser_id,
                 "result": retired,
@@ -444,18 +466,39 @@ def apply_review_action(
         fact_id = _int(item.get("fact_id"))
         fact = item.get("fact") or {}
         scope = str(fact.get("scope_id") or "")
-        result = store.forget_fact(
-            fact_id,
-            reason=f"review {kind}",
-            peer_id=str(fact.get("peer_id") or peer_id),
-            workspace_id=str(fact.get("workspace_id") or workspace_id),
-            scope_ids=[scope],
-            allow_pinned_override=False,
+        try:
+            result = store.forget_fact(
+                fact_id,
+                reason=f"review {kind}",
+                peer_id=str(fact.get("peer_id") or peer_id),
+                workspace_id=str(fact.get("workspace_id") or workspace_id),
+                scope_ids=[scope],
+                allow_pinned_override=False,
+            )
+        except ValueError as exc:
+            return {
+                "status": "failed",
+                "action": action,
+                "item": item.get("key"),
+                "reason": str(exc),
+            }
+        if result.get("status") == "forgotten":
+            return {
+                "status": "archived",
+                "action": action,
+                "item": item.get("key"),
+                "result": result,
+            }
+        reason = (
+            str(result.get("reason") or "").strip()
+            or f"could not archive fact {fact_id} "
+            f"({result.get('status') or 'unknown'})"
         )
         return {
-            "status": "archived" if result.get("status") == "forgotten" else "failed",
+            "status": "failed",
             "action": action,
             "item": item.get("key"),
+            "reason": reason,
             "result": result,
         }
 

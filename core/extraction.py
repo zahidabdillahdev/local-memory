@@ -343,6 +343,8 @@ class ObservationResolver:
         source_event_id: int | None = None,
         approve_conflict: bool = False,
         human_approved: bool = False,
+        resolved_by: str = "",
+        resolution_reason: str = "",
     ) -> dict[str, Any]:
         observation_id = int(observation.get("id") or 0)
         raw_text = normalize_text(observation.get("text"))
@@ -351,7 +353,12 @@ class ObservationResolver:
         text = redact_secrets(raw_text)
         if not redacted_text_has_content(text):
             if observation_id:
-                self._store.resolve_observation(observation_id, "rejected")
+                self._store.resolve_observation(
+                    observation_id,
+                    "rejected",
+                    resolved_by=resolved_by,
+                    resolution_reason=resolution_reason,
+                )
             reason = (
                 "secret"
                 if looks_like_secret(raw_text) or "[REDACTED]" in raw_text
@@ -419,6 +426,8 @@ class ObservationResolver:
                             observation_id,
                             "resolved",
                             resolved_fact_id=existing_id,
+                            resolved_by=resolved_by,
+                            resolution_reason=resolution_reason,
                         )
                     return {
                         "status": "duplicate",
@@ -464,6 +473,8 @@ class ObservationResolver:
                         observation_id,
                         "resolved",
                         resolved_fact_id=int(existing_id),
+                        resolved_by=resolved_by,
+                        resolution_reason=resolution_reason,
                     )
                 return {
                     "status": "duplicate",
@@ -484,6 +495,8 @@ class ObservationResolver:
                         observation_id,
                         "resolved",
                         resolved_fact_id=int(existing["id"]),
+                        resolved_by=resolved_by,
+                        resolution_reason=resolution_reason,
                     )
                 return {
                     "status": "duplicate",
@@ -529,13 +542,22 @@ class ObservationResolver:
             )
         except ValueError as exc:
             if observation_id:
-                self._store.resolve_observation(observation_id, "rejected")
+                self._store.resolve_observation(
+                    observation_id,
+                    "rejected",
+                    resolved_by=resolved_by,
+                    resolution_reason=resolution_reason,
+                )
             return {"status": "rejected", "reason": str(exc)}
 
         fact_id = int(result.get("id") or 0)
         if observation_id:
             self._store.resolve_observation(
-                observation_id, "accepted", resolved_fact_id=fact_id
+                observation_id,
+                "accepted",
+                resolved_fact_id=fact_id,
+                resolved_by=resolved_by,
+                resolution_reason=resolution_reason,
             )
         if fact_id and self._embed_fact is not None:
             self._embed_fact(fact_id, result.get("text") or text)
@@ -544,3 +566,38 @@ class ObservationResolver:
             "fact_id": fact_id,
             "text": text,
         }
+
+
+def approve_observation(
+    store: Any,
+    observation: dict[str, Any],
+    *,
+    actor: str,
+    reason: str = "",
+    source_event_id: int | None = None,
+) -> dict[str, Any]:
+    """Approve one staged observation through the shared resolver.
+
+    This is the single write path for explicit human approvals.  It carries the
+    observation's own peer/workspace/scope and the review actor through every
+    status update, so one approval resolves the observation exactly once and
+    writes one conflict-resolution row with the right ``resolved_by`` value.
+    """
+
+    resolver = ObservationResolver(store)
+    event_id = (
+        source_event_id
+        if source_event_id is not None
+        else observation.get("event_id")
+    )
+    return resolver.resolve(
+        observation,
+        peer_id=str(observation.get("peer_id") or "local-user"),
+        workspace_id=str(observation.get("workspace_id") or "hermes"),
+        scope_id=str(observation.get("scope_id") or ""),
+        source_event_id=event_id,
+        approve_conflict=True,
+        human_approved=True,
+        resolved_by=str(actor or ""),
+        resolution_reason=str(reason or ""),
+    )

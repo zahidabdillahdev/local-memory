@@ -125,6 +125,43 @@ class TUITests(unittest.TestCase):
                 model.close()
 
 
+    def test_pending_approval_writes_one_audit_row_with_tui_actor(self) -> None:
+        from tui.data import MemoryTUI
+
+        with tempfile.TemporaryDirectory(prefix="lm-tui-approval-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            store = MemoryStore(db_path)
+            target = store.add_fact("The API port is 8080", category="tool")
+            observation = store.add_observation(
+                "s-audit",
+                "The API port is 9090",
+                conflicts_with=int(target["id"]),
+            )
+            store.close()
+            model = MemoryTUI(db_path)
+            try:
+                model.pending_index = next(
+                    index
+                    for index, row in enumerate(model.pending_rows)
+                    if int(row.get("id") or 0) == int(observation["id"])
+                )
+                model.approve_selected()
+                resolutions = model.store.conflict_resolutions_for_fact(
+                    int(target["id"])
+                )
+                self.assertEqual(len(resolutions), 1)
+                self.assertEqual(resolutions[0]["resolved_by"], "tui")
+                self.assertEqual(
+                    int(resolutions[0]["conflicting_fact_id"]),
+                    int(target["id"]),
+                )
+                stored = model.store.get_observation(
+                    int(observation["id"])
+                )
+                self.assertEqual(stored["status"], "accepted")
+            finally:
+                model.close()
+
     def test_soft_delete_and_undo(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lm-tui-") as tmp:
             store = MemoryStore(Path(tmp) / "tui.db")
