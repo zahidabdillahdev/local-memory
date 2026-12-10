@@ -46,7 +46,7 @@ try:
         build_embedder,
         resolve_secret_value,
     )
-    from .extraction import ObservationResolver
+    from .extraction import approve_observation
     from .maintenance import (
         backup_if_due,
         backup_now,
@@ -143,7 +143,7 @@ except ImportError:  # direct import from the plugin directory
         build_embedder,
         resolve_secret_value,
     )
-    from core.extraction import ObservationResolver
+    from core.extraction import approve_observation
     from core.maintenance import (
         backup_if_due,
         backup_now,
@@ -311,7 +311,6 @@ def _embedder(config: dict[str, Any]):
 
 def _resolve_one(
     store: MemoryStore,
-    resolver: ObservationResolver,
     observation_id: int,
     *,
     resolved_by: str = "local-user",
@@ -326,24 +325,12 @@ def _resolve_one(
             "id": observation_id,
             "reason": f"status is {observation.get('status')}",
         }
-    result = resolver.resolve(
+    return approve_observation(
+        store,
         observation,
-        peer_id=str(observation.get("peer_id") or "local-user"),
-        workspace_id=str(observation.get("workspace_id") or "hermes"),
-        scope_id=str(observation.get("scope_id") or ""),
-        source_event_id=observation.get("event_id"),
-        approve_conflict=True,
-        human_approved=True,
+        actor=resolved_by,
+        reason=resolution_reason,
     )
-    if str(result.get("status") or "") in {"created", "superseded", "duplicate"}:
-        store.resolve_observation(
-            observation_id,
-            "accepted",
-            resolved_fact_id=result.get("fact_id") or result.get("id"),
-            resolved_by=resolved_by,
-            resolution_reason=resolution_reason,
-        )
-    return result
 
 
 def _pending(args: argparse.Namespace) -> int:
@@ -395,7 +382,6 @@ def _approve(args: argparse.Namespace) -> int:
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
     try:
-        resolver = ObservationResolver(store)
         if args.all:
             workspace, scope = _scope_settings(args, config)
             results = []
@@ -405,7 +391,6 @@ def _approve(args: argparse.Namespace) -> int:
                 results.extend(
                     _resolve_one(
                         store,
-                        resolver,
                         int(row["id"]),
                         resolved_by=str(getattr(args, "by", "local-user")),
                         resolution_reason=str(getattr(args, "reason", "")),
@@ -421,7 +406,6 @@ def _approve(args: argparse.Namespace) -> int:
             json.dumps(
                 _resolve_one(
                     store,
-                    resolver,
                     int(args.id),
                     resolved_by=str(getattr(args, "by", "local-user")),
                     resolution_reason=str(getattr(args, "reason", "")),

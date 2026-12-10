@@ -13,7 +13,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import core.cli as cli_module
-from core.cli import _review
+from core.cli import _resolve_one, _review
 from core.review import (
     apply_review_action,
     build_review_queue,
@@ -582,6 +582,65 @@ class ReviewCliTests(unittest.TestCase):
             self.assertNotIn("Beta observation", pending_texts)
             self.assertNotIn("Beta lesson", pending_texts)
             self.assertNotIn("Other workspace observation", pending_texts)
+
+
+    def test_cli_approval_writes_one_resolution_row_with_actor(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            try:
+                target = store.add_fact(
+                    "The API port is 8080", category="tool"
+                )
+                observation = store.add_observation(
+                    "s1",
+                    "The API port is 9090",
+                    conflicts_with=int(target["id"]),
+                )
+                result = _resolve_one(
+                    store,
+                    int(observation["id"]),
+                    resolved_by="tui-review",
+                    resolution_reason="cli approval",
+                )
+                self.assertTrue(result.get("fact_id"))
+                resolutions = store.conflict_resolutions_for_fact(
+                    int(target["id"])
+                )
+                self.assertEqual(len(resolutions), 1)
+                resolution = resolutions[0]
+                self.assertEqual(resolution["resolved_by"], "tui-review")
+                self.assertEqual(
+                    int(resolution["fact_id"]), int(result["fact_id"])
+                )
+                self.assertEqual(
+                    int(resolution["conflicting_fact_id"]),
+                    int(target["id"]),
+                )
+                stored = store.get_observation(int(observation["id"]))
+                self.assertEqual(stored["status"], "accepted")
+            finally:
+                store.close()
+
+    def test_cli_resolve_one_preserves_missing_and_non_candidate_results(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            try:
+                self.assertEqual(
+                    _resolve_one(store, 999)["status"], "not_found"
+                )
+                observation = store.add_observation(
+                    "s1", "The user prefers dark mode"
+                )
+                store.resolve_observation(
+                    int(observation["id"]), "rejected"
+                )
+                result = _resolve_one(store, int(observation["id"]))
+                self.assertEqual(result["status"], "skipped")
+                self.assertIn("status is rejected", result["reason"])
+            finally:
+                store.close()
 
 
 class ReviewPairCapTests(unittest.TestCase):
