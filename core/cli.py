@@ -2551,6 +2551,106 @@ def _compact(args: argparse.Namespace) -> int:
     return 0 if report.get("ok", True) else 1
 
 
+def _maintain(args: argparse.Namespace) -> int:
+    """Explicit, dry-run-first retention and cleanup maintenance."""
+
+    home = _home()
+    config = _config(home)
+    db_path = Path(_db_path(home, config))
+    do_jobs = bool(getattr(args, "jobs", False))
+    do_events = bool(getattr(args, "events", False))
+    do_provenance = bool(getattr(args, "provenance", False))
+    if not (do_jobs or do_events or do_provenance):
+        print(
+            "local-memory maintain: choose --jobs, --events, and/or --provenance",
+            file=sys.stderr,
+        )
+        return 2
+    apply = bool(getattr(args, "yes", False))
+    dry_run = not apply
+    older_than_days = max(0, int(getattr(args, "older_than_days", 30)))
+    keep = max(0, int(getattr(args, "keep", 1000)))
+    max_events = max(0, int(getattr(args, "max_events", 0)))
+    if not db_path.exists():
+        return _storage_error(
+            args,
+            "local-memory maintain",
+            FileNotFoundError(f"database not found: {db_path}"),
+        )
+    try:
+        store = MemoryStore(db_path)
+    except (sqlite3.Error, SchemaVersionError, OSError) as exc:
+        return _storage_error(args, "local-memory maintain", exc)
+    report: dict[str, Any] = {
+        "ok": True,
+        "dry_run": dry_run,
+        "older_than_days": older_than_days,
+        "actions": {},
+    }
+    try:
+        if do_jobs:
+            report["actions"]["jobs"] = store.prune_jobs(
+                older_than_days=older_than_days,
+                keep=keep,
+                dry_run=dry_run,
+            )
+        if do_events:
+            sessions = SessionRecall(store.db_path, store=store)
+            try:
+                report["actions"]["events"] = sessions.prune_events(
+                    older_than_days=older_than_days,
+                    max_events=max_events,
+                    summarize_missing=max_events > 0,
+                    dry_run=dry_run,
+                )
+            finally:
+                sessions.close()
+        if do_provenance:
+            report["actions"]["provenance"] = (
+                store.cleanup_dangling_provenance(dry_run=dry_run)
+            )
+    except (sqlite3.Error, SchemaVersionError, OSError) as exc:
+        return _storage_error(args, "local-memory maintain", exc)
+    finally:
+        store.close()
+    if getattr(args, "json", False):
+        print_json(report)
+        return 0
+    print(f"local-memory maintain ({'dry-run' if dry_run else 'applied'})")
+    jobs = report["actions"].get("jobs")
+    if jobs is not None:
+        print(
+            "  jobs          "
+            f"{jobs['eligible']} eligible ({_human_bytes(jobs['eligible_bytes'])})"
+            f" | {jobs['deleted']} deleted | keep newest {jobs['keep']}"
+        )
+    events = report["actions"].get("events")
+    if events is not None:
+        print(
+            "  events        "
+            f"{events['events_eligible']} eligible | "
+            f"{events['events_deleted']} deleted | "
+            f"{events['summaries_created']} summaries created"
+            + (
+                f" | {events['summaries_skipped']} sessions skipped"
+                if events.get("summaries_skipped")
+                else ""
+            )
+        )
+    provenance = report["actions"].get("provenance")
+    if provenance is not None:
+        print(
+            "  provenance    "
+            f"{provenance['facts_source_events']} facts, "
+            f"{provenance['observations_resolved_facts']} observations dangling"
+            f" | {provenance['facts_cleared']} facts cleared"
+            f" | {provenance['observations_cleared']} observations cleared"
+        )
+    if dry_run:
+        print("  dry run       no rows changed; re-run with --yes to apply")
+    return 0
+
+
 def _session_usage(args: argparse.Namespace) -> int:
     print(
         "Usage: hermes local-memory session <list|show|prune|purge> [options]",
@@ -4059,6 +4159,59 @@ def register_cli(subparser: Any) -> None:
     )
     _add_output_args(compact)
     compact.set_defaults(func=_compact)
+
+    maintain = subs.add_parser(
+        "maintain",
+        help=(
+            "Preview or apply explicit retention/cleanup maintenance "
+            "(dry-run by default)"
+        ),
+    )
+    maintain.add_argument(
+        "--jobs",
+        action="store_true",
+        help="prune finished job rows (the newest --keep are preserved)",
+    )
+    maintain.add_argument(
+        "--events",
+        action="store_true",
+        help="prune old/overflow events (session summaries are preserved)",
+    )
+    maintain.add_argument(
+        "--provenance",
+        action="store_true",
+        help="clear provenance refs whose target fact/event was purged",
+    )
+    maintain.add_argument(
+        "--older-than-days",
+        type=int,
+        default=30,
+        help="age cutoff for --jobs/--events (0 disables the age cutoff)",
+    )
+    maintain.add_argument(
+        "--keep",
+        type=int,
+        default=1000,
+        help="newest finished jobs to keep (default: 1000)",
+    )
+    maintain.add_argument(
+        "--max-events",
+        type=int,
+        default=0,
+        help="also prune events beyond this global cap when --events is set",
+    )
+    maintain.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="preview without writing (default when --yes is absent)",
+    )
+    maintain.add_argument(
+        "--yes",
+        action="store_true",
+        help="apply the selected cleanup (destructive; default is dry-run)",
+    )
+    _add_output_args(maintain)
+    maintain.set_defaults(func=_maintain)
 
     restore = subs.add_parser(
         "restore", help="Restore a soft-deleted fact and re-embed when configured"

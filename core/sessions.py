@@ -2894,6 +2894,7 @@ class SessionRecall:
         older_than_days: int = 0,
         max_events: int = 0,
         summarize_missing: bool = False,
+        dry_run: bool = False,
     ) -> dict[str, Any]:
         """Delete old events while preserving a summary for affected sessions.
 
@@ -2935,6 +2936,31 @@ class SessionRecall:
         candidates = {
             str(row["session_id"]): int(row["n"]) for row in rows
         }
+        if dry_run:
+            required = 0
+            if safe_summaries:
+                required = sum(
+                    1
+                    for sid in candidates
+                    if self.get_summary(sid) is None
+                )
+            return {
+                "dry_run": True,
+                "events_eligible": sum(candidates.values()),
+                "events_deleted": 0,
+                "age_deleted": 0,
+                "cap_deleted": 0,
+                "sessions_affected": len(candidates),
+                "summaries_created": 0,
+                "summaries_skipped": 0,
+                "summaries_required": required,
+                "skipped_sessions": [],
+                "skipped_events": 0,
+                "older_than_days": older_than_days,
+                "max_events": max_events,
+                "cutoff": cutoff,
+                "cap_event_id": cap_event_id,
+            }
         summaries_created = 0
         summaries_skipped = 0
         skipped_sessions: list[str] = []

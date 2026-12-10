@@ -4986,9 +4986,12 @@ class MemoryStore:
             return bool(cursor.rowcount)
 
     def complete_job(self, job_id: int, lease_token: str | None = None) -> bool:
+        # Trim the payload as soon as a job is done: it is only needed while
+        # the job is claimable/running, and extract_turn payloads can carry
+        # turn-sized text.  Failed jobs keep their payload for retry/debugging.
         sql = (
             "UPDATE jobs SET status = 'done', finished_at = ?, error = NULL, "
-            "lease_token = NULL, lease_until = NULL WHERE id = ?"
+            "payload = '{}', lease_token = NULL, lease_until = NULL WHERE id = ?"
         )
         params: list[Any] = [utc_now(), int(job_id)]
         if lease_token is not None:
@@ -5065,6 +5068,150 @@ class MemoryStore:
             "stale_running": int(stale or 0),
             "oldest_queued_age_seconds": oldest_age,
         }
+
+    @staticmethod
+    def _job_prune_cutoff(older_than_days: int) -> str:
+        days = max(0, int(older_than_days))
+        if days <= 0:
+            return ""
+        return (
+            datetime.now(timezone.utc) - timedelta(days=days)
+        ).isoformat(timespec="seconds")
+
+    def _job_prune_predicate(
+        self, *, older_than_days: int, keep: int
+    ) -> tuple[str, list[Any], str]:
+        keep = max(0, int(keep))
+        cutoff = self._job_prune_cutoff(older_than_days)
+        protected = (
+            "SELECT id FROM jobs WHERE status IN ('done', 'failed') "
+            "ORDER BY COALESCE(finished_at, created_at) DESC, id DESC LIMIT ?"
+        )
+        where = (
+            "status IN ('done', 'failed') "
+            f"AND id NOT IN ({protected})"
+        )
+        params: list[Any] = [keep]
+        if cutoff:
+            where += " AND COALESCE(finished_at, created_at) < ?"
+            params.append(cutoff)
+        return where, params, cutoff
+
+    def job_retention_preview(
+        self, *, older_than_days: int = 30, keep: int = 1000
+    ) -> dict[str, Any]:
+        """Read-only preview of finished job rows eligible for pruning."""
+
+        where, params, cutoff = self._job_prune_predicate(
+            older_than_days=older_than_days, keep=keep
+        )
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(payload)), 0) AS bytes "
+                f"FROM jobs WHERE {where}",
+                tuple(params),
+            ).fetchone()
+            terminal = int(
+                self._conn.execute(
+                    "SELECT COUNT(*) AS n FROM jobs "
+                    "WHERE status IN ('done', 'failed')"
+                ).fetchone()["n"]
+            )
+        return {
+            "eligible": int(row["n"] or 0) if row is not None else 0,
+            "eligible_bytes": int(row["bytes"] or 0) if row is not None else 0,
+            "terminal_rows": terminal,
+            "keep": max(0, int(keep)),
+            "older_than_days": max(0, int(older_than_days)),
+            "cutoff": cutoff,
+        }
+
+    def prune_jobs(
+        self,
+        *,
+        older_than_days: int = 30,
+        keep: int = 1000,
+        dry_run: bool = True,
+    ) -> dict[str, Any]:
+        """Delete old terminal job rows, preserving the newest ``keep``.
+
+        Destructive; callers must opt in explicitly (CLI ``maintain --yes``).
+        """
+
+        preview = self.job_retention_preview(
+            older_than_days=older_than_days, keep=keep
+        )
+        preview["dry_run"] = bool(dry_run)
+        preview["deleted"] = 0
+        if dry_run or not preview["eligible"]:
+            return preview
+        where, params, _cutoff = self._job_prune_predicate(
+            older_than_days=older_than_days, keep=keep
+        )
+        with self._lock, self._conn:
+            cursor = self._conn.execute(
+                f"DELETE FROM jobs WHERE {where}", tuple(params)
+            )
+        preview["deleted"] = max(0, int(cursor.rowcount or 0))
+        return preview
+
+    def dangling_provenance_preview(self) -> dict[str, int]:
+        """Count provenance references pointing at rows that no longer exist."""
+
+        with self._lock:
+            facts = int(
+                self._conn.execute(
+                    "SELECT COUNT(*) AS n FROM facts f "
+                    "WHERE f.source_event_id IS NOT NULL AND NOT EXISTS ("
+                    "SELECT 1 FROM events e WHERE e.id = f.source_event_id)"
+                ).fetchone()["n"]
+            )
+            observations = int(
+                self._conn.execute(
+                    "SELECT COUNT(*) AS n FROM observations o "
+                    "WHERE o.resolved_fact_id IS NOT NULL AND NOT EXISTS ("
+                    "SELECT 1 FROM facts f WHERE f.id = o.resolved_fact_id)"
+                ).fetchone()["n"]
+            )
+        return {
+            "facts_source_events": facts,
+            "observations_resolved_facts": observations,
+        }
+
+    def cleanup_dangling_provenance(
+        self, *, dry_run: bool = True
+    ) -> dict[str, Any]:
+        """Null provenance references whose target row was purged.
+
+        Keeps ``inspect``/lineage/history coherent without deleting facts or
+        observations.  Destructive; callers must opt in explicitly.
+        """
+
+        preview = self.dangling_provenance_preview()
+        report: dict[str, Any] = {
+            "dry_run": bool(dry_run),
+            **preview,
+            "facts_cleared": 0,
+            "observations_cleared": 0,
+        }
+        if dry_run:
+            return report
+        with self._lock, self._conn:
+            cursor = self._conn.execute(
+                "UPDATE facts SET source_event_id = NULL, updated_at = ? "
+                "WHERE source_event_id IS NOT NULL AND NOT EXISTS ("
+                "SELECT 1 FROM events e WHERE e.id = facts.source_event_id)",
+                (utc_now(),),
+            )
+            report["facts_cleared"] = max(0, int(cursor.rowcount or 0))
+            cursor = self._conn.execute(
+                "UPDATE observations SET resolved_fact_id = NULL, updated_at = ? "
+                "WHERE resolved_fact_id IS NOT NULL AND NOT EXISTS ("
+                "SELECT 1 FROM facts f WHERE f.id = observations.resolved_fact_id)",
+                (utc_now(),),
+            )
+            report["observations_cleared"] = max(0, int(cursor.rowcount or 0))
+        return report
 
     def get_job(self, job_id: int) -> dict[str, Any] | None:
         with self._lock:

@@ -47,6 +47,19 @@ independent of the package version and is called out explicitly.
   fact actually changed; pinned or stale targets now return `failed` with a
   reason instead of a hardcoded success status.
 
+### Maintenance
+
+- Added a dry-run-first `maintain` command: `--jobs` prunes finished job rows
+  while keeping the newest `--keep`, `--events` prunes old/overflow events with
+  session summaries preserved, and `--provenance` clears provenance refs whose
+  target fact or event was purged. Nothing is deleted without `--yes`.
+- Completed job payloads are trimmed automatically; queued and failed payloads
+  are retained for retries and debugging.
+- Turn-history retention stays opt-in and transparent: `event_retention_days`
+  and `max_events` continue to drive the existing background prune when set,
+  and `maintain --events --older-than-days 90 --max-events 50000` is the
+  explicit equivalent (recommended bounds: 90 days, 50000 events).
+
 ### Review coverage
 
 - `review --json` adds an additive `coverage` object with shown/total counts for

@@ -329,6 +329,21 @@ the active one. The schema remains unchanged.
 | `backup_interval_hours` | `24` | Minimum hours between backups |
 | `backup_keep` | `7` | Backup files retained |
 
+Turn history is kept forever by default (`0`/`0`). Set
+`event_retention_days` / `max_events` to bound it; the background maintenance
+job then prunes proactively (summaries are preserved). Recommended bounds on a
+local laptop are `90` days and `50000` events. For an explicit, reviewable pass
+without changing config, use the dry-run-first maintenance command:
+
+```bash
+hermes local-memory maintain --events --older-than-days 90 --max-events 50000
+hermes local-memory maintain --events --older-than-days 90 --max-events 50000 --yes
+```
+
+The same command previews or applies `--jobs` retention (finished job rows only,
+newest `--keep` preserved) and `--provenance` cleanup (nulls provenance refs
+whose fact/event was purged). Nothing is deleted unless `--yes` is passed.
+
 New backups are written with mode `0600` and a `<backup>.db.sha256` checksum
 sidecar. `hermes local-memory backup --force` returns the digest and checksum
 path; `hermes local-memory health` reports checksum verification status.

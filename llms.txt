@@ -124,6 +124,7 @@ hermes local-memory scopes --json     # global/project/agent/task scopes
 hermes local-memory quality --json    # recall quality + feedback counts
 hermes local-memory stats --json      # DB/WAL sizes, schema, scopes, coverage
 hermes local-memory compact --dry-run # preview orphan/FTS/WAL maintenance
+hermes local-memory maintain --jobs --dry-run # explicit retention; add --yes to apply
 hermes local-memory compact --vacuum  # compact storage + optional VACUUM
 hermes local-memory session list --json       # archived sessions + row counts
 hermes local-memory session purge <id> --json # dry-run; add --yes to delete
