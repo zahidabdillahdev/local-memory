@@ -15,6 +15,31 @@ independent of the package version and is called out explicitly.
   under the Gemma license, so accept it on Hugging Face and predownload it
   before enabling offline loading.
 
+### Review Center
+
+- Pending observations and session lessons in `review`, `pending`, and the TUI are
+  now filtered by peer, workspace, and the selected scope, so one project's
+  staged memory cannot appear in another project's review queue.
+- A Review approval now writes exactly one `conflict_resolutions` row, attributed
+  to the review actor (`tui-review` for the Review tab, `tui` for Pending),
+  instead of resolving the observation twice.
+- Rejected observations record `fact_id = NULL` with the target in
+  `conflicting_fact_id`, so a rejection no longer creates a self-pair audit row.
+- Conflict keep/archive actions report `kept`/`archived` only when the stored
+  fact actually changed; pinned or stale targets now return `failed` with a
+  reason instead of a hardcoded success status.
+
+### Review coverage
+
+- `review --json` adds an additive `coverage` object with shown/total counts for
+  active facts, pending observations, and session lessons, plus scanned/total
+  pair counts and a `partial` flag; `counts` is unchanged.
+- The Review queue now compares up to 30,000 conflict pairs by default (up from
+  15,000); the standalone `conflicts` command keeps its 50,000-pair default.
+- The TUI Review and Pending tabs load up to 200 rows each, show the Review tab
+  as shown/total with a partial marker, and the empty state names the scanned
+  subset instead of claiming the whole queue is clear.
+
 ## [1.1.0] — 2026-12-09
 
 SQLite schema remains **v21**; the seven default agent tools and the zero-LLM

@@ -39,7 +39,7 @@ inspectable via CLI/TUI.
 | **Zero-Download (default)** | none | `hermes local-memory setup --embedding=fts-only --yes` | none |
 | **Ollama** | Ollama running locally + an embedding model | `hermes local-memory setup --embedding=openai-compatible --preset=ollama --model=nomic-embed-text --yes` | `127.0.0.1:11434` |
 | **BYOK OpenAI-compatible** | endpoint URL + API key env var | see BYOK recipe below | your endpoint |
-| **Optional Local HF** | `.[embeddings]` extra; ungated model download | `hermes local-memory setup --embedding=huggingface --model=<model> --dimensions=<n> --dtype=float32 --yes` | none after download |
+| **Optional Local HF** | `.[embeddings]` extra; model download (some models gated) | `hermes local-memory setup --embedding=huggingface --model=<model> --dimensions=<n> --dtype=float32 --yes` | none after download |
 
 Rules of thumb:
 
@@ -111,7 +111,9 @@ After changing the embedding model or dimensions, run
 `hermes local-memory reindex --force` (existing facts are untouched). Use
 `reindex --force --all-models` to clear vectors from previous models before
 rebuilding the active model. Local model profiles cover Qwen3, BGE, Arctic,
-Nomic, and E5; CPU defaults to float32.
+Nomic, E5, and EmbeddingGemma; CPU defaults to float32.
+`google/embeddinggemma-300m` is gated under the Gemma license: accept it on
+Hugging Face and predownload it, and it requires bfloat16 or float32.
 
 ## Verify
 
@@ -128,13 +130,17 @@ hermes local-memory session purge <id> --json # dry-run; add --yes to delete
 hermes local-memory trace "some query" --json   # channels, gates, feedback modifier
 hermes local-memory list --json       # active facts without embeddings
 hermes local-memory preview "query" --json  # exact next-turn context + budget
-hermes local-memory review --json     # read-only Review Center queue
+hermes local-memory review --json     # read-only Review Center queue + coverage.partial
 hermes local-memory backup --verify latest   # checksum + schema + integrity
 hermes local-memory backup --restore latest  # dry run; add --yes to write
 hermes local-memory tui               # 7-tab UI, Review first, Context last
 hermes local-memory export --format jsonl --output ./memory-export.jsonl
 hermes local-memory export --redact-pii --output ./shareable.jsonl  # masks PII in output/logs only
 ```
+
+`review --json` includes an additive `coverage` object (facts/pending/lessons
+shown+total, pairs scanned+total, `partial`); the Review pair cap defaults to
+30,000.
 
 Back up/sync to Git or dotfiles deterministically:
 
@@ -191,4 +197,5 @@ hermes local-memory doctor --fix-orphans              # explicit orphan event_ch
 ```
 
 Full docs: `README.md`, `docs/RECIPES.md`, `docs/configuration.md`,
-`docs/COMPATIBILITY.md`, `SECURITY.md`. Repository rules: `AGENTS.md`.
+`docs/COMPATIBILITY.md`, `SECURITY.md`. Repository rules: `AGENTS.md` (agent
+invariants) and `CONTRIBUTING.md` (contributor checklist).

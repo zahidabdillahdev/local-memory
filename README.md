@@ -129,14 +129,18 @@ Tested in the isolated `sbx` CPU environment:
 | `BAAI/bge-base-en-v1.5` | 768 | 512 | Empty prompts; optional query instruction |
 | `BAAI/bge-m3` | 1024 | 8192 | Empty prompts; dense path only |
 | `Snowflake/snowflake-arctic-embed-l-v2.0` | 1024 | 8192 | `query` prompt; empty document prompt |
+| `google/embeddinggemma-300m` | 768 | 2048 | `query` / `document` prompts (with prefix fallback); MRL |
 | `nomic-ai/nomic-embed-text-v1.5` | 768 | 8192 | `search_query: ` / `search_document: ` prefixes; MRL |
 | `nomic-ai/nomic-embed-text-v2-moe` | 768 | 512 | `query` / `passage` prompts (with prefix fallback); MRL |
 | `intfloat/multilingual-e5-small` | 384 | 512 | `query: ` / `passage: ` prefixes |
 
-All listed models are ungated and MIT/Apache-2.0 licensed. `embedding_dtype:
-auto` selects float32 on CPU and float16 on MPS; use `float32` for CPU-only
-hosts. `embedding_trust_remote_code` is off by default and must be enabled
-explicitly for models that require custom code.
+All listed models are ungated and MIT/Apache-2.0 licensed, except
+`google/embeddinggemma-300m`, which is gated under the Gemma license: accept
+the license on Hugging Face and predownload it before enabling offline loading.
+EmbeddingGemma requires bfloat16 or float32 (auto resolves to bfloat16 on MPS).
+`embedding_dtype: auto` selects float32 on CPU and float16 on MPS; use
+`float32` for CPU-only hosts. `embedding_trust_remote_code` is off by default
+and must be enabled explicitly for models that require custom code.
 
 Changing models is supported, but old-model vectors are scoped by model and are
 ignored by the new model. Use `reindex --force --all-models` to clear every
