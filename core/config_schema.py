@@ -266,6 +266,45 @@ CONFIG_SCHEMA = ProviderConfigSchema(
             group="Maintenance",
         ),
         ProviderField(
+            key="proactive_evolution_enabled",
+            label="Proactive fact evolution",
+            kind=KIND_BOOL,
+            default="true",
+            description=(
+                "Queue a deterministic background pass after writes to add "
+                "typed links and refresh impacted summaries."
+            ),
+            inline=True,
+            group="Maintenance",
+        ),
+        ProviderField(
+            key="proactive_evolution_max_links",
+            label="Evolution links per fact",
+            kind=KIND_NUMBER,
+            default="3",
+            description="Upper bound on new/reinforced links per evolved fact.",
+            group="Maintenance",
+        ),
+        ProviderField(
+            key="proactive_evolution_min_similarity",
+            label="Evolution similarity floor",
+            kind=KIND_NUMBER,
+            default="0.68",
+            description="Minimum lexical/vector similarity for a candidate link.",
+            group="Maintenance",
+        ),
+        ProviderField(
+            key="proactive_evolution_refresh_summary",
+            label="Refresh impacted summaries",
+            kind=KIND_BOOL,
+            default="true",
+            description=(
+                "Queue deterministic summary refreshes when an older "
+                "cross-session fact is refined or mitigated."
+            ),
+            group="Maintenance",
+        ),
+        ProviderField(
             key="auto_backup",
             label="Automatic backups",
             kind=KIND_BOOL,

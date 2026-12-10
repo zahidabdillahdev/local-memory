@@ -316,6 +316,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "zettelkasten_max_neighbors": 2,
     "zettelkasten_min_weight": 0.55,
     "zettelkasten_max_degree": 8,
+    # v1.3.0 proactive fact evolution: deterministic, background-only.
+    "proactive_evolution_enabled": True,
+    "proactive_evolution_max_links": 3,
+    "proactive_evolution_min_similarity": 0.68,
+    "proactive_evolution_refresh_summary": True,
     "dream_enabled": True,
     "dream_interval_hours": 24,
     "dream_max_facts_per_run": 200,
@@ -836,6 +841,23 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
         )
     except (TypeError, ValueError):
         result["zettelkasten_max_degree"] = 8
+    result["proactive_evolution_enabled"] = _coerce_bool(
+        config.get("proactive_evolution_enabled"), True
+    )
+    result["proactive_evolution_refresh_summary"] = _coerce_bool(
+        config.get("proactive_evolution_refresh_summary"), True
+    )
+    for key, default, low, high in (
+        ("proactive_evolution_max_links", 3, 0, 10),
+        ("proactive_evolution_min_similarity", 0.68, 0.0, 1.0),
+    ):
+        try:
+            result[key] = max(low, min(high, float(config.get(key, default))))
+        except (TypeError, ValueError):
+            result[key] = default
+    result["proactive_evolution_max_links"] = int(
+        result["proactive_evolution_max_links"]
+    )
     result["dream_enabled"] = _coerce_bool(
         config.get("dream_enabled"), True
     )

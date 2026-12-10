@@ -72,7 +72,7 @@ from .core.config import (
 from .core.conflict import ConflictDetector
 from .core.consolidation import Consolidator
 from .core.distill import Distiller, DistillOptions
-from .core.dream import Dreamer
+from .core.dream import Dreamer, evolve_fact_links
 from .core.embeddings import (
     EmbeddingIndex,
     EmbeddingTimeoutError,
@@ -641,6 +641,7 @@ class LocalMemoryProvider(MemoryProvider):
             self._config.get("llm_extraction", False)
             or self._config.get("consolidation_enabled", True)
             or self._config.get("dream_enabled", True)
+            or self._config.get("proactive_evolution_enabled", True)
             or self._config.get("auto_backup", True)
             or int(self._config.get("event_retention_days", 0)) > 0
             or int(self._config.get("max_events", 0)) > 0
@@ -664,6 +665,10 @@ class LocalMemoryProvider(MemoryProvider):
             self._job_worker.register("extract_turn", self._handle_extract_job)
             self._job_worker.register("consolidate", self._handle_consolidate_job)
             self._job_worker.register("dream", self._handle_dream_job)
+            self._job_worker.register("evolve_fact", self._handle_evolve_fact_job)
+            self._job_worker.register(
+                "refresh_summary", self._handle_refresh_summary_job
+            )
             self._job_worker.register("maintenance", self._handle_maintenance_job)
             self._job_worker.start()
             self._maybe_enqueue_consolidation()
@@ -902,6 +907,103 @@ class LocalMemoryProvider(MemoryProvider):
             result.get("links_pruned"),
             result.get("conflicts_queued"),
             result.get("stale_candidates"),
+        )
+
+    def _enqueue_fact_evolution(
+        self,
+        fact_id: int,
+        *,
+        session_id: str = "",
+        scope_id: str = "",
+    ) -> None:
+        """Queue the deterministic post-write evolution pass (never inline)."""
+
+        store = self._store
+        if not store or not bool(
+            self._config.get("proactive_evolution_enabled", True)
+        ):
+            return
+        try:
+            store.enqueue_job(
+                "evolve_fact",
+                {
+                    "fact_id": int(fact_id),
+                    "source_session_id": str(session_id or ""),
+                    "scope": str(scope_id or ""),
+                },
+            )
+        except Exception as exc:
+            logger.warning(
+                "local-memory: could not enqueue fact evolution: %s", exc
+            )
+
+    def _enqueue_summary_refresh(self, session_id: str) -> None:
+        store = self._store
+        sid = str(session_id or "")
+        if not store or not sid:
+            return
+        if store.has_pending_job_payload("refresh_summary", "session_id", sid):
+            return
+        try:
+            store.enqueue_job(
+                "refresh_summary",
+                {"session_id": sid, "reason": "fact_evolution"},
+                max_attempts=2,
+            )
+        except Exception as exc:
+            logger.warning(
+                "local-memory: could not enqueue summary refresh: %s", exc
+            )
+
+    def _handle_evolve_fact_job(
+        self, payload: dict[str, Any], job: dict[str, Any]
+    ) -> None:
+        store = self._store
+        if not store:
+            raise RuntimeError(
+                "local memory store is not available; retry the job"
+            )
+        try:
+            fact_id = int(payload.get("fact_id"))
+        except (TypeError, ValueError):
+            return
+        result = evolve_fact_links(
+            store,
+            fact_id=fact_id,
+            config=self._config,
+            embeddings=self._embedding_index,
+            embedder=self._embedder,
+        )
+        for session_id in result.get("summary_refresh_sessions") or []:
+            self._enqueue_summary_refresh(str(session_id))
+        if result.get("links"):
+            logger.info(
+                "local-memory: evolution fact=%s links=%s created=%s "
+                "reinforced=%s semantic=%s",
+                fact_id,
+                len(result.get("links") or []),
+                result.get("links_created", 0),
+                result.get("links_reinforced", 0),
+                result.get("semantic"),
+            )
+
+    def _handle_refresh_summary_job(
+        self, payload: dict[str, Any], job: dict[str, Any]
+    ) -> None:
+        store = self._store
+        sessions = self._sessions
+        if not store or sessions is None:
+            raise RuntimeError(
+                "local memory store/sessions are not available; retry the job"
+            )
+        session_id = str(payload.get("session_id") or "")
+        if not session_id:
+            return
+        result = sessions.refresh_summary_deterministic(session_id)
+        logger.info(
+            "local-memory: evolution summary refresh session=%s status=%s",
+            session_id,
+            result.get("status"),
         )
 
     def _handle_consolidate_job(
@@ -1578,6 +1680,15 @@ class LocalMemoryProvider(MemoryProvider):
                 )
             except ValueError as exc:
                 result["link_error"] = str(exc)
+        if (
+            result.get("id") is not None
+            and result.get("status") in {"created", "superseded"}
+        ):
+            self._enqueue_fact_evolution(
+                int(result["id"]),
+                session_id=str(session_id or ""),
+                scope_id=str(scope_id or ""),
+            )
         return result
 
     def _find_duplicate_fact(

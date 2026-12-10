@@ -79,7 +79,9 @@ MAX_FACT_CHARS = 8000
 FEEDBACK_SIGNALS = ("helpful", "unhelpful", "harmful", "stale")
 FEEDBACK_SOURCES = ("cli", "tui", "agent", "operator")
 
-LINK_ORIGINS = frozenset({"deterministic", "dream", "manual", "outcome"})
+LINK_ORIGINS = frozenset(
+    {"deterministic", "dream", "evolution", "manual", "outcome"}
+)
 
 TRUST_TIERS = frozenset(
     {"human_direct", "agent_extracted", "external_tool"}
@@ -2083,6 +2085,36 @@ class MemoryStore:
             "recorded_at": recorded_at,
             "outcome_status": outcome_status_norm or None,
         }
+
+    def record_fact_history(
+        self,
+        fact_id: int,
+        action: str,
+        *,
+        old_text: str | None = None,
+        new_text: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> int:
+        """Append an auditable fact-history row (used by background evolution)."""
+
+        payload = json.dumps(
+            _redact_json_value(metadata or {}), ensure_ascii=False
+        )
+        with self._lock, self._conn:
+            cursor = self._conn.execute(
+                "INSERT INTO fact_history "
+                "(fact_id, action, old_text, new_text, created_at, metadata) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    int(fact_id),
+                    str(action or "evolve")[:40],
+                    old_text,
+                    new_text,
+                    utc_now(),
+                    payload,
+                ),
+            )
+        return int(cursor.lastrowid)
 
     def record_outcome(
         self,
@@ -7640,6 +7672,24 @@ class MemoryStore:
             row = self._conn.execute(
                 "SELECT 1 FROM jobs WHERE kind = ? AND status = 'queued' LIMIT 1",
                 (str(kind),),
+            ).fetchone()
+        return row is not None
+
+    def has_pending_job_payload(
+        self, kind: str, key: str, value: Any
+    ) -> bool:
+        """Whether a queued/running job of *kind* carries ``key == value``."""
+
+        clean_key = str(key or "")
+        if not clean_key.replace("_", "").isalnum():
+            return False
+        path = f'$."{clean_key}"'
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM jobs WHERE kind = ? "
+                "AND status IN ('queued', 'running') "
+                "AND json_extract(payload, ?) = ? LIMIT 1",
+                (str(kind), path, value),
             ).fetchone()
         return row is not None
 

@@ -497,3 +497,277 @@ class Dreamer:
                 except Exception:
                     logger.warning("local-memory: dream audit write failed", exc_info=True)
             raise
+
+
+# -- proactive evolution --------------------------------------------------
+#
+# Called by the provider's ``evolve_fact`` background job right after a
+# successful write.  This stays deterministic and bounded: no LLM, no network,
+# at most one embedding call when the semantic index is already warm, and a
+# single fact-history audit row per run.
+
+_EVOLUTION_CANDIDATE_CAP = 48
+_EVOLUTION_RELATIONS = ("related", "refines", "supports", "mitigates")
+
+
+def _evolution_int(config: dict[str, Any], key: str, default: int, low: int, high: int) -> int:
+    try:
+        value = int(float(config.get(key, default)))
+    except (TypeError, ValueError):
+        value = default
+    return max(low, min(high, value))
+
+
+def _evolution_float(
+    config: dict[str, Any], key: str, default: float, low: float, high: float
+) -> float:
+    try:
+        value = float(config.get(key, default))
+    except (TypeError, ValueError):
+        value = default
+    return max(low, min(high, value))
+
+
+def _evolution_relation(fact: dict[str, Any], candidate: dict[str, Any]) -> str:
+    """Infer one of ``related``, ``refines``, ``supports``, ``mitigates``."""
+
+    fact_category = str(fact.get("category") or "")
+    candidate_category = str(candidate.get("category") or "")
+    fact_status = str(fact.get("outcome_status") or "").strip().lower()
+    candidate_status = str(candidate.get("outcome_status") or "").strip().lower()
+    if fact_category == "outcome":
+        return "mitigates" if fact_status == "workaround" else "supports"
+    if candidate_category == "outcome":
+        return "mitigates" if candidate_status == "workaround" else "supports"
+    if _has_negation(str(fact.get("text") or "")) != _has_negation(
+        str(candidate.get("text") or "")
+    ):
+        # Polarity changes stay generic; only human review may retire facts.
+        return "related"
+    fact_created = str(fact.get("created_at") or "")
+    candidate_created = str(candidate.get("created_at") or "")
+    if candidate_created and fact_created and candidate_created < fact_created:
+        return "refines"
+    if candidate_category in {"decision", "project", "tool"} and float(
+        candidate.get("importance") or 0.0
+    ) >= float(fact.get("importance") or 0.0):
+        return "supports"
+    return "related"
+
+
+def _evolution_candidates(
+    store: MemoryStore,
+    fact: dict[str, Any],
+    *,
+    min_similarity: float,
+    candidate_cap: int,
+    embeddings: Any,
+    embedder: Any,
+) -> tuple[list[tuple[float, dict[str, Any]]], bool]:
+    """Return ``(candidates, semantic_used)`` above *min_similarity*."""
+
+    fact_id = int(fact.get("id") or 0)
+    peer_id = str(fact.get("peer_id") or "local-user")
+    workspace_id = str(fact.get("workspace_id") or "hermes")
+    scope_id = str(fact.get("scope_id") or "")
+    scores: dict[int, float] = {}
+    semantic_used = False
+    if embeddings is not None and embedder is not None:
+        try:
+            vector = embedder.embed_one(str(fact.get("text") or ""))
+        except Exception:
+            vector = None
+        if vector:
+            try:
+                raw = embeddings.scores(
+                    vector, "fact", limit=max(candidate_cap, 16)
+                )
+            except Exception:
+                raw = {}
+            for key, score in raw.items():
+                try:
+                    scores[int(key)] = float(score)
+                except (TypeError, ValueError):
+                    continue
+            semantic_used = bool(scores)
+    if not scores:
+        rows = store.list_active_facts(
+            peer_id=peer_id,
+            workspace_id=workspace_id,
+            scope_ids=[scope_id],
+            limit=200,
+        )
+        for row in rows:
+            row_id = int(row.get("id") or 0)
+            if not row_id or row_id == fact_id:
+                continue
+            scores[row_id] = _token_similarity(
+                str(fact.get("text") or ""), str(row.get("text") or "")
+            )
+        semantic_used = False
+
+    candidates: list[tuple[float, dict[str, Any]]] = []
+    for candidate_id, score in scores.items():
+        if candidate_id == fact_id or score < min_similarity:
+            continue
+        try:
+            candidate = store.get_fact(
+                candidate_id,
+                workspace_id=workspace_id,
+                scope_ids=[scope_id],
+            )
+        except (TypeError, ValueError):
+            continue
+        if candidate is None:
+            continue
+        if bool(candidate.get("pinned")) or candidate.get("quarantine_reason"):
+            continue
+        if str(candidate.get("peer_id") or "") != peer_id:
+            continue
+        candidates.append((min(1.0, max(0.0, float(score))), candidate))
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[: max(1, int(candidate_cap))], semantic_used
+
+
+def evolve_fact_links(
+    store: MemoryStore,
+    *,
+    fact_id: int,
+    config: dict[str, Any] | None = None,
+    embeddings: Any = None,
+    embedder: Any = None,
+) -> dict[str, Any]:
+    """Add/reinforce a small set of typed links for one freshly written fact.
+
+    Runs inside the provider's ``evolve_fact`` job, never on the synchronous
+    write path. Pinned or retired facts are never modified; typed relations are
+    conservative, degree-capped, and recorded in ``fact_history``.
+    """
+
+    cfg = dict(config or {})
+    numeric_fact_id = int(fact_id)
+    if not bool(cfg.get("proactive_evolution_enabled", True)):
+        return {"status": "disabled", "fact_id": numeric_fact_id, "links": []}
+    max_links = _evolution_int(cfg, "proactive_evolution_max_links", 3, 0, 10)
+    min_similarity = _evolution_float(
+        cfg, "proactive_evolution_min_similarity", 0.68, 0.0, 1.0
+    )
+    if max_links <= 0:
+        return {"status": "disabled", "fact_id": numeric_fact_id, "links": []}
+    fact = store.get_fact(numeric_fact_id)
+    if fact is None:
+        return {"status": "not_found", "fact_id": numeric_fact_id, "links": []}
+    if fact.get("valid_to") or bool(fact.get("pinned")):
+        return {"status": "skipped", "fact_id": numeric_fact_id, "links": []}
+
+    candidates, semantic_used = _evolution_candidates(
+        store,
+        fact,
+        min_similarity=min_similarity,
+        candidate_cap=_EVOLUTION_CANDIDATE_CAP,
+        embeddings=embeddings,
+        embedder=embedder,
+    )
+    selected = candidates[:max_links]
+    links: list[dict[str, Any]] = []
+    summary_sessions: set[str] = set()
+    touched: set[int] = set()
+    for score, candidate in selected:
+        relation = _evolution_relation(fact, candidate)
+        if relation not in _EVOLUTION_RELATIONS:  # defensive
+            relation = "related"
+        candidate_id = int(candidate.get("id") or 0)
+        if candidate_id == numeric_fact_id:
+            continue
+        if relation == "mitigates" and str(candidate.get("category") or "") == "outcome":
+            source, target = candidate_id, numeric_fact_id
+        else:
+            source, target = numeric_fact_id, candidate_id
+        confidence = round(max(0.0, min(1.0, score)), 4)
+        weight = confidence
+        if _has_negation(str(fact.get("text") or "")) != _has_negation(
+            str(candidate.get("text") or "")
+        ):
+            weight = round(weight * 0.9, 4)
+        existing = store.find_link(source, target, relation=relation)
+        try:
+            if existing is not None:
+                result = store.reinforce_link(
+                    int(existing["id"]),
+                    weight_bump=0.02,
+                    confidence_bump=0.02,
+                )
+                action = "reinforced"
+            else:
+                result = store.add_link(
+                    source,
+                    target,
+                    relation=relation,
+                    weight=weight,
+                    confidence=confidence,
+                    origin="evolution",
+                    reason=(
+                        f"evolution: similarity {confidence:.3f} "
+                        f"({'semantic' if semantic_used else 'lexical'})"
+                    ),
+                    peer_id=str(fact.get("peer_id") or "local-user"),
+                    workspace_id=str(fact.get("workspace_id") or "hermes"),
+                    scope_id=str(fact.get("scope_id") or ""),
+                )
+                action = "created"
+        except ValueError:
+            continue
+        touched.update({source, target})
+        links.append(
+            {
+                "source": source,
+                "target": target,
+                "relation": relation,
+                "action": action,
+                "score": confidence,
+                "link_id": int(result.get("id") or 0),
+            }
+        )
+        if (
+            relation in {"refines", "mitigates"}
+            and bool(cfg.get("proactive_evolution_refresh_summary", True))
+        ):
+            candidate_session = str(candidate.get("source_session_id") or "")
+            fact_session = str(fact.get("source_session_id") or "")
+            if candidate_session and candidate_session != fact_session:
+                summary_sessions.add(candidate_session)
+    if touched:
+        max_degree = _evolution_int(cfg, "zettelkasten_max_degree", 8, 1, 64)
+        for node_id in touched:
+            try:
+                store.enforce_link_degree(
+                    node_id, max_degree=max_degree, min_weight=0.0
+                )
+            except Exception:
+                logger.debug("local-memory: evolution degree cap failed", exc_info=True)
+    if links:
+        try:
+            store.record_fact_history(
+                numeric_fact_id,
+                "evolve",
+                metadata={
+                    "semantic": semantic_used,
+                    "candidates_scanned": len(candidates),
+                    "summary_refresh_sessions": sorted(summary_sessions),
+                    "links": links,
+                },
+            )
+        except Exception:
+            logger.debug("local-memory: evolution audit write failed", exc_info=True)
+    return {
+        "status": "ok",
+        "fact_id": numeric_fact_id,
+        "semantic": semantic_used,
+        "candidates_scanned": len(candidates),
+        "links": links,
+        "links_created": sum(1 for item in links if item["action"] == "created"),
+        "links_reinforced": sum(
+            1 for item in links if item["action"] == "reinforced"
+        ),
+        "summary_refresh_sessions": sorted(summary_sessions)[:2],
+    }

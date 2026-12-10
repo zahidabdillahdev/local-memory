@@ -2934,6 +2934,58 @@ class SessionRecall:
             "topics": str(row.get("topics") or ""),
         }
 
+    def refresh_summary_deterministic(
+        self,
+        session_id: str,
+        *,
+        source: str = "heuristic-evolution",
+        max_events: int = 400,
+    ) -> dict[str, Any]:
+        """Rebuild one session summary deterministically (no LLM/network).
+
+        Used by the proactive-evolution job when an older cross-session fact
+        gains a new typed link; bounded to a single session's recent events.
+        """
+
+        sid = _normalize_session_id(session_id)
+        if not sid:
+            return {"status": "empty", "session_id": ""}
+        events = self._events_for_session(sid)
+        if not events:
+            return {"status": "empty", "session_id": sid}
+        if int(max_events) > 0:
+            events = events[-int(max_events):]
+        title = title_from_messages(events)
+        summary, topics = build_summary(events, title=title)
+        if not summary.strip():
+            return {"status": "empty", "session_id": sid}
+        first, last = events[0], events[-1]
+        try:
+            row = self.upsert_summary(
+                sid,
+                summary,
+                title=title,
+                topics=topics,
+                message_count=len(events),
+                started_at=str(first.get("created_at") or ""),
+                ended_at=str(last.get("created_at") or ""),
+                source=str(source or "heuristic-evolution"),
+                peer_id=str(first.get("peer_id") or "local-user"),
+                workspace_id=str(first.get("workspace_id") or "hermes"),
+                scope_id=str(first.get("scope_id") or ""),
+            )
+        except (sqlite3.Error, ValueError) as exc:
+            return {"status": "failed", "session_id": sid, "error": str(exc)}
+        if not row or row.get("deleted_at"):
+            return {"status": "deleted", "session_id": sid}
+        return {
+            "status": "refreshed",
+            "session_id": sid,
+            "title": str(row.get("title") or ""),
+            "summary": str(row.get("summary") or ""),
+            "topics": str(row.get("topics") or ""),
+        }
+
     def prune_events(
         self,
         *,
