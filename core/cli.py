@@ -16,202 +16,137 @@ import sqlite3
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-try:
-    from .builtin_import import import_builtin_memories
-    from .config import (
-        _config_path,
-        _load_config,
-        _resolve_db_path,
-        embedding_setup_values,
-        load_raw_config,
-        resolve_hermes_home,
-        save_user_config_keys,
-    )
-    from .conflict import audit_fact_conflicts
-    from .consolidation import Consolidator
-    from .distill import Distiller, DistillOptions, _since_cutoff
-    from .doctor import (
-        apply_repairs,
-        build_repair_plan,
-        collect_checks,
-        embedding_fallback_reason,
-        fix_orphan_rows,
-    )
-    from .dream import Dreamer
-    from .embeddings import (
-        EMBEDDING_PRESETS,
-        EmbeddingIndex,
-        build_embedder,
-        resolve_secret_value,
-    )
-    from .extraction import approve_observation
-    from .maintenance import (
-        backup_if_due,
-        backup_now,
-        backup_status,
-        inspect_backup,
-        list_backups,
-        resolve_backup_dir,
-        resolve_backup_path,
-        restore_backup,
-    )
-    from .portability import (
-        CONFLICT_POLICIES,
-        OUTPUT_MODES,
-        import_export,
-        write_export,
-    )
-    from .preview import format_preview, preview_local_memory
-    from .privacy import pii_redacted_logs, redact_pii
-    from .promotion import promote_fact_to_builtin
-    from .recall import build_prefetch_block, is_profile_query
-    from .render import (
-        health_state,
-        print_doctor,
-        print_facts,
-        print_health,
-        print_json,
-        print_pending,
-        print_search,
-        print_status,
-    )
-    from .review import build_review_queue, format_review_coverage
-    from .scoping import (
-        DEFAULT_GLOBAL_CATEGORIES,
-        DEFAULT_PROJECT_CATEGORIES,
-        is_isolated_scope,
-        normalize_scope_id,
-        read_scope_ids,
-        resolve_scope,
-        route_scope,
-        scope_kind,
-        scope_label,
-    )
-    from .sessions import (
-        SessionRecall,
-        display_session_counts,
-        preview_event_prune,
-        preview_session_purge,
-        read_session,
-        read_sessions,
-    )
-    from .stages import (
-        record_stage,
-        stage_from_consolidation,
-        stage_from_dream,
-    )
-    from .store import (
+try:  # package import from the provider
+    from .choices import (
         CATEGORIES,
+        CONFLICT_POLICIES,
+        EMBEDDING_PRESETS,
         LINK_RELATIONS,
         OUTCOME_STATUSES,
-        SCHEMA_VERSION,
-        MemoryStore,
-        ReadOnlyStore,
-        SchemaVersionError,
-        derive_keywords,
-        normalize_link_relation,
-        normalize_temporal_time,
-        query_terms,
+        OUTPUT_MODES,
     )
 except ImportError:  # direct import from the plugin directory
-    from core.builtin_import import import_builtin_memories
-    from core.config import (
-        _config_path,
-        _load_config,
-        _resolve_db_path,
-        embedding_setup_values,
-        load_raw_config,
-        resolve_hermes_home,
-        save_user_config_keys,
-    )
-    from core.conflict import audit_fact_conflicts
-    from core.consolidation import Consolidator
-    from core.distill import Distiller, DistillOptions, _since_cutoff
-    from core.doctor import (
-        apply_repairs,
-        build_repair_plan,
-        collect_checks,
-        embedding_fallback_reason,
-        fix_orphan_rows,
-    )
-    from core.dream import Dreamer
-    from core.embeddings import (
-        EMBEDDING_PRESETS,
-        EmbeddingIndex,
-        build_embedder,
-        resolve_secret_value,
-    )
-    from core.extraction import approve_observation
-    from core.maintenance import (
-        backup_if_due,
-        backup_now,
-        backup_status,
-        inspect_backup,
-        list_backups,
-        resolve_backup_dir,
-        resolve_backup_path,
-        restore_backup,
-    )
-    from core.portability import (
-        CONFLICT_POLICIES,
-        OUTPUT_MODES,
-        import_export,
-        write_export,
-    )
-    from core.privacy import pii_redacted_logs, redact_pii
-    from core.promotion import promote_fact_to_builtin
-    from core.recall import build_prefetch_block, is_profile_query
-    from core.render import (
-        health_state,
-        print_doctor,
-        print_facts,
-        print_health,
-        print_json,
-        print_pending,
-        print_search,
-        print_status,
-    )
-    from core.review import build_review_queue, format_review_coverage
-    from core.scoping import (
-        DEFAULT_GLOBAL_CATEGORIES,
-        DEFAULT_PROJECT_CATEGORIES,
-        is_isolated_scope,
-        normalize_scope_id,
-        read_scope_ids,
-        resolve_scope,
-        route_scope,
-        scope_kind,
-        scope_label,
-    )
-    from core.sessions import (
-        SessionRecall,
-        display_session_counts,
-        preview_event_prune,
-        preview_session_purge,
-        read_session,
-        read_sessions,
-    )
-    from core.stages import (
-        record_stage,
-        stage_from_consolidation,
-        stage_from_dream,
-    )
-    from core.store import (
+    from core.choices import (
         CATEGORIES,
+        CONFLICT_POLICIES,
+        EMBEDDING_PRESETS,
         LINK_RELATIONS,
         OUTCOME_STATUSES,
-        SCHEMA_VERSION,
-        MemoryStore,
-        ReadOnlyStore,
-        SchemaVersionError,
-        derive_keywords,
-        normalize_link_relation,
-        normalize_temporal_time,
-        query_terms,
+        OUTPUT_MODES,
     )
 
+# Parser-time imports stay dependency-free (``choices`` only).  Each handler
+# imports the modules it needs inside its own body, so Hermes can build the
+# `hermes local-memory` argparse tree without loading SQLite, torch, doctors, or
+# session machinery.  The map below is the single source of truth for those
+# dependencies and also backs module-level attribute access (``cli.MemoryStore``)
+# for tests and external callers.
+_LAZY_IMPORTS: dict[str, str] = {
+    "_config_path": "config",
+    "_load_config": "config",
+    "_resolve_db_path": "config",
+    "_since_cutoff": "distill",
+    "apply_repairs": "doctor",
+    "approve_observation": "extraction",
+    "audit_fact_conflicts": "conflict",
+    "backup_if_due": "maintenance",
+    "backup_now": "maintenance",
+    "backup_status": "maintenance",
+    "build_embedder": "embeddings",
+    "build_prefetch_block": "recall",
+    "build_repair_plan": "doctor",
+    "build_review_queue": "review",
+    "collect_checks": "doctor",
+    "Consolidator": "consolidation",
+    "DEFAULT_GLOBAL_CATEGORIES": "scoping",
+    "DEFAULT_PROJECT_CATEGORIES": "scoping",
+    "derive_keywords": "store",
+    "display_session_counts": "sessions",
+    "Distiller": "distill",
+    "DistillOptions": "distill",
+    "Dreamer": "dream",
+    "embedding_fallback_reason": "doctor",
+    "embedding_setup_values": "config",
+    "EmbeddingIndex": "embeddings",
+    "fix_orphan_rows": "doctor",
+    "format_preview": "preview",
+    "format_review_coverage": "review",
+    "health_state": "render",
+    "import_builtin_memories": "builtin_import",
+    "import_export": "portability",
+    "inspect_backup": "maintenance",
+    "is_isolated_scope": "scoping",
+    "is_profile_query": "recall",
+    "list_backups": "maintenance",
+    "load_raw_config": "config",
+    "MemoryStore": "store",
+    "normalize_link_relation": "store",
+    "normalize_scope_id": "scoping",
+    "normalize_temporal_time": "store",
+    "pii_redacted_logs": "privacy",
+    "preview_event_prune": "sessions",
+    "preview_local_memory": "preview",
+    "preview_session_purge": "sessions",
+    "print_doctor": "render",
+    "print_facts": "render",
+    "print_health": "render",
+    "print_json": "render",
+    "print_pending": "render",
+    "print_search": "render",
+    "print_status": "render",
+    "promote_fact_to_builtin": "promotion",
+    "query_terms": "store",
+    "read_scope_ids": "scoping",
+    "read_session": "sessions",
+    "read_sessions": "sessions",
+    "ReadOnlyStore": "store",
+    "record_stage": "stages",
+    "redact_pii": "privacy",
+    "resolve_backup_dir": "maintenance",
+    "resolve_backup_path": "maintenance",
+    "resolve_hermes_home": "config",
+    "resolve_scope": "scoping",
+    "resolve_secret_value": "embeddings",
+    "restore_backup": "maintenance",
+    "route_scope": "scoping",
+    "save_user_config_keys": "config",
+    "SCHEMA_VERSION": "store",
+    "SchemaVersionError": "store",
+    "scope_kind": "scoping",
+    "scope_label": "scoping",
+    "SessionRecall": "sessions",
+    "stage_from_consolidation": "stages",
+    "stage_from_dream": "stages",
+    "write_export": "portability",
+}
+
+
+
+
+if TYPE_CHECKING:  # pragma: no cover - annotation-only names
+    from .store import MemoryStore
+
+
+def _load_core_module(module_name: str) -> Any:
+    """Import a sibling core module from either package layout."""
+
+    try:
+        return importlib.import_module(f".{module_name}", __package__)
+    except ImportError:  # direct import from the plugin directory
+        return importlib.import_module(f"core.{module_name}")
+
+
+def __getattr__(name: str) -> Any:
+    """Resolve a handler dependency on first use and cache it on this module."""
+
+    module_name = _LAZY_IMPORTS.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(_load_core_module(module_name), name)
+    globals()[name] = value
+    return value
 
 def _display_path(path: str | Path) -> str:
     """Render a path relative to the user's home when possible."""
@@ -230,10 +165,12 @@ ACTIVE_READY_MESSAGE = (
 
 
 def _home() -> Path:
+    from .config import resolve_hermes_home
     return resolve_hermes_home()
 
 
 def _config(home: Path) -> dict[str, Any]:
+    from .config import _load_config, load_raw_config
     config = _load_config(home)
     # Doctor understands these cache hints even though they are not part of
     # the provider's DEFAULT_CONFIG surface.
@@ -245,6 +182,7 @@ def _config(home: Path) -> dict[str, Any]:
 
 
 def _db_path(home: Path, config: dict[str, Any]) -> Path:
+    from .config import _resolve_db_path
     return _resolve_db_path(home, config)
 
 
@@ -252,6 +190,7 @@ def _scope_settings(
     args: argparse.Namespace,
     config: dict[str, Any],
 ) -> tuple[str, dict[str, Any]]:
+    from .scoping import normalize_scope_id, read_scope_ids, resolve_scope
     workspace = str(
         getattr(args, "workspace", None)
         or config.get("workspace_id")
@@ -284,6 +223,13 @@ def _write_scope_for(
     config: dict[str, Any],
     category: str,
 ) -> str:
+    from .scoping import (
+        DEFAULT_GLOBAL_CATEGORIES,
+        DEFAULT_PROJECT_CATEGORIES,
+        normalize_scope_id,
+        resolve_scope,
+        route_scope,
+    )
     raw_scope = getattr(args, "scope", None)
     if raw_scope is not None:
         return normalize_scope_id(raw_scope)
@@ -303,6 +249,7 @@ def _write_scope_for(
 
 
 def _embedder(config: dict[str, Any]):
+    from .embeddings import build_embedder
     try:
         return build_embedder(config)
     except Exception:
@@ -316,6 +263,7 @@ def _resolve_one(
     resolved_by: str = "local-user",
     resolution_reason: str = "",
 ) -> dict[str, Any]:
+    from .extraction import approve_observation
     observation = store.get_observation(observation_id)
     if observation is None:
         return {"status": "not_found", "id": observation_id}
@@ -334,6 +282,8 @@ def _resolve_one(
 
 
 def _pending(args: argparse.Namespace) -> int:
+    from .render import print_json, print_pending
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -382,6 +332,7 @@ def _candidate_batches(
 
 
 def _approve(args: argparse.Namespace) -> int:
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -428,6 +379,8 @@ def _approve(args: argparse.Namespace) -> int:
 
 
 def _resolve(args: argparse.Namespace) -> int:
+    from .render import print_json
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -462,6 +415,7 @@ def _resolve(args: argparse.Namespace) -> int:
 
 
 def _reject(args: argparse.Namespace) -> int:
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -506,6 +460,8 @@ def _reject(args: argparse.Namespace) -> int:
 
 
 def _promote(args: argparse.Namespace) -> int:
+    from .promotion import promote_fact_to_builtin
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -527,6 +483,9 @@ def _promote(args: argparse.Namespace) -> int:
 
 
 def _profile(args: argparse.Namespace) -> int:
+    from .consolidation import Consolidator
+    from .embeddings import EmbeddingIndex
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -561,6 +520,10 @@ def _profile(args: argparse.Namespace) -> int:
 
 
 def _improve(args: argparse.Namespace) -> int:
+    from .distill import Distiller, DistillOptions
+    from .render import print_json
+    from .sessions import SessionRecall
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -610,6 +573,11 @@ def _improve(args: argparse.Namespace) -> int:
 
 
 def _quality(args: argparse.Namespace) -> int:
+    from .distill import _since_cutoff
+    from .doctor import embedding_fallback_reason
+    from .render import print_json
+    from .scoping import normalize_scope_id
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -667,6 +635,17 @@ def _quality(args: argparse.Namespace) -> int:
 
 
 def _trace(args: argparse.Namespace) -> int:
+    from .doctor import embedding_fallback_reason
+    from .embeddings import EmbeddingIndex
+    from .recall import build_prefetch_block, is_profile_query
+    from .render import print_json
+    from .sessions import SessionRecall
+    from .store import (
+        MemoryStore,
+        SchemaVersionError,
+        normalize_temporal_time,
+        query_terms,
+    )
     home = _home()
     config = _config(home)
     store = None
@@ -919,6 +898,9 @@ def _trace(args: argparse.Namespace) -> int:
 
 
 def _preview(args: argparse.Namespace) -> int:
+    from .preview import format_preview, preview_local_memory
+    from .render import print_json
+    from .store import SchemaVersionError
     home = _home()
     config = _config(home)
     db_path = _db_path(home, config)
@@ -956,6 +938,10 @@ def _preview(args: argparse.Namespace) -> int:
 
 
 def _consolidate(args: argparse.Namespace) -> int:
+    from .consolidation import Consolidator
+    from .embeddings import EmbeddingIndex
+    from .stages import record_stage, stage_from_consolidation
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -995,6 +981,11 @@ def _consolidate(args: argparse.Namespace) -> int:
 
 
 def _dream(args: argparse.Namespace) -> int:
+    from .dream import Dreamer
+    from .embeddings import EmbeddingIndex
+    from .render import print_json
+    from .stages import record_stage, stage_from_dream
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -1028,6 +1019,8 @@ def _dream(args: argparse.Namespace) -> int:
 
 
 def _link(args: argparse.Namespace) -> int:
+    from .render import print_json
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -1051,6 +1044,8 @@ def _link(args: argparse.Namespace) -> int:
 
 
 def _unlink(args: argparse.Namespace) -> int:
+    from .render import print_json
+    from .store import MemoryStore, normalize_link_relation
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -1080,6 +1075,8 @@ def _unlink(args: argparse.Namespace) -> int:
 
 
 def _links(args: argparse.Namespace) -> int:
+    from .render import print_json
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -1108,6 +1105,8 @@ def _links(args: argparse.Namespace) -> int:
 
 
 def _record_outcome(args: argparse.Namespace) -> int:
+    from .render import print_json
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -1150,6 +1149,8 @@ def _record_outcome(args: argparse.Namespace) -> int:
 
 
 def _add(args: argparse.Namespace) -> int:
+    from .render import print_json
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -1232,6 +1233,9 @@ def _add(args: argparse.Namespace) -> int:
 
 
 def _import_builtin(args: argparse.Namespace) -> int:
+    from .builtin_import import import_builtin_memories
+    from .embeddings import EmbeddingIndex
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -1292,6 +1296,10 @@ def _import_builtin(args: argparse.Namespace) -> int:
 
 
 def _search(args: argparse.Namespace) -> int:
+    from .embeddings import EmbeddingIndex
+    from .recall import is_profile_query
+    from .render import print_json, print_search
+    from .store import MemoryStore, SchemaVersionError, normalize_temporal_time
     home = _home()
     config = _config(home)
     store = None
@@ -1421,6 +1429,15 @@ def _search(args: argparse.Namespace) -> int:
 
 
 def _setup(args: argparse.Namespace) -> int:
+    from .config import (
+        _config_path,
+        _load_config,
+        embedding_setup_values,
+        save_user_config_keys,
+    )
+    from .embeddings import resolve_secret_value
+    from .render import print_json
+    from .store import MemoryStore
     home = _home()
     db_path = _db_path(home, _load_config(home))
     first_run = not db_path.exists()
@@ -1544,6 +1561,8 @@ def _setup(args: argparse.Namespace) -> int:
 
 
 def _reindex(args: argparse.Namespace) -> int:
+    from .embeddings import EmbeddingIndex
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -1582,6 +1601,10 @@ def _reindex(args: argparse.Namespace) -> int:
 
 
 def _health(args: argparse.Namespace) -> int:
+    from .maintenance import backup_status, resolve_backup_dir
+    from .render import health_state, print_health, print_json
+    from .sessions import SessionRecall
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -1642,6 +1665,14 @@ def _health(args: argparse.Namespace) -> int:
 
 
 def _doctor(args: argparse.Namespace) -> int:
+    from .doctor import (
+        apply_repairs,
+        build_repair_plan,
+        collect_checks,
+        fix_orphan_rows,
+    )
+    from .maintenance import resolve_backup_dir
+    from .render import print_doctor, print_json
     home = _home()
     config = _config(home)
     db_path = _db_path(home, config)
@@ -1693,6 +1724,15 @@ def _doctor(args: argparse.Namespace) -> int:
 
 
 def _backup(args: argparse.Namespace) -> int:
+    from .maintenance import (
+        backup_if_due,
+        inspect_backup,
+        list_backups,
+        resolve_backup_dir,
+        resolve_backup_path,
+        restore_backup,
+    )
+    from .store import SCHEMA_VERSION
     home = _home()
     config = _config(home)
     db_path = _db_path(home, config)
@@ -1770,6 +1810,7 @@ def _backup(args: argparse.Namespace) -> int:
 
 
 def _keywords(args: argparse.Namespace) -> int:
+    from .store import MemoryStore, derive_keywords
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -1827,6 +1868,8 @@ def _keywords(args: argparse.Namespace) -> int:
 
 
 def _list_facts(args: argparse.Namespace) -> int:
+    from .render import print_facts, print_json
+    from .store import MemoryStore, normalize_temporal_time
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -1872,6 +1915,7 @@ def _list_facts(args: argparse.Namespace) -> int:
 
 
 def _pin(args: argparse.Namespace) -> int:
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -1892,6 +1936,8 @@ def _pin(args: argparse.Namespace) -> int:
 
 
 def _inspect(args: argparse.Namespace) -> int:
+    from .render import print_json
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -2013,6 +2059,9 @@ def _inspect(args: argparse.Namespace) -> int:
 
 
 def _restore(args: argparse.Namespace) -> int:
+    from .consolidation import Consolidator
+    from .embeddings import EmbeddingIndex
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -2048,6 +2097,8 @@ def _restore(args: argparse.Namespace) -> int:
 
 
 def _forget(args: argparse.Namespace) -> int:
+    from .consolidation import Consolidator
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -2084,6 +2135,9 @@ def _forget(args: argparse.Namespace) -> int:
 
 
 def _status(args: argparse.Namespace) -> int:
+    from .render import print_json, print_status
+    from .sessions import SessionRecall
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -2127,6 +2181,7 @@ def _human_bytes(size: int) -> str:
 
 
 def _storage_error(args: argparse.Namespace, command: str, exc: Exception) -> int:
+    from .render import print_json
     message = str(exc) or exc.__class__.__name__
     if getattr(args, "json", False):
         print_json({"ok": False, "error": message, "command": command})
@@ -2150,6 +2205,9 @@ def _active_embedding_identity(config: dict[str, Any]) -> tuple[str, str]:
 
 
 def _stats_overview(args: argparse.Namespace) -> int:
+    from .render import print_json
+    from .scoping import scope_kind, scope_label
+    from .store import ReadOnlyStore
     home = _home()
     config = _config(home)
     db_path = Path(_db_path(home, config))
@@ -2295,6 +2353,10 @@ def _stats_overview(args: argparse.Namespace) -> int:
 
 
 def _review(args: argparse.Namespace) -> int:
+    from .render import print_json
+    from .review import build_review_queue, format_review_coverage
+    from .scoping import normalize_scope_id
+    from .store import ReadOnlyStore
     home = _home()
     config = _config(home)
     db_path = Path(_db_path(home, config))
@@ -2371,6 +2433,10 @@ def _review(args: argparse.Namespace) -> int:
 
 
 def _conflicts(args: argparse.Namespace) -> int:
+    from .conflict import audit_fact_conflicts
+    from .render import print_json
+    from .scoping import normalize_scope_id, scope_label
+    from .store import ReadOnlyStore
     home = _home()
     config = _config(home)
     db_path = Path(_db_path(home, config))
@@ -2465,6 +2531,8 @@ def _conflicts(args: argparse.Namespace) -> int:
 
 
 def _compact(args: argparse.Namespace) -> int:
+    from .render import print_json
+    from .store import MemoryStore, ReadOnlyStore, SchemaVersionError
     home = _home()
     config = _config(home)
     db_path = Path(_db_path(home, config))
@@ -2559,6 +2627,9 @@ def _compact(args: argparse.Namespace) -> int:
 def _maintain(args: argparse.Namespace) -> int:
     """Explicit, dry-run-first retention and cleanup maintenance."""
 
+    from .render import print_json
+    from .sessions import SessionRecall
+    from .store import MemoryStore, SchemaVersionError
     home = _home()
     config = _config(home)
     db_path = Path(_db_path(home, config))
@@ -2709,6 +2780,8 @@ def _empty_session_counts() -> dict[str, int]:
 
 
 def _session_list(args: argparse.Namespace) -> int:
+    from .render import print_json
+    from .sessions import read_sessions
     home = _home()
     config = _config(home)
     db_path = _db_path(home, config)
@@ -2745,6 +2818,8 @@ def _session_list(args: argparse.Namespace) -> int:
 
 
 def _session_show(args: argparse.Namespace) -> int:
+    from .render import print_json
+    from .sessions import read_session
     home = _home()
     config = _config(home)
     db_path = _db_path(home, config)
@@ -2858,6 +2933,9 @@ def _print_session_purge(payload: dict[str, Any]) -> None:
 
 
 def _session_purge(args: argparse.Namespace) -> int:
+    from .render import print_json
+    from .sessions import SessionRecall, display_session_counts, preview_session_purge
+    from .store import MemoryStore, SchemaVersionError
     home = _home()
     config = _config(home)
     db_path = _db_path(home, config)
@@ -3013,6 +3091,10 @@ def _print_session_prune(payload: dict[str, Any]) -> None:
 
 
 def _session_prune(args: argparse.Namespace) -> int:
+    from .maintenance import backup_now, resolve_backup_dir
+    from .render import print_json
+    from .sessions import SessionRecall, preview_event_prune
+    from .store import MemoryStore, SchemaVersionError
     home = _home()
     config = _config(home)
     db_path = _db_path(home, config)
@@ -3132,6 +3214,7 @@ def _load_tui_main():
 
 
 def _tui(args: argparse.Namespace) -> int:
+    from .maintenance import resolve_backup_dir
     tui_main = _load_tui_main()
     home = _home()
     config = _config(home)
@@ -3165,6 +3248,9 @@ def _tui(args: argparse.Namespace) -> int:
 def _scopes(args: argparse.Namespace) -> int:
     """List typed scopes with their fact/session/pending counts."""
 
+    from .render import print_json
+    from .scoping import is_isolated_scope, scope_kind, scope_label
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -3207,6 +3293,9 @@ def _scopes(args: argparse.Namespace) -> int:
 def _promote_scope(args: argparse.Namespace) -> int:
     """Move one fact to another scope, preserving audit provenance."""
 
+    from .render import print_json
+    from .scoping import normalize_scope_id, scope_label
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     raw_target = str(args.to or "").strip()
@@ -3252,6 +3341,11 @@ def _promote_scope(args: argparse.Namespace) -> int:
 def _export(args: argparse.Namespace) -> int:
     """Export a portable JSONL or Markdown archive."""
 
+    from .portability import write_export
+    from .privacy import pii_redacted_logs, redact_pii
+    from .render import print_json
+    from .scoping import normalize_scope_id
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))
@@ -3296,6 +3390,10 @@ def _export(args: argparse.Namespace) -> int:
 def _import_archive(args: argparse.Namespace) -> int:
     """Import a JSONL export idempotently with explicit conflict policy."""
 
+    from .portability import import_export
+    from .render import print_json
+    from .scoping import normalize_scope_id
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     raw_override = getattr(args, "scope_override", None)
@@ -3341,6 +3439,8 @@ def _import_archive(args: argparse.Namespace) -> int:
 def _feedback(args: argparse.Namespace) -> int:
     """Record deterministic retrieval feedback for one fact."""
 
+    from .render import print_json
+    from .store import MemoryStore
     home = _home()
     config = _config(home)
     store = MemoryStore(_db_path(home, config))

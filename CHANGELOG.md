@@ -17,6 +17,17 @@ independent of the package version and is called out explicitly.
   (`DROP TRIGGER IF EXISTS` plus `CREATE TRIGGER`), and no row loss; existing
   databases upgrade in place.
 
+### Performance
+
+- CLI handler modules are imported lazily. Registering the
+  `hermes local-memory` argparse tree now loads only a dependency-free choice
+  module instead of SQLite/store, session, doctor, and embedding machinery.
+  Same-machine measurements: `import core.cli` ~121 ms -> ~4 ms,
+  parser registration ~124 ms -> ~7 ms, and a store-backed subcommand loads
+  only its own dependencies (~28 ms for `stats`). The shared
+  `core/choices.py` keeps parser vocabularies single-sourced for the core
+  modules, and `core/accel.py` caches the optional NumPy probe.
+
 ### Documentation
 
 - Moved the repository invariants, required commands, testing rules, and change

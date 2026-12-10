@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 try:
+    from .choices import CATEGORIES, LINK_RELATIONS, OUTCOME_STATUSES
     from .embeddings import (
         EMBEDDING_TABLE_SQL,
         chunk_embedding_coverage,
@@ -44,6 +45,7 @@ try:
     )
     from .turn_index import build_event_chunks
 except ImportError:  # direct import from the plugin directory
+    from core.choices import CATEGORIES, LINK_RELATIONS, OUTCOME_STATUSES
     from core.embeddings import (
         EMBEDDING_TABLE_SQL,
         chunk_embedding_coverage,
@@ -75,11 +77,7 @@ MAX_FACT_CHARS = 8000
 FEEDBACK_SIGNALS = ("helpful", "unhelpful", "harmful", "stale")
 FEEDBACK_SOURCES = ("cli", "tui", "agent", "operator")
 
-LINK_RELATIONS = frozenset(
-    {"related", "supports", "refines", "derived_from", "mitigates", "outcome_of"}
-)
 LINK_ORIGINS = frozenset({"deterministic", "dream", "manual", "outcome"})
-OUTCOME_STATUSES = frozenset({"success", "failure", "workaround"})
 
 TRUST_TIERS = frozenset(
     {"human_direct", "agent_extracted", "external_tool"}
@@ -225,10 +223,6 @@ def _optional_numpy() -> Any:
         _NUMPY = numpy_module
         _NUMPY_TRIED = True
     return _NUMPY
-
-CATEGORIES = frozenset(
-    {"user_pref", "project", "tool", "decision", "event", "outcome", "general"}
-)
 
 _STOPWORDS = frozenset(
     """

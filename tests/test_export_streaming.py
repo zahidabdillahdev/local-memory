@@ -69,8 +69,8 @@ class StreamingExportTests(unittest.TestCase):
             home = Path(tmp)
             _seed_db(home)
             output = home / "export.jsonl"
-            with mock.patch.object(
-                cli, "write_export", side_effect=MemoryError()
+            with mock.patch(
+                "core.portability.write_export", side_effect=MemoryError()
             ):
                 code, out, err = run_cli(
                     home, "export", "--format", "jsonl", "--output", str(output)

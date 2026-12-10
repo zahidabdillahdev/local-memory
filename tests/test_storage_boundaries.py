@@ -154,9 +154,8 @@ class OptionalEmbeddingIndexTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="lm-rel-index-") as tmp:
             home = Path(tmp)
             _seed_db(home)
-            with mock.patch.object(cli, "_embedder", return_value=object()), mock.patch.object(
-                cli,
-                "EmbeddingIndex",
+            with mock.patch.object(cli, "_embedder", return_value=object()), mock.patch(
+                "core.embeddings.EmbeddingIndex",
                 side_effect=sqlite3.OperationalError("database is locked"),
             ):
                 code, out, err = run_cli(home, "search", "review")

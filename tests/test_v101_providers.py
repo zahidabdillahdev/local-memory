@@ -290,7 +290,9 @@ class FallbackTests(unittest.TestCase):
 
             with mock.patch.object(
                 cli, "_embedder", return_value=TimeoutEmbedder()
-            ), mock.patch.object(cli, "EmbeddingIndex", return_value=FakeIndex()):
+            ), mock.patch(
+                "core.embeddings.EmbeddingIndex", return_value=FakeIndex()
+            ):
                 code, out, err = run_cli(
                     home, "trace", "deploy rollback", "--all-scopes", "--json"
                 )

@@ -18,16 +18,16 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 try:  # pragma: no cover - exercised through the CLI too
+    from .choices import CONFLICT_POLICIES, OUTPUT_MODES
     from .privacy import redact_pii
     from .store import MemoryStore, utc_now
 except ImportError:  # direct import from the plugin directory
+    from core.choices import CONFLICT_POLICIES, OUTPUT_MODES
     from core.privacy import redact_pii
     from core.store import MemoryStore, utc_now
 
 FORMAT_VERSION = 1
 FORMAT_NAME = "hermes-local-memory"
-OUTPUT_MODES = ("jsonl", "markdown")
-CONFLICT_POLICIES = ("skip", "stage", "overwrite")
 _METADATA_KEY = "type"
 # Hard limits keep import/export memory bounded even for hostile or corrupt
 # files. They are far above normal memory sizes but small enough to fail fast.
