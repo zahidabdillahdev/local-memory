@@ -205,6 +205,59 @@ class TUITests(unittest.TestCase):
             finally:
                 model.close()
 
+    def test_tui_pending_rows_isolate_peer_workspace_and_scope(self) -> None:
+        from tui.data import MemoryTUI
+
+        with tempfile.TemporaryDirectory(prefix="lm-tui-pending-scope-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            store = MemoryStore(db_path)
+            store.add_observation(
+                "s-alpha", "Alpha pending observation", scope_id="git:alpha"
+            )
+            store.add_observation(
+                "s-beta", "Beta pending observation", scope_id="git:beta"
+            )
+            store.add_observation(
+                "s-peer",
+                "Other peer pending observation",
+                peer_id="peer-b",
+                scope_id="git:alpha",
+            )
+            store.add_session_learning(
+                session_id="s-alpha",
+                text="Alpha pending lesson",
+                content_hash="c-alpha",
+                watermark="1",
+                workspace_id="hermes",
+                scope_id="git:alpha",
+            )
+            store.add_session_learning(
+                session_id="s-beta",
+                text="Beta pending lesson",
+                content_hash="c-beta",
+                watermark="1",
+                workspace_id="hermes",
+                scope_id="git:beta",
+            )
+            store.close()
+            model = MemoryTUI(db_path)
+            try:
+                model.scope_index = next(
+                    index
+                    for index, row in enumerate(model.scopes)
+                    if row.get("workspace_id") == "hermes"
+                    and row.get("scope_id") == "git:alpha"
+                )
+                model.refresh()
+                texts = [str(row.get("text") or "") for row in model.pending_rows]
+                self.assertIn("Alpha pending observation", texts)
+                self.assertIn("Alpha pending lesson", texts)
+                self.assertNotIn("Beta pending observation", texts)
+                self.assertNotIn("Beta pending lesson", texts)
+                self.assertNotIn("Other peer pending observation", texts)
+            finally:
+                model.close()
+
     def test_soft_delete_and_undo(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lm-tui-") as tmp:
             store = MemoryStore(Path(tmp) / "tui.db")
