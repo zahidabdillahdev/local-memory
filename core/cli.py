@@ -339,9 +339,11 @@ def _pending(args: argparse.Namespace) -> int:
     store = MemoryStore(_db_path(home, config))
     try:
         workspace, scope = _scope_settings(args, config)
+        peer_id = str(getattr(args, "peer", "") or "local-user")
         rows = store.list_observations(
             status="candidate",
             limit=max(1, min(200, int(args.limit))),
+            peer_id=peer_id,
             workspace_id=workspace,
             **scope,
         )
@@ -359,12 +361,14 @@ def _candidate_batches(
     *,
     workspace: str,
     scope: dict[str, Any],
+    peer_id: str = "local-user",
 ) -> Any:
     before_id: int | None = None
     while True:
         rows = store.list_observations(
             status="candidate",
             limit=200,
+            peer_id=peer_id,
             workspace_id=workspace,
             before_id=before_id,
             **scope,
@@ -384,9 +388,13 @@ def _approve(args: argparse.Namespace) -> int:
     try:
         if args.all:
             workspace, scope = _scope_settings(args, config)
+            peer_id = str(getattr(args, "peer", "") or "local-user")
             results = []
             for rows in _candidate_batches(
-                store, workspace=workspace, scope=scope
+                store,
+                workspace=workspace,
+                scope=scope,
+                peer_id=peer_id,
             ):
                 results.extend(
                     _resolve_one(
@@ -460,9 +468,13 @@ def _reject(args: argparse.Namespace) -> int:
     try:
         if args.all:
             workspace, scope = _scope_settings(args, config)
+            peer_id = str(getattr(args, "peer", "") or "local-user")
             rejected = 0
             for rows in _candidate_batches(
-                store, workspace=workspace, scope=scope
+                store,
+                workspace=workspace,
+                scope=scope,
+                peer_id=peer_id,
             ):
                 for row in rows:
                     store.resolve_observation(
@@ -3522,6 +3534,12 @@ def register_cli(subparser: Any) -> None:
     pending = subs.add_parser("pending", help="List pending observations")
     pending.add_argument("--limit", type=int, default=50)
     _add_scope_args(pending)
+    _add_workspace_arg(pending)
+    pending.add_argument(
+        "--peer",
+        default="local-user",
+        help="peer id to review (default: local-user)",
+    )
     _add_output_args(pending)
     pending.set_defaults(func=_pending)
 
@@ -3531,6 +3549,12 @@ def register_cli(subparser: Any) -> None:
     approve.add_argument("--by", default="local-user")
     approve.add_argument("--reason", default="")
     _add_scope_args(approve)
+    _add_workspace_arg(approve)
+    approve.add_argument(
+        "--peer",
+        default="local-user",
+        help="peer id to review (default: local-user)",
+    )
     approve.set_defaults(func=_approve)
 
     reject = subs.add_parser("reject", help="Reject pending observations")
@@ -3539,6 +3563,12 @@ def register_cli(subparser: Any) -> None:
     reject.add_argument("--by", default="local-user")
     reject.add_argument("--reason", default="")
     _add_scope_args(reject)
+    _add_workspace_arg(reject)
+    reject.add_argument(
+        "--peer",
+        default="local-user",
+        help="peer id to review (default: local-user)",
+    )
     reject.set_defaults(func=_reject)
 
     resolve = subs.add_parser(

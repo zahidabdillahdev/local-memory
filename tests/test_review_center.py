@@ -13,7 +13,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import core.cli as cli_module
-from core.cli import _resolve_one, _review
+from core.cli import _candidate_batches, _pending, _resolve_one, _review
 from core.review import (
     apply_review_action,
     build_review_queue,
@@ -641,6 +641,126 @@ class ReviewCliTests(unittest.TestCase):
                 self.assertIn("status is rejected", result["reason"])
             finally:
                 store.close()
+
+
+    def test_pending_cli_filters_by_peer_and_workspace(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            store = MemoryStore(home / "local_memory.db")
+            store.add_observation(
+                "s1", "Alpha observation", peer_id="alpha"
+            )
+            store.add_observation("s2", "Beta observation", peer_id="beta")
+            store.add_observation(
+                "s3",
+                "Other workspace alpha observation",
+                peer_id="alpha",
+                workspace_id="other",
+            )
+            store.close()
+
+            args = argparse.Namespace(
+                json=True,
+                workspace=None,
+                peer="alpha",
+                scope="",
+                all_scopes=False,
+                limit=50,
+                verbose=False,
+            )
+            output = io.StringIO()
+            with patch("core.cli._home", return_value=home):
+                with redirect_stdout(output):
+                    code = _pending(args)
+            self.assertEqual(code, 0)
+            payload = json.loads(output.getvalue())
+            self.assertEqual(
+                [row["text"] for row in payload["observations"]],
+                ["Alpha observation"],
+            )
+
+            args.workspace = "other"
+            output = io.StringIO()
+            with patch("core.cli._home", return_value=home):
+                with redirect_stdout(output):
+                    code = _pending(args)
+            self.assertEqual(code, 0)
+            payload = json.loads(output.getvalue())
+            self.assertEqual(
+                [row["text"] for row in payload["observations"]],
+                ["Other workspace alpha observation"],
+            )
+
+    def test_candidate_batches_filter_by_peer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            try:
+                store.add_observation(
+                    "s1", "Alpha observation", peer_id="alpha"
+                )
+                store.add_observation(
+                    "s2", "Beta observation", peer_id="beta"
+                )
+                rows = [
+                    row
+                    for batch in _candidate_batches(
+                        store,
+                        workspace="hermes",
+                        scope={"scope_ids": [""]},
+                        peer_id="alpha",
+                    )
+                    for row in batch
+                ]
+                self.assertEqual(
+                    [row["text"] for row in rows], ["Alpha observation"]
+                )
+            finally:
+                store.close()
+
+
+class ReviewCliFlagTests(unittest.TestCase):
+    def _parser(self) -> argparse.ArgumentParser:
+        parser = argparse.ArgumentParser(prog="hermes")
+        subs = parser.add_subparsers()
+        local_memory = subs.add_parser("local-memory")
+        cli_module.register_cli(local_memory)
+        return parser
+
+    def test_pending_parses_peer_and_workspace(self) -> None:
+        args = self._parser().parse_args(
+            [
+                "local-memory",
+                "pending",
+                "--peer",
+                "alpha",
+                "--workspace",
+                "other",
+            ]
+        )
+        self.assertEqual(args.peer, "alpha")
+        self.assertEqual(args.workspace, "other")
+
+    def test_approve_and_reject_parse_peer_and_workspace(self) -> None:
+        for command in ("approve", "reject"):
+            args = self._parser().parse_args(
+                [
+                    "local-memory",
+                    command,
+                    "--all",
+                    "--peer",
+                    "alpha",
+                    "--workspace",
+                    "other",
+                ]
+            )
+            self.assertEqual(args.peer, "alpha")
+            self.assertEqual(args.workspace, "other")
+            self.assertTrue(args.all)
+
+    def test_pending_defaults_to_local_user_peer(self) -> None:
+        args = self._parser().parse_args(["local-memory", "pending"])
+        self.assertEqual(args.peer, "local-user")
+        self.assertIsNone(args.workspace)
 
 
 class ReviewPairCapTests(unittest.TestCase):
