@@ -38,6 +38,37 @@ class ConfigParityV1141Tests(unittest.TestCase):
         )
         self.assertEqual(coerced["representation_char_limit"], 1400)
 
+    def test_job_idle_interval_is_bounded_and_never_below_poll(self) -> None:
+        defaults = config._coerce_config({})
+        self.assertEqual(defaults["job_poll_interval"], 1.0)
+        self.assertEqual(defaults["job_idle_max_interval"], 15.0)
+        self.assertEqual(
+            config._coerce_config({"job_idle_max_interval": 1000})[
+                "job_idle_max_interval"
+            ],
+            300.0,
+        )
+        self.assertEqual(
+            config._coerce_config({"job_idle_max_interval": "not-a-number"})[
+                "job_idle_max_interval"
+            ],
+            15.0,
+        )
+        # An idle ceiling below the poll interval would silently disable the
+        # exponential backoff, so the poll interval is the effective floor.
+        self.assertEqual(
+            config._coerce_config(
+                {"job_poll_interval": 10, "job_idle_max_interval": 2}
+            )["job_idle_max_interval"],
+            10.0,
+        )
+        self.assertEqual(
+            config._coerce_config({"job_poll_interval": 10})[
+                "job_idle_max_interval"
+            ],
+            15.0,
+        )
+
     def test_provider_cli_and_tui_share_config_semantics(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lm-config-parity-") as tmp:
             home = Path(tmp)

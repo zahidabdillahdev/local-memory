@@ -123,6 +123,22 @@ class CliLazyImportTests(unittest.TestCase):
         )
         self.assertEqual(conflict.choices, CONFLICT_POLICIES)
 
+    def test_shared_choices_are_single_sourced(self) -> None:
+        # The parser must stay free of heavy imports, so core.choices owns the
+        # vocabularies while the historical locations re-export the same
+        # objects.  Identity (not equality) keeps them from drifting apart.
+        import core.embeddings as embeddings
+        import core.portability as portability
+        import core.store as store
+        from core import choices
+
+        self.assertIs(store.CATEGORIES, choices.CATEGORIES)
+        self.assertIs(store.LINK_RELATIONS, choices.LINK_RELATIONS)
+        self.assertIs(store.OUTCOME_STATUSES, choices.OUTCOME_STATUSES)
+        self.assertIs(embeddings.EMBEDDING_PRESETS, choices.EMBEDDING_PRESETS)
+        self.assertIs(portability.CONFLICT_POLICIES, choices.CONFLICT_POLICIES)
+        self.assertIs(portability.OUTPUT_MODES, choices.OUTPUT_MODES)
+
     def test_no_subcommand_prints_usage_and_returns_2(self) -> None:
         self.assertEqual(cli.local_memory_command(argparse.Namespace(func=None)), 2)
 

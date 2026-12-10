@@ -176,6 +176,127 @@ class NumpyScoreParityTests(unittest.TestCase):
     def test_optional_numpy_is_cached(self) -> None:
         self.assertIs(optional_numpy(), optional_numpy())
 
+    @unittest.skipUnless(NUMPY is not None, "numpy not installed")
+    def test_candidate_filter_matches_scalar_rows(self) -> None:
+        rng = random.Random(33)
+        dimensions = 16
+        for index in range(40):
+            vector = [rng.uniform(-1.0, 1.0) for _ in range(dimensions)]
+            self.index.upsert("fact", index + 1, vector)
+        query = [rng.uniform(-1.0, 1.0) for _ in range(dimensions)]
+        candidate_ids = [index + 1 for index in range(0, 40, 3)]
+        placeholders = ",".join("?" for _ in candidate_ids)
+        rows = self.index._conn.execute(
+            "SELECT owner_id, vector, dim FROM embeddings "
+            "WHERE owner_type = ? AND model = ? AND owner_id IN (" + placeholders + ")",
+            ("fact", self.index.model, *[str(item) for item in candidate_ids]),
+        ).fetchall()
+        scalar_scores = self.index._scores_scalar(rows, query, 5)
+        with mock.patch.object(embeddings, "_NUMPY_SCORE_MIN_ROWS", 0):
+            accelerated = self.index.scores(
+                query,
+                "fact",
+                candidate_ids=candidate_ids,
+                limit=5,
+            )
+        self._assert_same_ranking(scalar_scores, accelerated)
+        self.assertLessEqual(set(accelerated), {str(item) for item in candidate_ids})
+
+    @unittest.skipUnless(NUMPY is not None, "numpy not installed")
+    def test_negative_limit_returns_all_positive_scores_like_scalar(self) -> None:
+        rows, query = self._rows(40, 8, seed=19)
+        numpy_scores = self.index._scores_numpy(rows, query, -3)
+        self.assertIsNotNone(numpy_scores)
+        scalar_scores = self.index._scores_scalar(rows, query, -3)
+        self._assert_same_ranking(scalar_scores, numpy_scores or {})
+
+    @unittest.skipUnless(NUMPY is not None, "numpy not installed")
+    def test_dimension_mismatch_state_short_circuits_scores(self) -> None:
+        rng = random.Random(41)
+        dimensions = 8
+        for index in range(40):
+            vector = [rng.uniform(-1.0, 1.0) for _ in range(dimensions)]
+            self.index.upsert("fact", index + 1, vector)
+        query = [rng.uniform(-1.0, 1.0) for _ in range(dimensions)]
+        self.assertNotEqual(self.index.scores(query, "fact", limit=5), {})
+        with mock.patch.object(self.index, "_dimension_mismatch", True):
+            self.assertEqual(self.index.scores(query, "fact", limit=5), {})
+
+    @unittest.skipUnless(NUMPY is not None, "numpy not installed")
+    def test_unavailable_numpy_falls_back_with_real_vectors(self) -> None:
+        rng = random.Random(43)
+        dimensions = 8
+        for index in range(40):
+            vector = [rng.uniform(-1.0, 1.0) for _ in range(dimensions)]
+            self.index.upsert("fact", index + 1, vector)
+        query = [rng.uniform(-1.0, 1.0) for _ in range(dimensions)]
+        rows = self.index._conn.execute(
+            "SELECT owner_id, vector, dim FROM embeddings WHERE owner_type = ? AND model = ?",
+            ("fact", self.index.model),
+        ).fetchall()
+        scalar_scores = self.index._scores_scalar(rows, query, 5)
+        self.assertTrue(scalar_scores)
+        with mock.patch.object(embeddings, "optional_numpy", return_value=None):
+            fallback_scores = self.index.scores(query, "fact", limit=5)
+        self._assert_same_ranking(scalar_scores, fallback_scores)
+
+    @unittest.skipUnless(NUMPY is not None, "numpy not installed")
+    def test_oversized_blob_falls_back_through_scores(self) -> None:
+        rng = random.Random(47)
+        dimensions = 8
+        for index in range(40):
+            vector = [rng.uniform(-1.0, 1.0) for _ in range(dimensions)]
+            self.index.upsert("fact", index + 1, vector)
+        query = [rng.uniform(-1.0, 1.0) for _ in range(dimensions)]
+        # A corrupt/oversized blob: dim says 8 but the payload holds 9 floats.
+        # The first 8 values equal the query, so the scalar path truncates to
+        # dim and scores a perfect cosine; _scores_numpy must decline and hand
+        # the whole scan to that same scalar path.
+        self.index.upsert("fact", 999, [*query, 99.0])
+        with self.index._conn:
+            self.index._conn.execute(
+                "UPDATE embeddings SET dim = ? WHERE owner_type = 'fact' "
+                "AND owner_id = '999' AND model = ?",
+                (dimensions, self.index.model),
+            )
+        rows = self.index._conn.execute(
+            "SELECT owner_id, vector, dim FROM embeddings WHERE owner_type = ? AND model = ?",
+            ("fact", self.index.model),
+        ).fetchall()
+        scalar_scores = self.index._scores_scalar(rows, query, 0)
+        with mock.patch.object(embeddings, "_NUMPY_SCORE_MIN_ROWS", 0):
+            accelerated = self.index.scores(query, "fact", limit=0)
+        self._assert_same_ranking(scalar_scores, accelerated)
+        self.assertIn("999", accelerated)
+
+    @unittest.skipUnless(NUMPY is not None, "numpy not installed")
+    def test_import_failure_is_cached_as_unavailable(self) -> None:
+        import core.accel as accel
+
+        original_numpy = accel._NUMPY
+        original_tried = accel._NUMPY_TRIED
+        real_import = __import__
+
+        def failing_import(name: str, *args: object, **kwargs: object) -> object:
+            if name == "numpy":
+                raise ImportError("numpy unavailable for test")
+            return real_import(name, *args, **kwargs)
+
+        try:
+            accel._NUMPY = None
+            accel._NUMPY_TRIED = False
+            with mock.patch("builtins.__import__", side_effect=failing_import):
+                self.assertIsNone(accel.optional_numpy())
+            # Cached: a second call must not retry the import.
+            with mock.patch(
+                "builtins.__import__",
+                side_effect=AssertionError("optional_numpy retried the import"),
+            ):
+                self.assertIsNone(accel.optional_numpy())
+        finally:
+            accel._NUMPY = original_numpy
+            accel._NUMPY_TRIED = original_tried
+
 
 if __name__ == "__main__":
     unittest.main()
