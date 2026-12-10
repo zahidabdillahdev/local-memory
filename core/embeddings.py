@@ -727,6 +727,16 @@ class EmbeddingProvider:
 
         return None
 
+    def warmup(self) -> None:
+        """Optionally preload local provider state for the first request.
+
+        The default is a no-op.  Remote/HTTP providers must never make a
+        network call here: warmup runs on the background embedding thread and
+        is strictly best-effort.
+        """
+
+        return None
+
 
 class HashEmbeddingProvider(EmbeddingProvider):
     """Deterministic lexical hashing, useful for tests and offline demos."""
@@ -1054,6 +1064,26 @@ class LocalHFEmbeddingProvider(EmbeddingProvider):
             importlib.util.find_spec("sentence_transformers") is not None
             and importlib.util.find_spec("torch") is not None
         )
+
+    def warmup(self) -> None:
+        """Load cached local weights without encoding text or using network.
+
+        Only runs when ``embedding_local_files_only`` is enabled: an online
+        model download stays opt-in and must never be triggered by a
+        background startup path.  The load costs the same as the first cold
+        encode but happens on the background backfill thread, so the first
+        interactive recall is already warm.  Exceptions propagate to the
+        caller, which logs them without failing recall or backfill.
+        """
+
+        if not self._local_files_only:
+            logger.debug(
+                "local-memory: skipping embedding warmup for %s because "
+                "online model loading is enabled",
+                self._model_name,
+            )
+            return
+        self._ensure_model()
 
     @property
     def profile(self) -> LocalEmbeddingProfile:
@@ -1642,6 +1672,14 @@ class CachedEmbedder(EmbeddingProvider):
         if empty is not None:
             empty()
 
+    def warmup(self) -> Any:
+        """Delegate to the wrapped provider's warmup when it has one."""
+
+        warmup = getattr(self._provider, "warmup", None)
+        if warmup is None:
+            return None
+        return warmup()
+
     def interactive_active(self) -> threading.Event:
         getter = getattr(self._provider, "interactive_active", None)
         if getter is not None:
@@ -2090,6 +2128,14 @@ class EmbeddingIndex:
     def close(self) -> None:
         with self._lock:
             self._conn.close()
+
+    def warmup(self) -> Any:
+        """Preload the embedder's local state; no-op without a warmup hook."""
+
+        warmup = getattr(self._embedder, "warmup", None)
+        if warmup is None:
+            return None
+        return warmup()
 
     def upsert(
         self,

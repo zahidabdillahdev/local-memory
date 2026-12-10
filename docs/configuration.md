@@ -203,7 +203,8 @@ Config shape:
   "embedding_max_seq_length": 512,
   "embedding_local_files_only": true,
   "embedding_trust_remote_code": false,
-  "embedding_local_batch_size": 8
+  "embedding_local_batch_size": 8,
+  "embedding_warmup": true
 }
 ```
 
@@ -212,6 +213,14 @@ for profiles that cannot run float16 (EmbeddingGemma resolves to bfloat16 on
 MPS). Use float32 explicitly on CPU-only hosts. `embedding_trust_remote_code`
 defaults to false; enable it only after reviewing a model repository that
 requires custom code.
+
+`embedding_warmup` (default `true`) preloads the local model in the background
+right after the startup embedding backfill, so the first interactive recall is
+not a cold start. It only loads cached local weights when
+`embedding_local_files_only` is `true`: it never encodes text, makes no network
+call, and does nothing when online model loading is enabled. Warmup failures
+are logged and never fail recall or backfill; set it to `false` to keep model
+loading fully lazy.
 
 #### Tested model profiles
 

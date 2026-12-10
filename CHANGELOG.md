@@ -22,6 +22,11 @@ independent of the package version and is called out explicitly.
   (the model does not support float16 activations). The model is gated
   under the Gemma license, so accept it on Hugging Face and predownload it
   before enabling offline loading.
+- Added `embedding_warmup` (default `true`): after the startup embedding
+  backfill the background thread preloads the local model, so the first recall
+  is not a cold start. Warmup is local-only (no encode, no network call, and it
+  is skipped when online model loading is enabled), and failures are logged
+  without failing recall or backfill.
 
 ### Review Center
 

@@ -290,6 +290,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "embedding_local_batch_size": 8,
     "embedding_attn_implementation": "sdpa",
     "embedding_trust_remote_code": False,
+    "embedding_warmup": True,
     "embedding_failure_threshold": 3,
     "embedding_cooldown_seconds": 300,
     # Phase 2A: LLM extraction.  Off by default; enable per profile.
@@ -689,6 +690,9 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
     )
     result["embedding_trust_remote_code"] = _coerce_bool(
         config.get("embedding_trust_remote_code"), False
+    )
+    result["embedding_warmup"] = _coerce_bool(
+        config.get("embedding_warmup"), True
     )
     try:
         result["embedding_failure_threshold"] = max(

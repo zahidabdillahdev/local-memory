@@ -759,6 +759,29 @@ class LocalMemoryProvider(MemoryProvider):
                         "local-memory: embedded %s turn chunks",
                         turn_result.get("embedded"),
                     )
+            # Preload local model state even when coverage was already
+            # complete and the passes above embedded nothing: the first
+            # interactive recall must not pay the cold load inside its
+            # embedding_prefetch_timeout deadline.  Best-effort only: remote
+            # providers are a no-op and failures are logged, never raised.
+            if (
+                self._config.get("embedding_warmup", True)
+                and self._embedder is not None
+                and self._can_embed()
+                and not self._embedding_circuit_open()
+            ):
+                try:
+                    warmup = getattr(index, "warmup", None)
+                    if callable(warmup):
+                        warmup()
+                    else:
+                        embedder_warmup = getattr(self._embedder, "warmup", None)
+                        if callable(embedder_warmup):
+                            embedder_warmup()
+                except Exception as exc:
+                    logger.warning(
+                        "local-memory: embedding warmup failed: %s", exc
+                    )
         except sqlite3.ProgrammingError:
             logger.debug("local-memory: embedding backfill skipped after close")
         except Exception as exc:

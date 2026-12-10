@@ -11,6 +11,7 @@ import time
 import types
 import unittest
 from pathlib import Path
+from typing import Sequence
 from unittest.mock import patch
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -19,11 +20,14 @@ if str(TESTS_DIR) not in sys.path:
 
 from secret_scope_helpers import fake_secret_scope  # noqa: E402
 
+from core.config import DEFAULT_CONFIG, _coerce_config, _load_config  # noqa: E402
 from core.embeddings import (  # noqa: E402
     _HF_QUERY_CACHE,
     BytePlusEmbeddingProvider,
+    CachedEmbedder,
     EmbeddingConfig,
     EmbeddingIndex,
+    EmbeddingProvider,
     EmbeddingTimeoutError,
     HashEmbeddingProvider,
     LocalHFEmbeddingProvider,
@@ -32,6 +36,7 @@ from core.embeddings import (  # noqa: E402
     pack_vector,
     unpack_vector,
 )  # noqa: E402
+from core.sessions import SessionRecall  # noqa: E402
 from core.store import MemoryStore  # noqa: E402
 
 
@@ -493,6 +498,232 @@ class InteractiveEmbeddingDeadlineTests(unittest.TestCase):
                 return
             time.sleep(0.02)
         self.fail("embedding executor thread still alive after close")
+
+
+class _WarmupSpyEmbedder(EmbeddingProvider):
+    """Fake local provider that records warmup calls and cold/warm state."""
+
+    def __init__(self, *, fail_warmup: bool = False) -> None:
+        self._model = "fake-warmup"
+        self._dimensions = 2
+        self.loaded = False
+        self.warmup_calls = 0
+        self.embed_calls = 0
+        self._fail_warmup = fail_warmup
+
+    @property
+    def model(self) -> str:
+        return self._model
+
+    @property
+    def provider_name(self) -> str:
+        return "fake-warmup"
+
+    @property
+    def dimensions(self) -> int:
+        return self._dimensions
+
+    def is_available(self) -> bool:
+        return True
+
+    def embed(
+        self, texts: Sequence[str], *, timeout: float | None = None
+    ) -> list[list[float]]:
+        self.embed_calls += 1
+        return [[1.0, 0.0] for _ in texts]
+
+    def embed_one(
+        self, text: str, *, timeout: float | None = None
+    ) -> list[float]:
+        return self.embed([text], timeout=timeout)[0]
+
+    def embed_query(
+        self, text: str, *, timeout: float | None = None
+    ) -> list[float]:
+        return self.embed([text], timeout=timeout)[0]
+
+    def warmup(self) -> None:
+        self.warmup_calls += 1
+        self.loaded = True
+        if self._fail_warmup:
+            raise RuntimeError("warmup exploded")
+
+
+class EmbeddingWarmupTests(unittest.TestCase):
+    """Phase 3: local-only model warmup after the startup backfill."""
+
+    @staticmethod
+    def _provider_with_complete_coverage(
+        tmp: Path,
+        *,
+        fail_warmup: bool = False,
+        warmup_enabled: bool = True,
+    ):
+        store = MemoryStore(tmp / "memory.db")
+        fact = store.add_fact("Warmup coverage fact")
+        sessions = SessionRecall(store.db_path, store=store)
+        sessions.upsert_summary("warmup-session", "Warmup coverage summary")
+        fake = _WarmupSpyEmbedder(fail_warmup=fail_warmup)
+        embedder = CachedEmbedder(fake)
+        index = EmbeddingIndex(store.db_path, embedder)
+        index.upsert("fact", fact["id"], [1.0, 0.0])
+        index.upsert("summary", "warmup-session", [1.0, 0.0])
+        module = _load_provider_module()
+        provider = object.__new__(module.LocalMemoryProvider)
+        provider._store = store
+        provider._embedding_index = index
+        provider._embedder = embedder
+        provider._config = dict(module.DEFAULT_CONFIG)
+        provider._config.update(
+            {"semantic_recall": True, "embedding_warmup": warmup_enabled}
+        )
+        provider._embedding_lock = threading.Lock()
+        provider._embedding_failures = 0
+        provider._embedding_circuit_open_until = 0.0
+        provider._embedding_last_error = ""
+        return provider, store, index, fake
+
+    def test_backfill_warms_a_cold_model_when_coverage_is_complete(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-warmup-") as tmp:
+            provider, store, index, fake = self._provider_with_complete_coverage(
+                Path(tmp)
+            )
+            try:
+                self.assertFalse(provider._embedding_is_warm())
+                self.assertEqual(fake.warmup_calls, 0)
+                self.assertEqual(fake.embed_calls, 0)
+
+                provider._run_embedding_backfill()
+
+                self.assertEqual(fake.embed_calls, 0)
+                self.assertEqual(fake.warmup_calls, 1)
+                self.assertTrue(provider._embedding_is_warm())
+            finally:
+                index.close()
+                store.close()
+
+    def test_embedding_warmup_false_skips_warmup(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-warmup-off-") as tmp:
+            provider, store, index, fake = self._provider_with_complete_coverage(
+                Path(tmp), warmup_enabled=False
+            )
+            try:
+                provider._run_embedding_backfill()
+                self.assertEqual(fake.warmup_calls, 0)
+                self.assertFalse(provider._embedding_is_warm())
+            finally:
+                index.close()
+                store.close()
+
+    def test_warmup_failure_does_not_fail_the_backfill(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-warmup-fail-") as tmp:
+            provider, store, index, fake = self._provider_with_complete_coverage(
+                Path(tmp), fail_warmup=True
+            )
+            try:
+                logger_name = type(provider).__module__
+                with self.assertLogs(logger_name, level="WARNING") as captured:
+                    provider._run_embedding_backfill()
+                self.assertEqual(fake.warmup_calls, 1)
+                messages = "\n".join(captured.output)
+                self.assertIn("embedding warmup failed", messages)
+                self.assertNotIn("embedding backfill failed", messages)
+                self.assertEqual(provider._embedding_failures, 0)
+            finally:
+                index.close()
+                store.close()
+
+    def test_base_provider_warmup_is_a_noop(self) -> None:
+        provider = HashEmbeddingProvider(32)
+        self.assertIsNone(provider.warmup())
+
+    def test_cached_embedder_delegates_warmup(self) -> None:
+        fake = _WarmupSpyEmbedder()
+        cached = CachedEmbedder(fake)
+        self.assertIsNone(cached.warmup())
+        self.assertEqual(fake.warmup_calls, 1)
+        self.assertTrue(fake.loaded)
+
+    def test_cached_embedder_warmup_without_provider_hook(self) -> None:
+        class _NoWarmup:
+            model = "legacy"
+            dimensions = 2
+            provider_name = "legacy"
+
+            def is_available(self) -> bool:
+                return True
+
+        cached = CachedEmbedder(_NoWarmup())  # type: ignore[arg-type]
+        self.assertIsNone(cached.warmup())
+
+    def test_embedding_index_delegates_warmup(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-index-warmup-") as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            fake = _WarmupSpyEmbedder()
+            index = EmbeddingIndex(store.db_path, CachedEmbedder(fake))
+            try:
+                self.assertIsNone(index.warmup())
+                self.assertEqual(fake.warmup_calls, 1)
+            finally:
+                index.close()
+                store.close()
+
+    def test_local_hf_warmup_loads_local_weights_only(self) -> None:
+        config = EmbeddingConfig(
+            enabled=True,
+            provider="huggingface",
+            model="fake-qwen",
+            dimensions=2,
+            local_files_only=True,
+        )
+        provider = LocalHFEmbeddingProvider(config)
+        try:
+            with patch.object(
+                provider, "_ensure_model", return_value=object()
+            ) as ensure_model:
+                self.assertIsNone(provider.warmup())
+            ensure_model.assert_called_once_with()
+        finally:
+            provider.close()
+
+    def test_local_hf_warmup_skips_online_model_loading(self) -> None:
+        config = EmbeddingConfig(
+            enabled=True,
+            provider="huggingface",
+            model="fake-qwen",
+            dimensions=2,
+            local_files_only=False,
+        )
+        provider = LocalHFEmbeddingProvider(config)
+        try:
+            with patch.object(
+                provider, "_ensure_model", return_value=object()
+            ) as ensure_model:
+                self.assertIsNone(provider.warmup())
+            ensure_model.assert_not_called()
+        finally:
+            provider.close()
+
+    def test_config_default_and_coercion_for_embedding_warmup(self) -> None:
+        self.assertTrue(DEFAULT_CONFIG["embedding_warmup"])
+        self.assertTrue(_coerce_config({})["embedding_warmup"])
+        self.assertFalse(
+            _coerce_config({"embedding_warmup": "false"})["embedding_warmup"]
+        )
+        self.assertFalse(
+            _coerce_config({"embedding_warmup": 0})["embedding_warmup"]
+        )
+        self.assertTrue(
+            _coerce_config({"embedding_warmup": "not-a-bool"})[
+                "embedding_warmup"
+            ]
+        )
+        with tempfile.TemporaryDirectory(prefix="lm-warmup-config-") as tmp:
+            home = Path(tmp)
+            (home / "local_memory.json").write_text(
+                json.dumps({"embedding_warmup": False}), encoding="utf-8"
+            )
+            self.assertFalse(_load_config(home)["embedding_warmup"])
 
 
 if __name__ == "__main__":
