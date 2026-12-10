@@ -1,4 +1,5 @@
 import argparse
+import inspect
 import io
 import json
 import sys
@@ -11,8 +12,13 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import core.cli as cli_module
 from core.cli import _review
-from core.review import apply_review_action, build_review_queue
+from core.review import (
+    apply_review_action,
+    build_review_queue,
+    format_review_coverage,
+)
 from core.store import MemoryStore
 
 
@@ -359,6 +365,99 @@ class ReviewCenterTests(unittest.TestCase):
         self.assertEqual(len(self.store.list_active_facts(limit=10)), 1)
 
 
+    def test_coverage_reports_shown_totals_and_partial(self) -> None:
+        for index in range(5):
+            self.store.add_fact(f"Fact number {index}", category="general")
+        for index in range(3):
+            self.store.add_observation("s", f"Observation {index}")
+        for index in range(3):
+            self.store.add_session_learning(
+                session_id="s",
+                text=f"Lesson {index}",
+                content_hash=f"c-{index}",
+                watermark="1",
+            )
+        queue = build_review_queue(
+            self.store,
+            workspace_id="",
+            scope_ids=[""],
+            item_limit=2,
+            facts_limit=2,
+            max_pairs=1000,
+        )
+        coverage = queue["coverage"]
+        self.assertEqual(coverage["facts"], {"shown": 2, "total": 5})
+        self.assertEqual(coverage["pending"], {"shown": 2, "total": 3})
+        self.assertEqual(coverage["lessons"], {"shown": 2, "total": 3})
+        self.assertEqual(coverage["pairs"], {"scanned": 1, "total": 1})
+        self.assertTrue(coverage["partial"])
+        # counts stays additive and unchanged in shape.
+        self.assertEqual(
+            set(queue["counts"]),
+            {"conflict", "pending", "feedback", "stale", "total"},
+        )
+
+    def test_coverage_is_complete_for_a_small_queue(self) -> None:
+        self.store.add_fact("The API port is 8080", category="tool")
+        self.store.add_fact("The API port is 9090", category="tool")
+        self.store.add_observation("s", "The user prefers dark mode")
+        queue = build_review_queue(
+            self.store,
+            workspace_id="",
+            scope_ids=[""],
+            facts_limit=100,
+            max_pairs=1000,
+        )
+        coverage = queue["coverage"]
+        self.assertEqual(coverage["facts"], {"shown": 2, "total": 2})
+        self.assertEqual(coverage["pending"], {"shown": 1, "total": 1})
+        self.assertEqual(coverage["lessons"], {"shown": 0, "total": 0})
+        self.assertEqual(coverage["pairs"], {"scanned": 1, "total": 1})
+        self.assertFalse(coverage["partial"])
+        self.assertFalse(queue["audit"]["truncated"])
+        self.assertEqual(queue["audit"]["pairs_total"], 1)
+
+    def test_truncated_pair_audit_marks_partial(self) -> None:
+        for index in range(5):
+            self.store.add_fact(f"Distinct fact {index}", category="general")
+        queue = build_review_queue(
+            self.store,
+            workspace_id="",
+            scope_ids=[""],
+            facts_limit=100,
+            max_pairs=3,
+        )
+        self.assertTrue(queue["audit"]["truncated"])
+        self.assertEqual(queue["audit"]["pairs_scanned"], 3)
+        self.assertEqual(queue["audit"]["pairs_total"], 10)
+        self.assertEqual(
+            queue["coverage"]["pairs"], {"scanned": 3, "total": 10}
+        )
+        self.assertTrue(queue["coverage"]["partial"])
+
+    def test_review_queue_defaults_to_thirty_thousand_pairs(self) -> None:
+        default = inspect.signature(
+            build_review_queue
+        ).parameters["max_pairs"].default
+        self.assertEqual(default, 30000)
+
+    def test_format_review_coverage_line_is_ascii(self) -> None:
+        line = format_review_coverage(
+            {
+                "facts": {"shown": 2, "total": 5},
+                "pending": {"shown": 2, "total": 3},
+                "lessons": {"shown": 1, "total": 1},
+                "pairs": {"scanned": 1, "total": 10},
+                "partial": True,
+            }
+        )
+        self.assertEqual(
+            line,
+            "facts 2/5 | pending 2/3 | lessons 1/1 | pairs 1/10 | partial",
+        )
+        self.assertTrue(line.isascii())
+
+
 class ReviewCliTests(unittest.TestCase):
     def test_review_json_reports_queue_read_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -387,6 +486,42 @@ class ReviewCliTests(unittest.TestCase):
             self.assertTrue(payload["read_only"])
             self.assertEqual(payload["counts"]["conflict"], 1)
             self.assertEqual(payload["items"][0]["kind"], "conflict")
+            self.assertEqual(
+                payload["coverage"]["facts"], {"shown": 2, "total": 2}
+            )
+            self.assertEqual(
+                payload["coverage"]["pairs"], {"scanned": 1, "total": 1}
+            )
+            self.assertFalse(payload["coverage"]["partial"])
+
+    def test_review_human_output_prints_coverage_line(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            store = MemoryStore(home / "local_memory.db")
+            store.add_fact("The API port is 8080", category="tool")
+            store.add_fact("The API port is 9090", category="tool")
+            store.close()
+
+            args = argparse.Namespace(
+                json=False,
+                workspace=None,
+                peer=None,
+                scope=None,
+                limit=60,
+                facts_limit=500,
+                max_pairs=30000,
+            )
+            output = io.StringIO()
+            with patch("core.cli._home", return_value=home):
+                with redirect_stdout(output):
+                    code = _review(args)
+            self.assertEqual(code, 0)
+            text = output.getvalue()
+            self.assertIn("coverage", text)
+            self.assertIn(
+                "facts 2/2 | pending 0/0 | lessons 0/0 | pairs 1/1", text
+            )
+            self.assertIn("1/1 pairs", text)
 
     def test_review_scope_alpha_excludes_beta_pending_signals(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -447,6 +582,23 @@ class ReviewCliTests(unittest.TestCase):
             self.assertNotIn("Beta observation", pending_texts)
             self.assertNotIn("Beta lesson", pending_texts)
             self.assertNotIn("Other workspace observation", pending_texts)
+
+
+class ReviewPairCapTests(unittest.TestCase):
+    def _parser(self) -> argparse.ArgumentParser:
+        parser = argparse.ArgumentParser(prog="hermes")
+        subs = parser.add_subparsers()
+        local_memory = subs.add_parser("local-memory")
+        cli_module.register_cli(local_memory)
+        return parser
+
+    def test_review_default_pair_cap_is_thirty_thousand(self) -> None:
+        args = self._parser().parse_args(["local-memory", "review"])
+        self.assertEqual(args.max_pairs, 30000)
+
+    def test_conflicts_default_pair_cap_stays_fifty_thousand(self) -> None:
+        args = self._parser().parse_args(["local-memory", "conflicts"])
+        self.assertEqual(args.max_pairs, 50000)
 
 
 if __name__ == "__main__":

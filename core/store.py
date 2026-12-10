@@ -5194,6 +5194,38 @@ class MemoryStore:
             rows = self._conn.execute(sql, tuple(params)).fetchall()
         return [dict(row) for row in rows]
 
+    def count_observations(
+        self,
+        *,
+        status: str = "",
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
+    ) -> int:
+        """Count observations with the same filters as ``list_observations``."""
+
+        sql = "SELECT COUNT(*) AS n FROM observations WHERE 1=1"
+        params: list[Any] = []
+        if status:
+            sql += " AND status = ?"
+            params.append(str(status))
+        if peer_id:
+            sql += " AND peer_id = ?"
+            params.append(str(peer_id))
+        if workspace_id:
+            sql += " AND workspace_id = ?"
+            params.append(str(workspace_id))
+        scope_sql, scope_params = _scope_predicate(
+            "scope_id", scope_id=scope_id, scope_ids=scope_ids, all_scopes=all_scopes
+        )
+        sql += scope_sql
+        params.extend(scope_params)
+        with self._lock:
+            row = self._conn.execute(sql, tuple(params)).fetchone()
+        return int(row["n"]) if row is not None else 0
+
     def candidate_observation_exists(
         self,
         text: str,
@@ -5399,6 +5431,40 @@ class MemoryStore:
         with self._lock:
             rows = self._conn.execute(sql, tuple(params)).fetchall()
         return self._decorate_outcomes([dict(row) for row in rows])
+
+    def count_active_facts(
+        self,
+        *,
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
+    ) -> int:
+        """Count active facts with the same filters as ``list_active_facts``."""
+
+        sql = "SELECT COUNT(*) AS n FROM facts f WHERE 1=1"
+        params: list[Any] = []
+        visibility_sql, visibility_params = _fact_visibility_predicate("f")
+        sql += visibility_sql
+        params.extend(visibility_params)
+        if peer_id:
+            sql += " AND f.peer_id = ?"
+            params.append(str(peer_id))
+        if workspace_id:
+            sql += " AND f.workspace_id = ?"
+            params.append(str(workspace_id))
+        scope_sql, scope_params = _scope_predicate(
+            "f.scope_id",
+            scope_id=scope_id,
+            scope_ids=scope_ids,
+            all_scopes=all_scopes,
+        )
+        sql += scope_sql
+        params.extend(scope_params)
+        with self._lock:
+            row = self._conn.execute(sql, tuple(params)).fetchone()
+        return int(row["n"]) if row is not None else 0
 
     def list_trashed_facts(
         self,
@@ -6837,6 +6903,38 @@ class MemoryStore:
                 item["turn_ids"] = []
             result.append(item)
         return result
+
+    def count_session_learnings(
+        self,
+        *,
+        status: str = "",
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
+    ) -> int:
+        """Count session learnings with ``list_session_learnings`` filters."""
+
+        sql = "SELECT COUNT(*) AS n FROM session_learnings WHERE 1=1"
+        params: list[Any] = []
+        if status:
+            sql += " AND status = ?"
+            params.append(str(status))
+        if peer_id:
+            sql += " AND peer_id = ?"
+            params.append(str(peer_id))
+        if workspace_id:
+            sql += " AND workspace_id = ?"
+            params.append(str(workspace_id))
+        scope_sql, scope_params = _scope_predicate(
+            "scope_id", scope_id=scope_id, scope_ids=scope_ids, all_scopes=all_scopes
+        )
+        sql += scope_sql
+        params.extend(scope_params)
+        with self._lock:
+            row = self._conn.execute(sql, tuple(params)).fetchone()
+        return int(row["n"]) if row is not None else 0
 
     def get_session_learning(self, learning_id: int) -> dict[str, Any] | None:
         with self._lock:
@@ -8706,6 +8804,9 @@ class ReadOnlyStore:
     list_active_facts = MemoryStore.list_active_facts
     list_observations = MemoryStore.list_observations
     list_session_learnings = MemoryStore.list_session_learnings
+    count_active_facts = MemoryStore.count_active_facts
+    count_observations = MemoryStore.count_observations
+    count_session_learnings = MemoryStore.count_session_learnings
     feedback_summary = MemoryStore.feedback_summary
     conflict_resolutions_for_fact = MemoryStore.conflict_resolutions_for_fact
 

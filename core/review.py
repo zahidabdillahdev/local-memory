@@ -59,6 +59,26 @@ def _int(value: Any, default: int = 0) -> int:
         return default
 
 
+def format_review_coverage(coverage: dict[str, Any] | None) -> str:
+    """Render the additive coverage block as one compact, ASCII line."""
+
+    data = coverage or {}
+
+    def counter(key: str, counted_key: str) -> str:
+        block = data.get(key) or {}
+        return f"{key} {_int(block.get(counted_key))}/{_int(block.get('total'))}"
+
+    parts = [
+        counter("facts", "shown"),
+        counter("pending", "shown"),
+        counter("lessons", "shown"),
+        counter("pairs", "scanned"),
+    ]
+    if data.get("partial"):
+        parts.append("partial")
+    return " | ".join(parts)
+
+
 def _fact_ref(fact: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": _int(fact.get("id")),
@@ -199,7 +219,7 @@ def build_review_queue(
     all_scopes: bool = False,
     item_limit: int = 60,
     facts_limit: int = 500,
-    max_pairs: int = 15000,
+    max_pairs: int = 30000,
 ) -> dict[str, Any]:
     """Build one deterministic review queue from existing SQLite signals."""
 
@@ -237,6 +257,23 @@ def build_review_queue(
         peer_id=peer_id,
         workspace_id=workspace_id,
         limit=facts_limit,
+        **scope_kwargs,
+    )
+    facts_total = store.count_active_facts(
+        peer_id=peer_id,
+        workspace_id=workspace_id,
+        **scope_kwargs,
+    )
+    pending_total = store.count_observations(
+        status="candidate",
+        peer_id=peer_id,
+        workspace_id=workspace_id,
+        **scope_kwargs,
+    )
+    lessons_total = store.count_session_learnings(
+        status="candidate",
+        peer_id=peer_id,
+        workspace_id=workspace_id,
         **scope_kwargs,
     )
     resolved_pairs: set[frozenset[int]] = set()
@@ -301,13 +338,32 @@ def build_review_queue(
         "stale": len(stale_items),
     }
     counts["total"] = len(items)
+    facts_shown = len(facts)
+    pending_shown = len(observations)
+    lessons_shown = len(lessons)
+    pairs_scanned = _int(audit.get("pairs_scanned"))
+    pairs_total = _int(audit.get("pairs_total"))
+    coverage = {
+        "facts": {"shown": facts_shown, "total": facts_total},
+        "pending": {"shown": pending_shown, "total": pending_total},
+        "lessons": {"shown": lessons_shown, "total": lessons_total},
+        "pairs": {"scanned": pairs_scanned, "total": pairs_total},
+        "partial": bool(
+            bool(audit.get("truncated"))
+            or facts_shown < facts_total
+            or pending_shown < pending_total
+            or lessons_shown < lessons_total
+        ),
+    }
     return {
         "read_only": True,
         "items": items,
         "counts": counts,
+        "coverage": coverage,
         "audit": {
             "facts_scanned": _int(audit.get("facts_scanned")),
-            "pairs_scanned": _int(audit.get("pairs_scanned")),
+            "pairs_scanned": pairs_scanned,
+            "pairs_total": pairs_total,
             "truncated": bool(audit.get("truncated")),
             "totals": audit.get("totals") or {},
         },

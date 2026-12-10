@@ -77,7 +77,7 @@ try:
         print_search,
         print_status,
     )
-    from .review import build_review_queue
+    from .review import build_review_queue, format_review_coverage
     from .scoping import (
         DEFAULT_GLOBAL_CATEGORIES,
         DEFAULT_PROJECT_CATEGORIES,
@@ -173,7 +173,7 @@ except ImportError:  # direct import from the plugin directory
         print_search,
         print_status,
     )
-    from core.review import build_review_queue
+    from core.review import build_review_queue, format_review_coverage
     from core.scoping import (
         DEFAULT_GLOBAL_CATEGORIES,
         DEFAULT_PROJECT_CATEGORIES,
@@ -2323,7 +2323,7 @@ def _review(args: argparse.Namespace) -> int:
             all_scopes=scope_filter is None,
             item_limit=max(1, min(200, int(getattr(args, "limit", 60)))),
             facts_limit=max(2, min(2000, int(getattr(args, "facts_limit", 500)))),
-            max_pairs=max(1, min(500000, int(getattr(args, "max_pairs", 15000)))),
+            max_pairs=max(1, min(500000, int(getattr(args, "max_pairs", 30000)))),
         )
     except (sqlite3.Error, OSError) as exc:
         return _storage_error(args, "local-memory review", exc)
@@ -2350,9 +2350,10 @@ def _review(args: argparse.Namespace) -> int:
     audit = queue["audit"]
     print(
         f"  audit         {audit['facts_scanned']} facts"
-        f" | {audit['pairs_scanned']} pairs"
+        f" | {audit['pairs_scanned']}/{audit.get('pairs_total', audit['pairs_scanned'])} pairs"
         + (" | truncated" if audit["truncated"] else "")
     )
+    print(f"  coverage      {format_review_coverage(queue.get('coverage'))}")
     if not queue["items"]:
         print("  nothing needs a decision")
         return 0
@@ -3964,8 +3965,8 @@ def register_cli(subparser: Any) -> None:
     review.add_argument(
         "--max-pairs",
         type=int,
-        default=15000,
-        help="maximum conflict pairs to compare (default: 15000)",
+        default=30000,
+        help="maximum conflict pairs to compare (default: 30000)",
     )
     _add_output_args(review)
     review.set_defaults(func=_review)

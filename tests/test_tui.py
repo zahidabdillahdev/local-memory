@@ -162,6 +162,49 @@ class TUITests(unittest.TestCase):
             finally:
                 model.close()
 
+    def test_review_badge_shows_coverage_and_partial_marker(self) -> None:
+        from tui.data import review_badge
+
+        coverage = {
+            "pending": {"shown": 60, "total": 153},
+            "lessons": {"shown": 60, "total": 60},
+            "partial": True,
+        }
+        self.assertEqual(review_badge(120, coverage), "120/213 partial")
+        self.assertEqual(
+            review_badge(
+                2,
+                {
+                    "pending": {"shown": 1, "total": 1},
+                    "lessons": {"shown": 0, "total": 0},
+                    "partial": False,
+                },
+            ),
+            "2/2",
+        )
+        self.assertEqual(review_badge(0, None), "0/0")
+
+    def test_load_review_uses_200_item_limit_and_stores_coverage(self) -> None:
+        from tui.data import MemoryTUI
+
+        with tempfile.TemporaryDirectory(prefix="lm-tui-review-limit-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            store = MemoryStore(db_path)
+            for index in range(201):
+                store.add_observation("s", f"Pending observation {index}")
+            store.close()
+            model = MemoryTUI(db_path)
+            try:
+                queue = model.load_review(force=True)
+                self.assertEqual(len(model.review_items), 200)
+                self.assertEqual(len(model.pending_rows), 200)
+                self.assertEqual(
+                    queue["coverage"]["pending"], {"shown": 200, "total": 201}
+                )
+                self.assertTrue(model.review_coverage["partial"])
+            finally:
+                model.close()
+
     def test_soft_delete_and_undo(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lm-tui-") as tmp:
             store = MemoryStore(Path(tmp) / "tui.db")
@@ -791,6 +834,32 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(app.is_running)
 
 
+    def test_review_empty_state_reports_partial_scan(self) -> None:
+        from tui.widgets.detail import DetailPane
+
+        pane = DetailPane()
+        pane.show_review(
+            None,
+            coverage={
+                "facts": {"shown": 500, "total": 501},
+                "pending": {"shown": 0, "total": 0},
+                "lessons": {"shown": 0, "total": 0},
+                "pairs": {"scanned": 3, "total": 10},
+                "partial": True,
+            },
+        )
+        text = str(
+            getattr(pane, "renderable", getattr(pane, "content", ""))
+        )
+        self.assertIn("scanned subset", text)
+        self.assertIn("facts 500/501", text)
+        self.assertIn("partial", text)
+        pane.show_review(None, coverage={"partial": False})
+        text = str(
+            getattr(pane, "renderable", getattr(pane, "content", ""))
+        )
+        self.assertEqual(text, "Review queue is clear.")
+
     async def test_review_tab_renders_and_resolves_conflict_and_pending(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lm-tui-review-") as tmp:
             db_path = Path(tmp) / "tui.db"
@@ -810,7 +879,7 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(app.focused.id, "review-table")
                 self.assertEqual(len(app.query_one(ReviewTable).rows), 2)
-                self.assertIn("1 Review (2)", str(tabs.get_tab("review").label))
+                self.assertIn("1 Review (2/2)", str(tabs.get_tab("review").label))
 
                 await pilot.press("k")
                 await self._wait_until(
@@ -1004,7 +1073,7 @@ class TUIStartupAndNavigationTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause(0.2)
                 self.assertEqual(calls, [True])
                 self.assertIn(
-                    "1 Review (1)", str(tabs.get_tab("review").label)
+                    "1 Review (1/1)", str(tabs.get_tab("review").label)
                 )
                 self.assertEqual(app.focused.id, "review-table")
                 await pilot.press("ctrl+c")

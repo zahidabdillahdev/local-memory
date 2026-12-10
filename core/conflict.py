@@ -373,6 +373,7 @@ def audit_fact_conflicts(
         "read_only": True,
         "facts_scanned": len(active),
         "pairs_scanned": evaluated,
+        "pairs_total": len(active) * (len(active) - 1) // 2,
         "max_pairs": max_pairs,
         "truncated": truncated,
         "totals": totals,

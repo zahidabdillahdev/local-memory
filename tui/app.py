@@ -16,7 +16,7 @@ from textual.widgets import Footer, Header, Input, Static, TabbedContent, TabPan
 from textual.worker import Worker, WorkerState
 
 from .commands import MemoryCommandProvider
-from .data import MemoryTUI, TUIStartupError
+from .data import MemoryTUI, TUIStartupError, review_badge
 from .screens import (
     ConfirmScreen,
     FactEditorScreen,
@@ -745,8 +745,13 @@ class MemoryTUIApp(App[None]):
             tabs = self._main_query("#tabs", TabbedContent)
         except Exception:
             return
-        review_count = int(self.model.review_counts.get("total", 0) or 0)
-        review_label = f"1 Review ({review_count})"
+        review_label = (
+            "1 Review ("
+            + review_badge(
+                len(self.model.review_items), self.model.review_coverage
+            )
+            + ")"
+        )
         review_tab = tabs.get_tab("review")
         if str(review_tab.label) != review_label:
             review_tab.label = review_label
@@ -757,7 +762,8 @@ class MemoryTUIApp(App[None]):
 
     def _update_details(self) -> None:
         self._main_query("#review-detail", DetailPane).show_review(
-            self.model.selected_review()
+            self.model.selected_review(),
+            coverage=self.model.review_coverage,
         )
         self._main_query("#fact-detail", DetailPane).show_fact(
             self.model.selected_fact(),
@@ -810,7 +816,8 @@ class MemoryTUIApp(App[None]):
                 )
             )
         self._main_query("#review-detail", DetailPane).show_review(
-            self.model.selected_review()
+            self.model.selected_review(),
+            coverage=self.model.review_coverage,
         )
         self._update_tab_badges()
         self._review_table_version = self.model.review_version
@@ -957,7 +964,8 @@ class MemoryTUIApp(App[None]):
         if table_id == "review-table":
             self.model.review_index = row
             self._main_query("#review-detail", DetailPane).show_review(
-                self.model.selected_review()
+                self.model.selected_review(),
+                coverage=self.model.review_coverage,
             )
         elif table_id == "facts-table":
             self.model.fact_index = row

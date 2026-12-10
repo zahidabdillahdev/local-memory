@@ -7,6 +7,11 @@ from typing import Any
 
 from textual.widgets import Static
 
+try:
+    from ...core.review import format_review_coverage
+except ImportError:  # direct import from the plugin checkout
+    from core.review import format_review_coverage
+
 
 def _value(row: dict[str, Any], key: str, default: str = "-") -> str:
     value = row.get(key)
@@ -218,9 +223,20 @@ class DetailPane(Static):
             )
         self.update("\n".join(lines))
 
-    def show_review(self, item: dict[str, Any] | None) -> None:
+    def show_review(
+        self,
+        item: dict[str, Any] | None,
+        *,
+        coverage: dict[str, Any] | None = None,
+    ) -> None:
         if not item:
-            self.update("Review queue is clear.")
+            if coverage and coverage.get("partial"):
+                self.update(
+                    "Review queue is clear for the scanned subset.\n"
+                    f"scan: {format_review_coverage(coverage)}"
+                )
+            else:
+                self.update("Review queue is clear.")
             return
         kind = str(item.get("kind") or "")
         subkind = str(item.get("subkind") or "")

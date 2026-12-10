@@ -92,6 +92,9 @@ class ConflictAuditTests(unittest.TestCase):
         audit = audit_fact_conflicts(facts)
         self.assertTrue(audit["read_only"])
         self.assertEqual(audit["facts_scanned"], 5)
+        self.assertEqual(audit["pairs_total"], 10)
+        self.assertEqual(audit["pairs_scanned"], 10)
+        self.assertFalse(audit["truncated"])
         self.assertEqual(audit["totals"]["duplicate"], 1)
         self.assertGreaterEqual(audit["totals"]["conflict"], 1)
         duplicate = next(
@@ -122,6 +125,7 @@ class ConflictAuditTests(unittest.TestCase):
         ]
         audit = audit_fact_conflicts(facts, max_pairs=3)
         self.assertEqual(audit["pairs_scanned"], 3)
+        self.assertEqual(audit["pairs_total"], 21)
         self.assertTrue(audit["truncated"])
 
 

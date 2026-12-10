@@ -78,6 +78,31 @@ class TUIStartupError(RuntimeError):
     """Raised when the TUI data model cannot open the database safely."""
 
 
+def review_badge(items_shown: int, coverage: dict[str, Any] | None) -> str:
+    """Return the Review tab badge: ``shown/total`` plus a ``partial`` marker.
+
+    ``total`` is the rendered queue plus any pending observation or session
+    lesson rows the item limit could not load.  The pair/fact audit truncation
+    is folded into the same marker so a partial scan is never presented as a
+    complete one.
+    """
+
+    data = coverage or {}
+    pending = data.get("pending") or {}
+    lessons = data.get("lessons") or {}
+    shown = max(0, int(items_shown))
+    unseen = max(
+        0, int(pending.get("total") or 0) - int(pending.get("shown") or 0)
+    )
+    unseen += max(
+        0, int(lessons.get("total") or 0) - int(lessons.get("shown") or 0)
+    )
+    label = f"{shown}/{shown + unseen}"
+    if data.get("partial"):
+        return f"{label} partial"
+    return label
+
+
 class MemoryTUI:
     """Compatibility data model used by the old curses TUI.
 
@@ -153,6 +178,7 @@ class MemoryTUI:
             "stale": 0,
         }
         self.review_queue: dict[str, Any] = {}
+        self.review_coverage: dict[str, Any] = {}
         self.review_loaded = False
         self.review_version = -1
         self.review_error = ""
@@ -653,6 +679,7 @@ class MemoryTUI:
                 self.store,
                 peer_id=self.peer_id,
                 workspace_id=workspace,
+                item_limit=200,
                 **self._read_scope_kwargs(),
             )
         except Exception as exc:
@@ -667,6 +694,7 @@ class MemoryTUI:
                 "stale": 0,
             }
             self.review_queue = {}
+            self.review_coverage = {}
             self.review_loaded = True
             self.review_version = -1
             return self.review_queue
@@ -674,6 +702,7 @@ class MemoryTUI:
         self.review_queue = queue
         self.review_items = list(queue.get("items") or [])
         self.review_counts = dict(queue.get("counts") or {})
+        self.review_coverage = dict(queue.get("coverage") or {})
         self.review_index = min(
             self.review_index, max(0, len(self.review_items) - 1)
         )
