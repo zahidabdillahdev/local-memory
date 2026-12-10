@@ -140,6 +140,73 @@ class ProvenanceCleanupTests(unittest.TestCase):
         self.assertEqual(again["facts_cleared"], 0)
         self.assertEqual(again["observations_cleared"], 0)
 
+    def test_cleanup_detaches_dangling_observation_event(self) -> None:
+        observation = self.store.add_observation("s1", "Observation text")
+        with self.store._conn:
+            self.store._conn.execute(
+                "UPDATE observations SET event_id = ? WHERE id = ?",
+                (999999, int(observation["id"])),
+            )
+        preview = self.store.dangling_provenance_preview()
+        self.assertEqual(preview["observations_events"], 1)
+        health = self.store.database_overview()["health"]
+        self.assertFalse(health["healthy"])
+        self.assertEqual(health["dangling_observation_events"], 1)
+
+        applied = self.store.cleanup_dangling_provenance(dry_run=False)
+        self.assertEqual(applied["observations_events_cleared"], 1)
+        self.assertEqual(
+            self.store.dangling_provenance_preview()["observations_events"], 0
+        )
+        row = self.store._conn.execute(
+            "SELECT event_id FROM observations WHERE id = ?",
+            (int(observation["id"]),),
+        ).fetchone()
+        self.assertIsNone(row["event_id"])
+
+
+class PruneEventsResultShapeTests(unittest.TestCase):
+    def _seed_old_events(self, store: MemoryStore) -> SessionRecall:
+        sessions = SessionRecall(store.db_path, store=store)
+        store.archive_turn(
+            "s-old",
+            "This is an old turn long enough to be indexed.",
+            "Acknowledged with enough text to stay substantive.",
+            turn_id="t-old",
+        )
+        with store._conn:
+            store._conn.execute("UPDATE events SET created_at = ?", (OLD_STAMP,))
+        return sessions
+
+    def test_dry_run_and_applied_report_the_same_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            store = MemoryStore(Path(temp) / "memory.db")
+            sessions = self._seed_old_events(store)
+            try:
+                dry = sessions.prune_events(older_than_days=1, dry_run=True)
+                applied = sessions.prune_events(older_than_days=1)
+                empty_plan = sessions.prune_events()
+                expected = {
+                    "dry_run",
+                    "events_eligible",
+                    "events_deleted",
+                    "facts_unlinked",
+                    "observations_unlinked",
+                }
+                for result in (dry, applied, empty_plan):
+                    self.assertLessEqual(expected, set(result))
+                self.assertTrue(dry["dry_run"])
+                self.assertFalse(applied["dry_run"])
+                self.assertEqual(applied["events_eligible"], dry["events_eligible"])
+                self.assertEqual(applied["events_deleted"], dry["events_eligible"])
+                self.assertFalse(empty_plan["dry_run"])
+                self.assertEqual(empty_plan["events_eligible"], 0)
+                self.assertEqual(empty_plan["facts_unlinked"], 0)
+                self.assertEqual(empty_plan["observations_unlinked"], 0)
+            finally:
+                sessions.close()
+                store.close()
+
 
 class WalHygieneTests(unittest.TestCase):
     def test_connection_caps_wal_size(self) -> None:
@@ -460,6 +527,165 @@ class MaintainCliTests(unittest.TestCase):
             finally:
                 store.close()
             self.assertEqual(remaining, 0)
+
+    def _home_with_old_events(self) -> tempfile.TemporaryDirectory:
+        tempdir = tempfile.TemporaryDirectory()
+        home = Path(tempdir.name)
+        store = MemoryStore(home / "local_memory.db")
+        sessions = SessionRecall(store.db_path, store=store)
+        try:
+            store.archive_turn(
+                "s-old",
+                "This is an old turn long enough to be indexed.",
+                "Acknowledged with enough text to stay substantive.",
+                turn_id="t-old",
+            )
+            with store._conn:
+                store._conn.execute("UPDATE events SET created_at = ?", (OLD_STAMP,))
+        finally:
+            sessions.close()
+            store.close()
+        return tempdir
+
+    def test_maintain_events_applied_human_output(self) -> None:
+        # Regression: the applied human-readable path read ``events_eligible``
+        # directly, but applied prune_events results omitted it, so
+        # ``maintain --events --yes`` raised KeyError after the rows were
+        # already deleted.
+        tempdir = self._home_with_old_events()
+        try:
+            home = Path(tempdir.name)
+            code, out, err = self._run(
+                home, events=True, older_than_days=1, yes=True, json=False
+            )
+            self.assertEqual(code, 0, err)
+            self.assertIn("maintain (applied)", out)
+            self.assertIn("events", out)
+            self.assertIn("deleted", out)
+            store = MemoryStore(home / "local_memory.db")
+            try:
+                remaining = store._conn.execute(
+                    "SELECT COUNT(*) FROM events"
+                ).fetchone()[0]
+            finally:
+                store.close()
+            self.assertEqual(remaining, 0)
+        finally:
+            tempdir.cleanup()
+
+    def test_maintain_events_empty_plan_human_output_does_not_crash(self) -> None:
+        # ``--older-than-days 0 --max-events 0`` takes prune_events' early
+        # "nothing matched" return; it must expose the same reporting keys.
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            store = MemoryStore(home / "local_memory.db")
+            try:
+                store.add_fact("Recent fact that must not be pruned")
+            finally:
+                store.close()
+            code, out, err = self._run(
+                home,
+                events=True,
+                older_than_days=0,
+                max_events=0,
+                json=False,
+            )
+            self.assertEqual(code, 0, err)
+            self.assertIn("maintain (dry-run)", out)
+            self.assertIn("0 eligible", out)
+
+            code, out, _err = self._run(
+                home, events=True, older_than_days=0, max_events=0, json=True
+            )
+            self.assertEqual(code, 0)
+            events = json.loads(out)["actions"]["events"]
+            self.assertTrue(events["dry_run"])
+            self.assertEqual(events["events_eligible"], 0)
+
+    def test_maintain_dry_run_flag_wins_over_yes(self) -> None:
+        # ``--dry-run`` is an explicit "do not write" request; it must not be
+        # overridden by a stray ``--yes`` (the flag used to be ignored).
+        tempdir = self._home_with_jobs()
+        try:
+            home = Path(tempdir.name)
+            code, out, _err = self._run(
+                home,
+                jobs=True,
+                older_than_days=1,
+                keep=1,
+                yes=True,
+                dry_run=True,
+                json=True,
+            )
+            self.assertEqual(code, 0)
+            payload = json.loads(out)
+            self.assertTrue(payload["dry_run"])
+            self.assertEqual(payload["actions"]["jobs"]["deleted"], 0)
+            store = MemoryStore(home / "local_memory.db")
+            try:
+                count = store._conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+            finally:
+                store.close()
+            self.assertEqual(count, 3)
+        finally:
+            tempdir.cleanup()
+
+    def _home_with_dangling_provenance(self) -> tempfile.TemporaryDirectory:
+        tempdir = tempfile.TemporaryDirectory()
+        home = Path(tempdir.name)
+        store = MemoryStore(home / "local_memory.db")
+        try:
+            fact = store.add_fact("Fact with a dangling source event")
+            observation = store.add_observation("s1", "Observation with refs")
+            with store._conn:
+                store._conn.execute(
+                    "UPDATE facts SET source_event_id = 999999 WHERE id = ?",
+                    (int(fact["id"]),),
+                )
+                store._conn.execute(
+                    "UPDATE observations SET event_id = 888888, "
+                    "resolved_fact_id = 777777 WHERE id = ?",
+                    (int(observation["id"]),),
+                )
+        finally:
+            store.close()
+        return tempdir
+
+    def test_maintain_provenance_human_output_reports_all_categories(self) -> None:
+        tempdir = self._home_with_dangling_provenance()
+        try:
+            home = Path(tempdir.name)
+            code, out, err = self._run(home, provenance=True, json=False)
+            self.assertEqual(code, 0, err)
+            self.assertIn("provenance", out)
+            self.assertIn("1 facts", out)
+            self.assertIn("1 observations", out)
+            self.assertIn("1 observation events", out)
+        finally:
+            tempdir.cleanup()
+
+    def test_stats_human_output_reports_all_provenance_categories(self) -> None:
+        tempdir = self._home_with_dangling_provenance()
+        try:
+            home = Path(tempdir.name)
+            out = io.StringIO()
+            with patch("core.cli._home", return_value=home):
+                with redirect_stdout(out):
+                    code = cli_module._stats_overview(
+                        argparse.Namespace(json=False)
+                    )
+            self.assertEqual(code, 0)
+            provenance_lines = [
+                line
+                for line in out.getvalue().splitlines()
+                if line.strip().startswith("provenance")
+            ]
+            self.assertEqual(len(provenance_lines), 1)
+            self.assertIn("1 facts", provenance_lines[0])
+            self.assertIn("1 resolved observations", provenance_lines[0])
+            self.assertIn("1 observation events", provenance_lines[0])
+        finally:
+            tempdir.cleanup()
 
 
 if __name__ == "__main__":

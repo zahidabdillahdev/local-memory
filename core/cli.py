@@ -2347,7 +2347,8 @@ def _stats_overview(args: argparse.Namespace) -> int:
     if "dangling_source_events" in health:
         print(
             f"  provenance    {health['dangling_source_events']} facts, "
-            f"{health['dangling_observation_facts']} resolved observations"
+            f"{health['dangling_observation_facts']} resolved observations, "
+            f"{health.get('dangling_observation_events', 0)} observation events"
         )
     return 0
 
@@ -2642,7 +2643,11 @@ def _maintain(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    apply = bool(getattr(args, "yes", False))
+    # ``--dry-run`` is explicit and wins over ``--yes``: a caller that asked
+    # for a preview must never have rows deleted, even with contradictory flags.
+    apply = bool(getattr(args, "yes", False)) and not bool(
+        getattr(args, "dry_run", False)
+    )
     dry_run = not apply
     older_than_days = max(0, int(getattr(args, "older_than_days", 30)))
     keep = max(0, int(getattr(args, "keep", 1000)))
@@ -2702,9 +2707,15 @@ def _maintain(args: argparse.Namespace) -> int:
         )
     events = report["actions"].get("events")
     if events is not None:
+        # ``events_eligible`` is an estimate of the rows the plan selected; it
+        # is present on every prune_events return path (including the
+        # no-matching-rows early return) so the fallback only guards older data.
+        eligible = int(
+            events.get("events_eligible", events.get("events_deleted", 0))
+        )
         print(
             "  events        "
-            f"{events['events_eligible']} eligible | "
+            f"{eligible} eligible | "
             f"{events['events_deleted']} deleted | "
             f"{events['summaries_created']} summaries created"
             + (
@@ -2718,9 +2729,11 @@ def _maintain(args: argparse.Namespace) -> int:
         print(
             "  provenance    "
             f"{provenance['facts_source_events']} facts, "
-            f"{provenance['observations_resolved_facts']} observations dangling"
+            f"{provenance['observations_resolved_facts']} observations, "
+            f"{provenance['observations_events']} observation events dangling"
             f" | {provenance['facts_cleared']} facts cleared"
             f" | {provenance['observations_cleared']} observations cleared"
+            f" | {provenance['observations_events_cleared']} observation events cleared"
         )
     if dry_run:
         print("  dry run       no rows changed; re-run with --yes to apply")

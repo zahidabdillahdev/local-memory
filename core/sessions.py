@@ -2960,7 +2960,11 @@ class SessionRecall:
                 max_events=max_events,
             )
             if not where:
+                # Nothing matched the plan: report the same keys as the other
+                # return paths so callers can read them without branch checks.
                 return {
+                    "dry_run": bool(dry_run),
+                    "events_eligible": 0,
                     "events_deleted": 0,
                     "age_deleted": 0,
                     "cap_deleted": 0,
@@ -2969,6 +2973,8 @@ class SessionRecall:
                     "summaries_skipped": 0,
                     "skipped_sessions": [],
                     "skipped_events": 0,
+                    "facts_unlinked": 0,
+                    "observations_unlinked": 0,
                     "older_than_days": older_than_days,
                     "max_events": max_events,
                     "cutoff": cutoff,
@@ -3002,6 +3008,8 @@ class SessionRecall:
                 "summaries_required": required,
                 "skipped_sessions": [],
                 "skipped_events": 0,
+                "facts_unlinked": 0,
+                "observations_unlinked": 0,
                 "older_than_days": older_than_days,
                 "max_events": max_events,
                 "cutoff": cutoff,
@@ -3077,6 +3085,8 @@ class SessionRecall:
             max(0, events_deleted - age_deleted) if max_events > 0 else 0
         )
         return {
+            "dry_run": False,
+            "events_eligible": sum(candidates.values()),
             "events_deleted": events_deleted,
             "age_deleted": age_deleted,
             "cap_deleted": cap_deleted,
