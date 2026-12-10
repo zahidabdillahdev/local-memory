@@ -1,6 +1,5 @@
 include plugin.yaml
 include README.zh-CN.md
-include AGENTS.md
 include llms.txt
 include Makefile
 include CHANGELOG.md

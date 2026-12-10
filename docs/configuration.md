@@ -177,10 +177,12 @@ the reason is visible in `trace` and `quality`.
 
 ### Local Hugging Face embeddings
 
-Local models are ungated, open-weight SentenceTransformers checkpoints. The
-model profile supplies the native dimension, context cap, and prompt/prefix
-format. A generic fallback works for arbitrary Hugging Face models, but its
-performance is unverified.
+Most tested local profiles are ungated, open-weight SentenceTransformers
+checkpoints. Gated models such as `google/embeddinggemma-300m` require
+accepting the license on Hugging Face and predownloading the weights before
+they can load offline. The model profile supplies the native dimension,
+context cap, and prompt/prefix format. A generic fallback works for arbitrary
+Hugging Face models, but its performance is unverified.
 
 ```bash
 hermes local-memory setup --embedding=huggingface \

@@ -219,21 +219,21 @@ class BrandingTests(unittest.TestCase):
         self.assertIn("assets/trace-preview.svg", readme)
         self.assertIn("## Inspectable by Design", readme)
         self.assertIn("llms.txt", readme)
-        self.assertIn("AGENTS.md", readme)
+        self.assertIn("CONTRIBUTING.md", readme)
         self.assertIn("docs/RECIPES.md", readme)
         self.assertIn("Using an AI Agent?", readme)
         for asset in (
             "assets/tui-preview.svg",
             "assets/trace-preview.svg",
             "llms.txt",
-            "AGENTS.md",
+            "CONTRIBUTING.md",
             "docs/RECIPES.md",
         ):
             self.assertTrue((ROOT / asset).is_file(), asset)
 
     def test_agent_onboarding_docs_are_present_and_safe(self) -> None:
         llms = (ROOT / "llms.txt").read_text(encoding="utf-8")
-        agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        contributing = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
         recipes = (ROOT / "docs" / "RECIPES.md").read_text(encoding="utf-8")
 
         self.assertIn("If you are an AI agent", llms)
@@ -243,11 +243,12 @@ class BrandingTests(unittest.TestCase):
         self.assertIn("doctor --json", llms)
         self.assertIn("$OPENROUTER_API_KEY", llms)
 
-        self.assertIn("Seven default agent tools", agents)
-        self.assertIn("Zero-LLM deterministic hot path", agents)
-        self.assertIn("v18 -> v19 -> v20 -> v21", agents)
-        self.assertIn("ruff check .", agents)
-        self.assertIn("hermes plugins validate .", agents)
+        self.assertIn("Seven default agent tools", contributing)
+        self.assertIn("Zero-LLM deterministic hot path", contributing)
+        self.assertIn("v18 -> v19 -> v20 -> v21", contributing)
+        self.assertIn("ruff check .", contributing)
+        self.assertIn("hermes plugins validate .", contributing)
+        self.assertFalse((ROOT / "AGENTS.md").exists())
 
         for heading in (
             "## 1. 100% Offline Zero-Download",
@@ -268,7 +269,7 @@ class BrandingTests(unittest.TestCase):
         ):
             self.assertIn(provider, recipes)
             self.assertIn(provider, llms)
-        for recipe in (llms, agents, recipes):
+        for recipe in (llms, contributing, recipes):
             user_root = "/" + "Users/"
             self.assertNotIn(user_root, recipe)
             self.assertNotIn("-----" + "BEGIN", recipe)
@@ -297,7 +298,6 @@ class BrandingTests(unittest.TestCase):
             "README.md",
             "README.zh-CN.md",
             "llms.txt",
-            "AGENTS.md",
             "CONTRIBUTING.md",
             "docs/RECIPES.md",
         ):

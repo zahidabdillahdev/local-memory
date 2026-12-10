@@ -61,7 +61,7 @@ for `doctor` output, and agent safety rules. Copy-paste prompt:
 > semantic recall.
 
 - [llms.txt](llms.txt) — agent onboarding: modes, commands, verification, troubleshooting, safety.
-- [AGENTS.md](AGENTS.md) — repository invariants and commands for coding agents.
+- [CONTRIBUTING.md](CONTRIBUTING.md) - repository invariants and required commands for changing the repo.
 - [docs/RECIPES.md](docs/RECIPES.md) — copy-paste recipes for offline FTS5, Ollama, BYOK cloud, subagent/cron isolation, and Git/dotfiles sync.
 
 ## Quick Install (Hermes Users)
@@ -110,7 +110,7 @@ history, and links.
 
 ### Optional: local Hugging Face embeddings
 
-`local-memory` supports ungated, open-weight SentenceTransformers models. The
+`local-memory` supports open-weight SentenceTransformers models. The
 model profile supplies the native vector width, context cap, and query/document
 prompt or prefix; dimensions can be reduced only for MRL-capable profiles.
 
@@ -427,7 +427,7 @@ JSON and human output:
 
 ## Contributing
 
-1. Read [AGENTS.md](AGENTS.md) for repository invariants and required commands.
+1. Read [CONTRIBUTING.md](CONTRIBUTING.md) for repository invariants, required commands, testing rules, and change guidelines.
 2. Work in a temp checkout/venv; never point tests at `~/.hermes`.
 3. Run `ruff check .`, `python -m unittest discover -s tests`, `pytest -c tests/pytest.ini tests/`, and `python tui.py --smoke-test`.
 4. Release/packaging changes additionally run `python -m build` and a clean-venv wheel smoke install.

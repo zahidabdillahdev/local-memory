@@ -6,6 +6,14 @@ independent of the package version and is called out explicitly.
 
 ## [Unreleased]
 
+### Documentation
+
+- Moved the repository invariants, required commands, testing rules, and change
+  guidelines from `AGENTS.md` into `CONTRIBUTING.md`, and removed `AGENTS.md`.
+  `llms.txt` is now the single agent onboarding path for installing and using
+  the plugin, while `CONTRIBUTING.md` is the source of truth for changing the
+  repository.
+
 ### Local embeddings
 
 - Added a tested `google/embeddinggemma-300m` profile: 768 dimensions,

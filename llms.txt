@@ -197,5 +197,5 @@ hermes local-memory doctor --fix-orphans              # explicit orphan event_ch
 ```
 
 Full docs: `README.md`, `docs/RECIPES.md`, `docs/configuration.md`,
-`docs/COMPATIBILITY.md`, `SECURITY.md`. Repository rules: `AGENTS.md` (agent
-invariants) and `CONTRIBUTING.md` (contributor checklist).
+`docs/COMPATIBILITY.md`, `SECURITY.md`. Repository rules: `CONTRIBUTING.md`
+(repository invariants, required commands, and testing rules).

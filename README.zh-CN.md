@@ -59,7 +59,7 @@
 > 否则优先使用零下载的 FTS5 模式。
 
 - [llms.txt](llms.txt) —— Agent 安装指导：模式、命令、验证、排错与安全。
-- [AGENTS.md](AGENTS.md) —— 仓库不变量及编码 Agent 所需命令。
+- [CONTRIBUTING.md](CONTRIBUTING.md) —— 仓库不变量及编码 Agent 所需命令。
 - [docs/RECIPES.md](docs/RECIPES.md) —— 离线 FTS5、Ollama、BYOK 云服务、子 Agent/定时任务
   隔离和 Git/dotfiles 同步的可复制配方。
 
@@ -354,7 +354,7 @@ Hermes Desktop 生命周期守卫等宿主会扫描命令和引用脚本中的�
 
 ## 贡献
 
-1. 阅读 [AGENTS.md](AGENTS.md) 了解仓库不变量和必需命令。
+1. 阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 了解仓库不变量、必需命令和测试规则。
 2. 使用临时检出/虚拟环境；绝不要让测试指向 `~/.hermes`。
 3. 运行 `ruff check .`、`python -m unittest discover -s tests`、`pytest -c tests/pytest.ini tests/`
    和 `python tui.py --smoke-test`。
