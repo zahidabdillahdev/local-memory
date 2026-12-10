@@ -418,7 +418,7 @@ class MemoryTUIApp(App[None]):
 
     def _apply_initial_snapshot(self) -> None:
         self._sync_preview_budget()
-        search = self.query_one("#search", Input)
+        search = self._main_query("#search", Input)
         if search.value != self.model.query:
             self.model.query = search.value
             self._search_dirty = True
@@ -427,7 +427,7 @@ class MemoryTUIApp(App[None]):
             self._search_dirty = False
         self._render_snapshot()
         self._set_status(self._startup_notice or self.model.message)
-        active = self.query_one("#tabs", TabbedContent).active
+        active = self._main_query("#tabs", TabbedContent).active
         if active == "review" or self._review_requested:
             self._ensure_review_panel()
         if active == "context" or self._preview_requested:
@@ -451,7 +451,9 @@ class MemoryTUIApp(App[None]):
         self._exit_message = f"local-memory tui: {message}"
         self._set_status(f"Error: {message}")
         try:
-            self.query_one("#context-bar", Static).update(f" Error: {message}")
+            self._main_query("#context-bar", Static).update(
+                f" Error: {message}"
+            )
         except Exception:
             pass
         splash = self._splash_screen
@@ -491,7 +493,7 @@ class MemoryTUIApp(App[None]):
 
     def _sync_preview_budget(self) -> None:
         try:
-            budget = self.query_one("#preview-budget", Input)
+            budget = self._main_query("#preview-budget", Input)
         except Exception:
             return
         configured = self.model.config.get(
@@ -575,18 +577,33 @@ class MemoryTUIApp(App[None]):
             f"query: {self.model.query or '-'}"
         )
 
+    def _main_screen(self) -> Any:
+        """Return the workspace screen even when a splash or modal is active."""
+
+        try:
+            return self.screen_stack[0]
+        except Exception:
+            return self.screen
+
+    def _main_query(self, selector: Any, expect_type: Any = None) -> Any:
+        """Query workspace widgets; older Textual is scoped to the active screen."""
+
+        screen = self._main_screen()
+        if expect_type is None:
+            return screen.query_one(selector)
+        return screen.query_one(selector, expect_type)
+
     def _set_status(self, message: str) -> None:
         """Update the status line when it is reachable.
 
         Older Textual routes ``App.query_one`` through the active screen, so a
         modal (e.g. the Trace inspector with a pending feedback callback) can
-        make the status line unreachable; the notification and model message
-        still report the result.
+        make the status line unreachable; the workspace query keeps it updated.
         """
 
         self._health_status_pending = message == "Refreshing health..."
         try:
-            self.query_one("#status-line", Static).update(message or "")
+            self._main_query("#status-line", Static).update(message or "")
         except Exception:
             pass
 
@@ -604,7 +621,7 @@ class MemoryTUIApp(App[None]):
 
     def _render_health_report(self) -> None:
         try:
-            view = self.query_one("#health-view", DetailPane)
+            view = self._main_query("#health-view", DetailPane)
         except Exception:
             return
         if self._health_error:
@@ -676,19 +693,19 @@ class MemoryTUIApp(App[None]):
     def _render_snapshot(self) -> None:
         """Repaint every cached row; used after loads and mutations only."""
 
-        self.query_one("#context-bar", Static).update(self._context_text())
-        self.query_one(ScopeList).show_scopes(
+        self._main_query("#context-bar", Static).update(self._context_text())
+        self._main_query(ScopeList).show_scopes(
             self.model.scopes, self.model.scope_index
         )
 
-        facts = self.query_one(FactTable)
+        facts = self._main_query(FactTable)
         facts.show_facts(self.model.fact_rows)
         if self.model.fact_rows:
             facts.move_cursor(
                 row=min(self.model.fact_index, len(self.model.fact_rows) - 1)
             )
 
-        sessions = self.query_one(SessionTable)
+        sessions = self._main_query(SessionTable)
         sessions.show_sessions(self.model.session_rows)
         if self.model.session_rows:
             sessions.move_cursor(
@@ -698,7 +715,7 @@ class MemoryTUIApp(App[None]):
                 )
             )
 
-        pending = self.query_one(PendingTable)
+        pending = self._main_query(PendingTable)
         pending.show_pending(self.model.pending_rows)
         if self.model.pending_rows:
             pending.move_cursor(
@@ -708,7 +725,7 @@ class MemoryTUIApp(App[None]):
                 )
             )
 
-        trash = self.query_one(TrashTable)
+        trash = self._main_query(TrashTable)
         trash.show_trash(self.model.trash_rows)
         if self.model.trash_rows:
             trash.move_cursor(
@@ -725,7 +742,7 @@ class MemoryTUIApp(App[None]):
         """Update the review/trash counts only when they actually changed."""
 
         try:
-            tabs = self.query_one("#tabs", TabbedContent)
+            tabs = self._main_query("#tabs", TabbedContent)
         except Exception:
             return
         review_count = int(self.model.review_counts.get("total", 0) or 0)
@@ -739,21 +756,21 @@ class MemoryTUIApp(App[None]):
             trash_tab.label = trash_label
 
     def _update_details(self) -> None:
-        self.query_one("#review-detail", DetailPane).show_review(
+        self._main_query("#review-detail", DetailPane).show_review(
             self.model.selected_review()
         )
-        self.query_one("#fact-detail", DetailPane).show_fact(
+        self._main_query("#fact-detail", DetailPane).show_fact(
             self.model.selected_fact(),
             show_links=self._fact_show_links,
             show_outcomes=self._fact_show_outcomes,
         )
-        self.query_one("#session-detail", DetailPane).show_session(
+        self._main_query("#session-detail", DetailPane).show_session(
             self.model.selected_session()
         )
-        self.query_one("#pending-detail", DetailPane).show_pending(
+        self._main_query("#pending-detail", DetailPane).show_pending(
             self.model.selected_pending()
         )
-        self.query_one("#trash-detail", DetailPane).show_trash_item(
+        self._main_query("#trash-detail", DetailPane).show_trash_item(
             self.model.selected_trash()
         )
 
@@ -781,7 +798,7 @@ class MemoryTUIApp(App[None]):
 
     def _render_review_panel(self) -> None:
         try:
-            review = self.query_one(ReviewTable)
+            review = self._main_query(ReviewTable)
         except Exception:
             return
         review.show_review(self.model.review_items)
@@ -792,7 +809,7 @@ class MemoryTUIApp(App[None]):
                     len(self.model.review_items) - 1,
                 )
             )
-        self.query_one("#review-detail", DetailPane).show_review(
+        self._main_query("#review-detail", DetailPane).show_review(
             self.model.selected_review()
         )
         self._update_tab_badges()
@@ -848,8 +865,8 @@ class MemoryTUIApp(App[None]):
 
     # -- context preview --------------------------------------------------
     def _read_preview_inputs(self) -> tuple[str, int | None] | None:
-        query = self.query_one("#preview-query", Input).value
-        raw_budget = self.query_one("#preview-budget", Input).value.strip()
+        query = self._main_query("#preview-query", Input).value
+        raw_budget = self._main_query("#preview-budget", Input).value.strip()
         budget: int | None = None
         if raw_budget:
             try:
@@ -865,7 +882,7 @@ class MemoryTUIApp(App[None]):
     def _start_preview(self, query: str, budget: int | None) -> None:
         self._preview_loading = True
         self._preview_request_key = (query, budget)
-        self.query_one("#preview-output", Static).update("Building preview...")
+        self._main_query("#preview-output", Static).update("Building preview...")
         self._set_status("Building context preview")
         self.run_worker(
             lambda: self.model.preview_snapshot(query, budget=budget),
@@ -939,29 +956,29 @@ class MemoryTUIApp(App[None]):
         row = max(0, int(getattr(event, "cursor_row", 0) or 0))
         if table_id == "review-table":
             self.model.review_index = row
-            self.query_one("#review-detail", DetailPane).show_review(
+            self._main_query("#review-detail", DetailPane).show_review(
                 self.model.selected_review()
             )
         elif table_id == "facts-table":
             self.model.fact_index = row
-            self.query_one("#fact-detail", DetailPane).show_fact(
+            self._main_query("#fact-detail", DetailPane).show_fact(
                 self.model.selected_fact(),
                 show_links=self._fact_show_links,
                 show_outcomes=self._fact_show_outcomes,
             )
         elif table_id == "sessions-table":
             self.model.session_index = row
-            self.query_one("#session-detail", DetailPane).show_session(
+            self._main_query("#session-detail", DetailPane).show_session(
                 self.model.selected_session()
             )
         elif table_id == "pending-table":
             self.model.pending_index = row
-            self.query_one("#pending-detail", DetailPane).show_pending(
+            self._main_query("#pending-detail", DetailPane).show_pending(
                 self.model.selected_pending()
             )
         elif table_id == "trash-table":
             self.model.trash_index = row
-            self.query_one("#trash-detail", DetailPane).show_trash_item(
+            self._main_query("#trash-detail", DetailPane).show_trash_item(
                 self.model.selected_trash()
             )
 
@@ -993,7 +1010,7 @@ class MemoryTUIApp(App[None]):
         self.model.trash = tab == "trash"
         if tab != "trash":
             self._last_non_trash_tab = tab
-        self.query_one("#context-bar", Static).update(self._context_text())
+        self._main_query("#context-bar", Static).update(self._context_text())
         if not self._snapshot_ready:
             if tab == "review":
                 self._review_requested = True
@@ -1196,7 +1213,7 @@ class MemoryTUIApp(App[None]):
             from ..core.preview import format_preview
         except ImportError:
             from core.preview import format_preview
-        output = self.query_one("#preview-output", Static)
+        output = self._main_query("#preview-output", Static)
         width = max(50, int(getattr(self.size, "width", 100)) - 4)
         output.update(format_preview(payload, width=width, color=False))
 
@@ -1233,7 +1250,7 @@ class MemoryTUIApp(App[None]):
             self._doctor_requested = True
             return
         self._doctor_running = True
-        self.query_one(DoctorPane).show_loading()
+        self._main_query(DoctorPane).show_loading()
 
         def work() -> Any:
             return self.model.doctor_snapshot()
@@ -1329,7 +1346,7 @@ class MemoryTUIApp(App[None]):
         if not self._snapshot_ready:
             return
         try:
-            pane = self.query_one(DoctorPane)
+            pane = self._main_query(DoctorPane)
         except Exception:
             return
         if self._doctor_error:

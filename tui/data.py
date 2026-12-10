@@ -211,7 +211,6 @@ class MemoryTUI:
                         f"cannot open local-memory database "
                         f"{self.db_path}: {exc}"
                     ) from exc
-                self._loaded = True
                 self.refresh()
                 if (
                     self._load_review_default
@@ -219,9 +218,11 @@ class MemoryTUI:
                     else bool(load_review)
                 ):
                     self.load_review(force=True)
+                # Publish only after the first snapshot is complete; other
+                # threads block on the load lock until then.
+                self._loaded = True
             finally:
                 self._loading_thread = None
-
     def ensure_loaded(self) -> None:
         """Load a deferred model immediately when it is still empty."""
 
