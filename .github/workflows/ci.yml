@@ -58,6 +58,7 @@ jobs:
           test_audit_fixes_v119.py::SchemaAndLinkHistoryTests::test_v18_to_v19_rebuild_adds_partial_index_and_preserves_rows
           test_v119_migration.py::SchemaV21MigrationTests
           test_v119_migration.py::SchemaChainV18ToV21Tests
+          test_migrations.py::SchemaV22TriggerMigrationTests
 
   textual-minimum:
     name: textual-0.86.3
