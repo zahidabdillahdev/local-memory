@@ -258,6 +258,36 @@ class TUITests(unittest.TestCase):
             finally:
                 model.close()
 
+    def test_health_snapshot_caches_expensive_probes(self) -> None:
+        from tui.data import MemoryTUI
+
+        with tempfile.TemporaryDirectory(prefix="lm-tui-health-cache-") as tmp:
+            db_path = Path(tmp) / "tui.db"
+            store = MemoryStore(db_path)
+            store.close()
+            model = MemoryTUI(db_path)
+            try:
+                with mock.patch.object(
+                    model.store, "quick_check", return_value="ok"
+                ) as quick, mock.patch(
+                    "tui.data.backup_status", return_value={"ok": True}
+                ) as backup:
+                    model.health_snapshot()
+                    model.health_snapshot()
+                self.assertEqual(quick.call_count, 1)
+                self.assertEqual(backup.call_count, 1)
+                model._health_cache = {}
+                with mock.patch.object(
+                    model.store, "quick_check", return_value="ok"
+                ) as quick_again, mock.patch(
+                    "tui.data.backup_status", return_value={"ok": True}
+                ) as backup_again:
+                    model.health_snapshot()
+                self.assertEqual(quick_again.call_count, 1)
+                self.assertEqual(backup_again.call_count, 1)
+            finally:
+                model.close()
+
     def test_soft_delete_and_undo(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lm-tui-") as tmp:
             store = MemoryStore(Path(tmp) / "tui.db")

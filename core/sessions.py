@@ -2726,6 +2726,50 @@ class SessionRecall:
             events_deleted = _delete_rows(
                 self._conn, "events", "session_id = ?", (sid,)
             )
+            # Purged events/facts leave provenance references behind on rows
+            # that intentionally survive the purge (facts keep durable text;
+            # observations keep their audit trail).  Detach only the dangling
+            # pointers so lineage/reporting stays coherent.
+            facts_unlinked = max(
+                0,
+                int(
+                    self._conn.execute(
+                        "UPDATE facts SET source_event_id = NULL, updated_at = ? "
+                        "WHERE source_event_id IS NOT NULL AND NOT EXISTS ("
+                        "SELECT 1 FROM events e "
+                        "WHERE e.id = facts.source_event_id)",
+                        (utc_now(),),
+                    ).rowcount
+                    or 0
+                ),
+            )
+            observations_unlinked = max(
+                0,
+                int(
+                    self._conn.execute(
+                        "UPDATE observations SET event_id = NULL, updated_at = ? "
+                        "WHERE event_id IS NOT NULL AND NOT EXISTS ("
+                        "SELECT 1 FROM events e "
+                        "WHERE e.id = observations.event_id)",
+                        (utc_now(),),
+                    ).rowcount
+                    or 0
+                ),
+            )
+            resolved_unlinked = max(
+                0,
+                int(
+                    self._conn.execute(
+                        "UPDATE observations SET resolved_fact_id = NULL, "
+                        "updated_at = ? WHERE resolved_fact_id IS NOT NULL "
+                        "AND NOT EXISTS (SELECT 1 FROM facts f "
+                        "WHERE f.id = observations.resolved_fact_id)",
+                        (utc_now(),),
+                    ).rowcount
+                    or 0
+                ),
+            )
+            facts_unlinked += resolved_unlinked
 
         # Outside the transaction: report database-wide FK violations (the
         # only declared FK is event_chunks.event_id -> events.id).
@@ -2761,6 +2805,8 @@ class SessionRecall:
             "fact_outcomes_deleted": fact_outcomes_deleted,
             "retrieval_feedback_deleted": retrieval_feedback_deleted,
             "linked_facts": int(preview.get("linked_facts") or 0),
+            "facts_unlinked": facts_unlinked,
+            "observations_unlinked": observations_unlinked,
             "orphans": orphans,
         }
 
@@ -3000,6 +3046,32 @@ class SessionRecall:
                 delete_params.extend(sorted(skipped))
             cursor = self._conn.execute(delete_sql, delete_params)
             events_deleted = max(0, int(cursor.rowcount))
+            facts_unlinked = max(
+                0,
+                int(
+                    self._conn.execute(
+                        "UPDATE facts SET source_event_id = NULL, updated_at = ? "
+                        "WHERE source_event_id IS NOT NULL AND NOT EXISTS ("
+                        "SELECT 1 FROM events e "
+                        "WHERE e.id = facts.source_event_id)",
+                        (utc_now(),),
+                    ).rowcount
+                    or 0
+                ),
+            )
+            observations_unlinked = max(
+                0,
+                int(
+                    self._conn.execute(
+                        "UPDATE observations SET event_id = NULL, updated_at = ? "
+                        "WHERE event_id IS NOT NULL AND NOT EXISTS ("
+                        "SELECT 1 FROM events e "
+                        "WHERE e.id = observations.event_id)",
+                        (utc_now(),),
+                    ).rowcount
+                    or 0
+                ),
+            )
         age_deleted = min(events_deleted, age_candidate) if older_than_days > 0 else 0
         cap_deleted = (
             max(0, events_deleted - age_deleted) if max_events > 0 else 0
@@ -3017,6 +3089,8 @@ class SessionRecall:
             "max_events": max_events,
             "cutoff": cutoff,
             "cap_event_id": cap_event_id,
+            "facts_unlinked": facts_unlinked,
+            "observations_unlinked": observations_unlinked,
         }
 
     # -- backfill ----------------------------------------------------------

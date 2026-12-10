@@ -303,6 +303,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "llm_duplicate_similarity": 0.8,
     "mem0_resolution_enabled": True,
     "job_poll_interval": 1.0,
+    "job_idle_max_interval": 15.0,
     "job_lease_seconds": 300,
     "job_stale_after_seconds": 900,
     "job_heartbeat_seconds": 30,
@@ -757,6 +758,13 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
         )
     except (TypeError, ValueError):
         result["job_poll_interval"] = 1.0
+    try:
+        result["job_idle_max_interval"] = max(
+            result["job_poll_interval"],
+            min(300.0, float(config.get("job_idle_max_interval", 15.0))),
+        )
+    except (TypeError, ValueError):
+        result["job_idle_max_interval"] = max(15.0, result["job_poll_interval"])
     for key, default, low, high in (
         ("job_lease_seconds", 300, 10, 3600),
         ("job_stale_after_seconds", 900, 30, 86400),

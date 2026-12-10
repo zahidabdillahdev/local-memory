@@ -648,6 +648,9 @@ class LocalMemoryProvider(MemoryProvider):
             self._job_worker = JobWorker(
                 self._store,
                 poll_interval=float(self._config.get("job_poll_interval", 1.0)),
+                idle_max_interval=float(
+                    self._config.get("job_idle_max_interval", 15.0)
+                ),
                 lease_seconds=float(
                     self._config.get("job_lease_seconds", 300)
                 ),
@@ -2074,6 +2077,10 @@ class LocalMemoryProvider(MemoryProvider):
             )
         self._maybe_backup()
         self._maybe_prune()
+        try:
+            store.wal_checkpoint("PASSIVE")
+        except Exception as exc:
+            logger.debug("local-memory: maintenance WAL checkpoint skipped: %s", exc)
         hours = max(1.0, float(self._config.get("backup_interval_hours", 24)))
         if not store.has_queued_job("maintenance"):
             next_at = (

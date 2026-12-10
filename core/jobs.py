@@ -34,9 +34,19 @@ class JobWorker:
         lease_seconds: float = 300.0,
         stale_after_seconds: float = 900.0,
         heartbeat_interval: float | None = None,
+        idle_max_interval: float | None = None,
     ) -> None:
         self._store = store
         self._poll_interval = max(0.05, float(poll_interval))
+        self._idle_max_interval = max(
+            self._poll_interval,
+            float(
+                idle_max_interval
+                if idle_max_interval is not None
+                else max(self._poll_interval * 15.0, 15.0)
+            ),
+        )
+        self._idle_wait = self._poll_interval
         self._kinds = kinds
         self._lease_seconds = max(5.0, float(lease_seconds))
         self._stale_after_seconds = max(1.0, float(stale_after_seconds))
@@ -163,6 +173,18 @@ class JobWorker:
                 heartbeat_thread.join(timeout=1.0)
         return True
 
+    def _next_idle_wait(self, worked: bool) -> float:
+        """Exponential idle backoff; a claimed job resets the base poll."""
+
+        if worked:
+            self._idle_wait = self._poll_interval
+        else:
+            self._idle_wait = min(
+                self._idle_max_interval,
+                max(self._poll_interval, self._idle_wait * 2.0),
+            )
+        return self._idle_wait
+
     def run_forever(self) -> None:
         while not self._stop.is_set():
             did_work = False
@@ -170,8 +192,9 @@ class JobWorker:
                 did_work = self.run_once()
             except Exception:
                 logger.warning("local-memory: job worker loop failed", exc_info=True)
+            wait = self._next_idle_wait(bool(did_work))
             if not did_work:
-                self._stop.wait(self._poll_interval)
+                self._stop.wait(wait)
 
     def start(self) -> None:
         if self.running:

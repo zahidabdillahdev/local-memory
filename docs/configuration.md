@@ -343,6 +343,11 @@ hermes local-memory maintain --events --older-than-days 90 --max-events 50000 --
 The same command previews or applies `--jobs` retention (finished job rows only,
 newest `--keep` preserved) and `--provenance` cleanup (nulls provenance refs
 whose fact/event was purged). Nothing is deleted unless `--yes` is passed.
+Background overhead is bounded too: WAL connections cap the `-wal` sidecar
+with a 500-page autocheckpoint and a 2 MiB `journal_size_limit`, the
+maintenance job runs a passive checkpoint, and the job worker backs off from
+`job_poll_interval` (default `1.0` s) to `job_idle_max_interval` (default `15`
+s) while the queue is idle.
 
 New backups are written with mode `0600` and a `<backup>.db.sha256` checksum
 sidecar. `hermes local-memory backup --force` returns the digest and checksum

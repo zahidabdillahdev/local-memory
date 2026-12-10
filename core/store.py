@@ -137,6 +137,15 @@ def _execute_script(conn: sqlite3.Connection, script: str) -> None:
         conn.execute(remainder)
 
 
+# Disk hygiene for a local single-file store: cap the WAL so a busy session
+# cannot leave a multi-megabyte sidecar behind.  Checkpointing every 500 pages
+# (~2 MB) keeps the WAL bounded while NORMAL synchronous mode keeps the extra
+# checkpoint cheap; journal_size_limit then trims the file after each
+# checkpoint instead of leaving it at its high-water mark.
+WAL_AUTOCHECKPOINT_PAGES = 500
+WAL_JOURNAL_SIZE_LIMIT_BYTES = 2 * 1024 * 1024
+
+
 def configure_connection(
     conn: sqlite3.Connection,
     *,
@@ -162,6 +171,13 @@ def configure_connection(
                 raise
             time.sleep(0.05)
     conn.execute("PRAGMA synchronous=NORMAL")
+    try:
+        conn.execute(f"PRAGMA wal_autocheckpoint={WAL_AUTOCHECKPOINT_PAGES}")
+        conn.execute(
+            f"PRAGMA journal_size_limit={WAL_JOURNAL_SIZE_LIMIT_BYTES}"
+        )
+    except sqlite3.Error:
+        pass
     # Zero freed pages so a hard purge does not leave recoverable plaintext.
     # This is connection-wide and safe for a small local store.
     conn.execute("PRAGMA secure_delete=ON")
@@ -4314,6 +4330,7 @@ class MemoryStore:
             facts_rows = int(
                 self._conn.execute("SELECT COUNT(*) AS n FROM facts").fetchone()["n"]
             )
+            provenance = self.dangling_provenance_preview()
             fts_missing_rows, fts_orphan_rows = self._fts_identity_counts()
             # External-content FTS5 tables derive COUNT(*) from the source
             # table, so compare the actual indexed-document shadow table when
@@ -4393,6 +4410,11 @@ class MemoryStore:
                 "fts_row_mismatch": fts_row_mismatch,
                 "fts_missing_rows": fts_missing_rows,
                 "fts_orphan_rows": fts_orphan_rows,
+                "dangling_source_events": provenance["facts_source_events"],
+                "dangling_observation_facts": provenance[
+                    "observations_resolved_facts"
+                ],
+                "dangling_observation_events": provenance["observations_events"],
                 "facts_rows": facts_rows,
                 "fts_rows": fts_rows,
                 "healthy": all(
@@ -4402,9 +4424,31 @@ class MemoryStore:
                         dangling_links,
                         duplicate_active_facts,
                         fts_row_mismatch,
+                        provenance["facts_source_events"],
+                        provenance["observations_resolved_facts"],
+                        provenance["observations_events"],
                     )
                 ),
             },
+        }
+
+    def wal_checkpoint(self, mode: str = "PASSIVE") -> dict[str, Any]:
+        """Best-effort WAL checkpoint for maintenance jobs and diagnostics."""
+
+        normalized = str(mode or "PASSIVE").strip().upper()
+        if normalized not in {"PASSIVE", "FULL", "RESTART", "TRUNCATE"}:
+            normalized = "PASSIVE"
+        with self._lock:
+            row = self._conn.execute(
+                f"PRAGMA wal_checkpoint({normalized})"
+            ).fetchone()
+        if row is None:
+            return {"mode": normalized, "busy": 0, "log": 0, "checkpointed": 0}
+        return {
+            "mode": normalized,
+            "busy": int(row[0] or 0),
+            "log": int(row[1] or 0),
+            "checkpointed": int(row[2] or 0),
         }
 
     def compact_database(
@@ -5173,9 +5217,17 @@ class MemoryStore:
                     "SELECT 1 FROM facts f WHERE f.id = o.resolved_fact_id)"
                 ).fetchone()["n"]
             )
+            observation_events = int(
+                self._conn.execute(
+                    "SELECT COUNT(*) AS n FROM observations o "
+                    "WHERE o.event_id IS NOT NULL AND NOT EXISTS ("
+                    "SELECT 1 FROM events e WHERE e.id = o.event_id)"
+                ).fetchone()["n"]
+            )
         return {
             "facts_source_events": facts,
             "observations_resolved_facts": observations,
+            "observations_events": observation_events,
         }
 
     def cleanup_dangling_provenance(
@@ -5193,6 +5245,7 @@ class MemoryStore:
             **preview,
             "facts_cleared": 0,
             "observations_cleared": 0,
+            "observations_events_cleared": 0,
         }
         if dry_run:
             return report
@@ -5211,6 +5264,15 @@ class MemoryStore:
                 (utc_now(),),
             )
             report["observations_cleared"] = max(0, int(cursor.rowcount or 0))
+            cursor = self._conn.execute(
+                "UPDATE observations SET event_id = NULL, updated_at = ? "
+                "WHERE event_id IS NOT NULL AND NOT EXISTS ("
+                "SELECT 1 FROM events e WHERE e.id = observations.event_id)",
+                (utc_now(),),
+            )
+            report["observations_events_cleared"] = max(
+                0, int(cursor.rowcount or 0)
+            )
         return report
 
     def get_job(self, job_id: int) -> dict[str, Any] | None:
@@ -8986,6 +9048,7 @@ class ReadOnlyStore:
     count_session_learnings = MemoryStore.count_session_learnings
     feedback_summary = MemoryStore.feedback_summary
     conflict_resolutions_for_fact = MemoryStore.conflict_resolutions_for_fact
+    dangling_provenance_preview = MemoryStore.dangling_provenance_preview
 
     def close(self) -> None:
         self._conn.close()

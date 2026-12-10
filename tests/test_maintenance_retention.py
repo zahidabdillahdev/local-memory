@@ -17,7 +17,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import core.cli as cli_module
 from core.cli import _maintain
 from core.sessions import SessionRecall
-from core.store import MemoryStore
+from core.store import (
+    WAL_AUTOCHECKPOINT_PAGES,
+    WAL_JOURNAL_SIZE_LIMIT_BYTES,
+    MemoryStore,
+)
 
 OLD_STAMP = "2020-01-01T00:00:00+00:00"
 
@@ -126,11 +130,166 @@ class ProvenanceCleanupTests(unittest.TestCase):
         self.assertEqual(applied["observations_cleared"], 1)
         self.assertEqual(
             self.store.dangling_provenance_preview(),
-            {"facts_source_events": 0, "observations_resolved_facts": 0},
+            {
+                "facts_source_events": 0,
+                "observations_resolved_facts": 0,
+                "observations_events": 0,
+            },
         )
         again = self.store.cleanup_dangling_provenance(dry_run=False)
         self.assertEqual(again["facts_cleared"], 0)
         self.assertEqual(again["observations_cleared"], 0)
+
+
+class WalHygieneTests(unittest.TestCase):
+    def test_connection_caps_wal_size(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            store = MemoryStore(Path(temp) / "memory.db")
+            try:
+                self.assertEqual(
+                    int(
+                        store._conn.execute(
+                            "PRAGMA journal_size_limit"
+                        ).fetchone()[0]
+                    ),
+                    WAL_JOURNAL_SIZE_LIMIT_BYTES,
+                )
+                self.assertEqual(
+                    int(
+                        store._conn.execute(
+                            "PRAGMA wal_autocheckpoint"
+                        ).fetchone()[0]
+                    ),
+                    WAL_AUTOCHECKPOINT_PAGES,
+                )
+                for index in range(80):
+                    store.add_fact(
+                        f"Fat payload fact {index} " + "x" * 4000,
+                        category="general",
+                    )
+                checkpoint = store.wal_checkpoint("PASSIVE")
+                self.assertEqual(checkpoint["mode"], "PASSIVE")
+                wal_path = Path(str(store.db_path) + "-wal")
+                if wal_path.exists():
+                    self.assertLessEqual(
+                        wal_path.stat().st_size,
+                        WAL_JOURNAL_SIZE_LIMIT_BYTES,
+                    )
+            finally:
+                store.close()
+
+    def test_wal_checkpoint_rejects_unknown_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            store = MemoryStore(Path(temp) / "memory.db")
+            try:
+                self.assertEqual(
+                    store.wal_checkpoint("nonsense")["mode"], "PASSIVE"
+                )
+            finally:
+                store.close()
+
+
+class ProvenanceHealthAndPurgeTests(unittest.TestCase):
+    def test_overview_reports_dangling_provenance(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            store = MemoryStore(Path(temp) / "memory.db")
+            try:
+                fact = store.add_fact("The API port is 8080", category="tool")
+                with store._conn:
+                    store._conn.execute(
+                        "UPDATE facts SET source_event_id = 999999 WHERE id = ?",
+                        (int(fact["id"]),),
+                    )
+                overview = store.database_overview()
+                health = overview["health"]
+                self.assertEqual(health["dangling_source_events"], 1)
+                self.assertEqual(health["dangling_observation_facts"], 0)
+                self.assertEqual(health["dangling_observation_events"], 0)
+                self.assertFalse(health["healthy"])
+                store.cleanup_dangling_provenance(dry_run=False)
+                self.assertTrue(store.database_overview()["health"]["healthy"])
+            finally:
+                store.close()
+
+    def test_purge_session_detaches_provenance_refs(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            store = MemoryStore(Path(temp) / "memory.db")
+            sessions = SessionRecall(store.db_path, store=store)
+            try:
+                store.archive_turn(
+                    "s-purge",
+                    "The deployment uses a long-lived feature branch.",
+                    "Confirmed with enough text to stay substantive.",
+                    turn_id="t-purge",
+                )
+                event_id = int(
+                    store._conn.execute(
+                        "SELECT id FROM events ORDER BY id LIMIT 1"
+                    ).fetchone()["id"]
+                )
+                fact = store.add_fact("Deployment branch is stable", category="tool")
+                store.add_observation(
+                    "s-other", "Observation from another session", event_id=event_id
+                )
+                with store._conn:
+                    store._conn.execute(
+                        "UPDATE facts SET source_event_id = ? WHERE id = ?",
+                        (event_id, int(fact["id"])),
+                    )
+                result = sessions.purge_session("s-purge")
+                self.assertGreaterEqual(result["facts_unlinked"], 1)
+                surviving_fact = store.get_fact(int(fact["id"]))
+                self.assertIsNotNone(surviving_fact)
+                self.assertIsNone(surviving_fact["source_event_id"])
+            finally:
+                sessions.close()
+                store.close()
+
+    def test_prune_events_detaches_provenance_refs(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            store = MemoryStore(Path(temp) / "memory.db")
+            sessions = SessionRecall(store.db_path, store=store)
+            try:
+                store.archive_turn(
+                    "s-prune",
+                    "The analytics job uses a nightly schedule.",
+                    "Confirmed with enough text to stay substantive.",
+                    turn_id="t-prune",
+                )
+                event_id = int(
+                    store._conn.execute(
+                        "SELECT id FROM events ORDER BY id LIMIT 1"
+                    ).fetchone()["id"]
+                )
+                fact = store.add_fact("Nightly schedule is stable", category="tool")
+                observation = store.add_observation(
+                    "s-other", "Follow-up observation", event_id=event_id
+                )
+                with store._conn:
+                    store._conn.execute(
+                        "UPDATE facts SET source_event_id = ? WHERE id = ?",
+                        (event_id, int(fact["id"])),
+                    )
+                    store._conn.execute(
+                        "UPDATE events SET created_at = ?", (OLD_STAMP,)
+                    )
+                result = sessions.prune_events(
+                    older_than_days=1, summarize_missing=False
+                )
+                self.assertGreaterEqual(result["events_deleted"], 1)
+                self.assertGreaterEqual(result["facts_unlinked"], 1)
+                self.assertGreaterEqual(result["observations_unlinked"], 1)
+                self.assertIsNone(
+                    store.get_fact(int(fact["id"]))["source_event_id"]
+                )
+                row = store._conn.execute(
+                    "SELECT event_id FROM observations WHERE id = ?",
+                    (int(observation["id"]),),
+                ).fetchone()
+                self.assertIsNone(row["event_id"])
+            finally:
+                sessions.close()
+                store.close()
 
 
 class MaintainCliTests(unittest.TestCase):

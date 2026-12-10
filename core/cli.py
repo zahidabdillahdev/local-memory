@@ -2286,6 +2286,11 @@ def _stats_overview(args: argparse.Namespace) -> int:
     print(f"  links         {health['dangling_links']} dangling active links")
     print(f"  duplicates    {health['duplicate_active_facts']} duplicate active facts")
     print(f"  fts mismatch  {health['fts_row_mismatch']} rows")
+    if "dangling_source_events" in health:
+        print(
+            f"  provenance    {health['dangling_source_events']} facts, "
+            f"{health['dangling_observation_facts']} resolved observations"
+        )
     return 0
 
 

@@ -59,6 +59,16 @@ independent of the package version and is called out explicitly.
   and `max_events` continue to drive the existing background prune when set,
   and `maintain --events --older-than-days 90 --max-events 50000` is the
   explicit equivalent (recommended bounds: 90 days, 50000 events).
+- Storage hygiene: WAL connections cap the sidecar with a 500-page
+  autocheckpoint and a 2 MiB `journal_size_limit`, and the maintenance job
+  runs a passive checkpoint, so the `-wal` file no longer stays at its
+  multi-megabyte high-water mark.
+- The TUI Health tab caches `quick_check` and the latest-backup checksum for 30
+  seconds, and the job worker backs idle polling off exponentially
+  (`job_idle_max_interval`, default 15 s) instead of waking every second.
+- Session purge and event pruning detach dangling provenance pointers (fact
+  source event, observation event/resolved fact); `stats` reports them and
+  `maintain --provenance --yes` repairs pre-existing rows.
 
 ### Review coverage
 

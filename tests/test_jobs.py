@@ -49,6 +49,20 @@ class JobTests(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_idle_polling_backs_off_and_resets(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            store = MemoryStore(Path(temp) / "memory.db")
+            try:
+                worker = JobWorker(
+                    store, poll_interval=0.1, idle_max_interval=0.4
+                )
+                self.assertAlmostEqual(worker._next_idle_wait(False), 0.2)
+                self.assertAlmostEqual(worker._next_idle_wait(False), 0.4)
+                self.assertAlmostEqual(worker._next_idle_wait(False), 0.4)
+                self.assertAlmostEqual(worker._next_idle_wait(True), 0.1)
+            finally:
+                store.close()
+
     def test_worker_dispatches_registered_handler(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             store = MemoryStore(Path(temp) / "memory.db")
