@@ -105,7 +105,7 @@ class StagedInstalledLayoutTests(unittest.TestCase):
             installed = home / "plugins" / "local-memory"
             shutil.copytree(source, installed, ignore=shutil.ignore_patterns(".git"))
             self.assertTrue((installed / "plugin.yaml").is_file())
-            self.assertEqual(_current_version(), "1.1.0")
+            self.assertEqual(_current_version(), "1.2.0")
 
             script = r'''
 import argparse, contextlib, io, json, sys

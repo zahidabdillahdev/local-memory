@@ -106,7 +106,7 @@ class ExportFormatTests(unittest.TestCase):
             header = lines[0]
             self.assertEqual(header["type"], "meta")
             self.assertEqual(header["format_version"], FORMAT_VERSION)
-            self.assertEqual(header["plugin_version"], "1.1.0")
+            self.assertEqual(header["plugin_version"], "1.2.0")
             self.assertEqual(header["schema_version"], 22)
             self.assertEqual(header["scope_filter"], "all")
             self.assertTrue(header["exported_at"])
@@ -442,7 +442,7 @@ class ImportRoundTripTests(unittest.TestCase):
         metadata = {
             "format": "hermes-local-memory",
             "format_version": 1,
-            "plugin_version": "1.1.0",
+            "plugin_version": "1.2.0",
             "schema_version": 22,
             "exported_at": "2026-01-01T00:00:00+00:00",
             "scope_filter": "all",

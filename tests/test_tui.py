@@ -70,8 +70,8 @@ class TUITests(unittest.TestCase):
     def test_title_uses_dynamic_plugin_version(self) -> None:
         from tui.version import PLUGIN_VERSION, TUI_TITLE
 
-        self.assertEqual(PLUGIN_VERSION, "1.1.0")
-        self.assertEqual(TUI_TITLE, "local-memory v1.1.0")
+        self.assertEqual(PLUGIN_VERSION, "1.2.0")
+        self.assertEqual(TUI_TITLE, "local-memory v1.2.0")
 
     def test_pending_approve_and_reject_behavior(self) -> None:
         from tui.data import MemoryTUI
@@ -366,7 +366,7 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(predicate(), "Textual state did not settle before timeout")
 
     def test_app_title_and_tty_only_osc_sequence(self) -> None:
-        self.assertEqual(MemoryTUIApp.TITLE, "local-memory v1.1.0")
+        self.assertEqual(MemoryTUIApp.TITLE, "local-memory v1.2.0")
 
         class TTY(io.StringIO):
             def isatty(self) -> bool:
@@ -374,13 +374,13 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
 
         tty = TTY()
         self.assertTrue(
-            _emit_terminal_title("local-memory v1.1.0", stream=tty)
+            _emit_terminal_title("local-memory v1.2.0", stream=tty)
         )
-        self.assertEqual(tty.getvalue(), "\033]0;local-memory v1.1.0\007")
+        self.assertEqual(tty.getvalue(), "\033]0;local-memory v1.2.0\007")
 
         plain = io.StringIO()
         self.assertFalse(
-            _emit_terminal_title("local-memory v1.1.0", stream=plain)
+            _emit_terminal_title("local-memory v1.2.0", stream=plain)
         )
         self.assertEqual(plain.getvalue(), "")
 

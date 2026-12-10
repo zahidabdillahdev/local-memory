@@ -1,6 +1,6 @@
 # Compatibility Matrix
 
-`local-memory` v1.1.0 uses **SQLite schema v22** (additive over the schema
+`local-memory` v1.2.0 uses **SQLite schema v22** (additive over the schema
 shipped during the 1.x preview line). Migrations are transactional and
 additive: existing facts, sessions, vectors, and fingerprint metadata are
 preserved, and the full v18 -> v19 -> v20 -> v21 -> v22 chain is covered by

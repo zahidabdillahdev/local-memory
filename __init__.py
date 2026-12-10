@@ -161,7 +161,7 @@ PROVIDER_NAME = "local-memory"
 # Release metadata source of truth for the loaded plugin. doctor's
 # release:metadata check compares this literal against plugin.yaml,
 # pyproject.toml, and CHANGELOG.md so drift is caught before release.
-_PLUGIN_VERSION = "1.1.0"
+_PLUGIN_VERSION = "1.2.0"
 
 _ACTIVE_READY_MESSAGE = (
     "Your local-memory is active and ready. Run 'hermes local-memory doctor' "

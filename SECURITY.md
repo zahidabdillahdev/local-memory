@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---|---|
-| `1.1.x` | ✅ Active |
-| `1.0.x` | Security fixes only |
+| `1.2.x` | ✅ Active |
+| `1.1.x` | Security fixes only |
 
 ## Reporting a vulnerability
 

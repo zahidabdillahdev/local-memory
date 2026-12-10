@@ -4,7 +4,7 @@ All notable changes to `local-memory` are documented here. The project follows
 [Semantic Versioning](https://semver.org/); the SQLite schema version is
 independent of the package version and is called out explicitly.
 
-## [Unreleased]
+## [1.2.0] — 2026-12-11
 
 ### Schema
 

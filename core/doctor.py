@@ -42,7 +42,7 @@ except ImportError:  # direct import from the plugin directory
     )
     from core.maintenance import resolve_backup_dir
 
-EXPECTED_PLUGIN_VERSION = "1.1.0"
+EXPECTED_PLUGIN_VERSION = "1.2.0"
 EXPECTED_SCHEMA_VERSION = 22
 MIN_PYTHON = (3, 10)
 MIN_RICH = "13.7"

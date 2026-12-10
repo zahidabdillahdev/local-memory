@@ -16,7 +16,7 @@ plugin = _load_provider_module()
 
 class PluginSurfaceTests(unittest.TestCase):
     def test_version_and_production_defaults(self) -> None:
-        self.assertEqual(plugin._PLUGIN_VERSION, "1.1.0")
+        self.assertEqual(plugin._PLUGIN_VERSION, "1.2.0")
         config = plugin._coerce_config({})
         self.assertEqual(config["turn_fusion_mode"], "adaptive_blend")
         self.assertEqual(config["global_coverage_gate"], 0.72)
