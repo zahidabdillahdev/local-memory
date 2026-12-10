@@ -42,10 +42,11 @@
 
 - **默认 7 个 Agent 工具** —— 搜索、添加、更新、删除、结果反馈、会话、事件；不膨胀工具
   schema，也不额外占用上下文。
-- **冷启动 <100 ms** —— 在本代码库实测：全新进程召回约 88 ms，`doctor` 约 61 ms；插件、
-  记忆、召回和状态路径都不会导入 `torch`、`numpy`、`rich` 或 `textual`。
-- **默认可检查** —— `trace`、`preview`、`quality`、`stats` 与 6 标签页 TUI 展示检索通道、分数、
-  过滤条件和健康状态。
+- **冷启动 <100 ms** —— 在本代码库实测：全新进程召回约 88 ms，`doctor` 约 61 ms；默认 FTS5
+  路径不会导入 `torch`、`numpy`、`rich` 或 `textual`；只有在启用语义召回做向量打分时，
+  NumPy 才会按需加载。
+- **默认可检查** —— `trace`、`preview`、`quality`、`stats` 与 7 标签页 TUI 展示检索通道、分数、
+  过滤条件、冲突和健康状态。
 - **可移植** —— JSONL/Markdown 导出与幂等导入，适合 Git 和 dotfiles 同步。
 
 ## 使用 AI Agent 安装？
@@ -249,7 +250,7 @@ BytePlus ModelArk 路径仍可通过同一套 setup/config 接口使用，但不
 TUI 和 trace 输出由带种子数据的演示数据库通过无头方式生成，使用真实组件与渲染路径。
 
 <p align="center">
-  <img src="assets/tui-preview.svg" alt="local-memory TUI：事实、会话、待处理、健康、回收站" width="900" />
+  <img src="assets/tui-preview.svg" alt="local-memory TUI Review Center：冲突、待处理观察、反馈和过期事实" width="900" />
 </p>
 
 <p align="center">
@@ -263,19 +264,26 @@ TUI 和 trace 输出由带种子数据的演示数据库通过无头方式生成
 | `doctor [--json] [--fix] [--fix-orphans]` | 只读诊断；检查外键/孤立 chunk、向量后端与发布元数据。`--fix` 修复权限/校验和/侧表；`--fix-orphans` 显式清理孤立 `event_chunks`。 |
 | `stats [--json]` | 存储/schema 大小、记忆构成、作用域、向量覆盖率、反馈、最常召回事实，以及只读健康不变量。 |
 | `compact [--dry-run] [--vacuum] [--json]` | 清理孤立向量、优化 FTS5、checkpoint WAL、`PRAGMA optimize`，可选 `VACUUM`。 |
+| `maintain [--jobs] [--events] [--provenance] [--dry-run] [--yes] [--json]` | 预览（默认）或执行显式保留/清理：裁剪已完成 job、按时间或上限裁剪事件（保留会话摘要）、清理目标行已被清除的来源引用。 |
+| `session list\|show\|purge` | 列出/检查归档会话。`purge` 默认只读 dry-run；`--yes` 执行硬删除，`--include-facts` 同时删除来自或引用该会话的事实，`--json` 报告每张受影响表的计数。 |
 | `trace <query> [--json]` | 各通道分数、过滤决策、回退/embedding 状态。 |
 | `preview [query] [--scope SCOPE] [--budget CHARS] [--session ID] [--historical] [--json] [--raw]` | 只读、按终端宽度换行的下一轮精确 prefetch 预览，含分区预算条、历史门、活动/退休计数、排除与省略原因。空查询预览基线 Profile + Pinned；`--raw` 输出发送给 LLM 的逐字块。 |
 | `quality [--json]` | 召回质量指标、反馈计数、回退率、冲突。 |
+| `review [--json]` | 只读 Review Center 队列：待处理观察/课程、冲突对、有害反馈和过期事实。 |
+| `backup [--force] [--list] [--verify [FILE]] [--restore FILE] [--to PATH\|--replace] [--dry-run] [--yes]` | 创建、列出、校验或恢复经校验的 SQLite 备份。恢复默认是 dry-run；`--replace` 需要 `--yes` 且会先生成经校验的安全备份。 |
 | `search <query> [--json]` | 支持作用域、时间过滤和证据元数据的混合搜索。 |
-| `export [--format jsonl\|markdown] [--output PATH]` | 确定性的 0600 导出，适合 Git/dotfiles 同步。 |
-| `import PATH [--dry-run] [--conflicts POLICY]` | 幂等 JSONL 导入，冲突策略显式可控。 |
-| `tui` | 6 标签页终端界面：Facts、Sessions、Pending、Health、Trash、Context Preview。 |
+| `export [--format jsonl\|markdown] [--output PATH] [--redact-secrets] [--redact-pii]` | 确定性的 0600 导出，适合 Git/dotfiles 同步。`--redact-pii` 只在导出输出和日志中掩码个人标识，绝不改写数据库。 |
+| `import PATH [--dry-run] [--conflict-policy POLICY]` | 幂等 JSONL 导入，冲突策略显式可控（`skip`、`stage`、`overwrite`；默认 `stage`）。 |
+| `tui` | 7 标签页终端界面：Review、Facts、Sessions、Pending、Health、Trash、Context Preview。 |
 | `setup [--embedding ...] [--preset ...]` | 配置 FTS5/BYOK/本地向量模式。 |
 | `scopes`、`promote-scope`、`list`、`reindex`、`forget`、`restore` | 运维工作流。 |
 
-TUI 按键：`s` 切换作用域，`/` 搜索，`f` 事实，`e` 会话，`p` 待处理，`h` 健康，`t`
-回收站，`6` Context Preview，`ctrl+r` 运行预览，
-`?` 帮助，`q` 退出。
+TUI 打开时位于 Facts，共有 7 个编号标签页：`1` Review、`2` Facts、`3` Sessions、
+`4` Pending、`5` Health、`6` Trash、`7` Context Preview。使用方向键移动，`/` 搜索，
+`?` 打开帮助，`q` 退出。在 Review 中，`k`/`K` 保留左侧/右侧事实，`b` 标记两者有效，
+`A` 归档过期或有害事实，`a`/`x` 批准或拒绝待处理观察。在 Context 标签页输入查询后
+按 Enter（或 `ctrl+r`）渲染下一轮精确 prefetch 块、预算条、历史门和选择/排除原因；
+预算字段默认取 `prefetch_char_limit`，可按次预览修改。
 
 ## 删除会话
 
@@ -335,8 +343,8 @@ Hermes Desktop 生命周期守卫等宿主会扫描命令和引用脚本中的�
 - **零 LLM 热路径：** 召回不调用 LLM，也不发起网络请求（明确配置的 embedding 端点除外）。
 - **可选 LLM 冷路径：** 会话摘要默认使用配置好的 Hermes 模型提供商（`session_summary_llm: true`）；LLM 提取默认关闭（`llm_extraction: false`）。两者都设为 `false` 可完全避免 LLM 调用。
 - **默认 7 个 Agent 工具：** 不新增默认 LLM 工具或上下文开销；运维能力留在 CLI/TUI。
-- **轻量导入：** 插件、记忆、召回或状态路径不导入重型 ML/TUI 库；只有人类可读的 Rich CLI
-  渲染会延迟加载 Rich。
+- **轻量导入：** 插件、记忆或状态路径不导入重型 ML/TUI 库，默认 FTS5 召回路径同样不导入；
+  只有人类可读的 Rich CLI 渲染会延迟加载 Rich，NumPy 只在语义召回做向量打分时加载。
 - **冷启动 <100 ms：** 近期 QC 在本代码库实测 —— 全新进程召回约 88 ms、`doctor`
   约 61 ms；单 SQLite 文件，无守护进程。
 - **可移植：** 提交文件中不包含厂商身份、绝对路径或基准数据。

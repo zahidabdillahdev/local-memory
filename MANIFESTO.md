@@ -37,7 +37,7 @@ Abstention is a feature. A memory system that always answers is not confident. I
 
 ## Models are optional
 
-The default mode needs no model download, no API key, and no vector database. FTS5, temporal filters, and graph expansion are enough to make memory useful, and they work offline. The local embedding stack ships as a Python dependency in v1.1.0, but recall does not import it unless you opt into local embeddings.
+The default mode needs no model download, no API key, and no vector database. FTS5, temporal filters, and graph expansion are enough to make memory useful, and they work offline. The local embedding stack ships as a Python dependency in v1.1.0, but the default FTS5 path never imports it, and semantic recall loads it only for vector scoring or for a local model you opted into.
 
 Semantic recall is opt-in. You can point the plugin at an OpenAI-compatible endpoint with your own key, run Ollama or LM Studio locally, or use an open-weight SentenceTransformers model. The tested local profiles include Qwen3, BGE, Arctic, Nomic, and E5. They are ungated and MIT or Apache-2.0 licensed. Gated models such as EmbeddingGemma require accepting the model license on Hugging Face before use. The model profile defines the native dimension, context cap, and query/document prompt behavior, because those details matter more than a generic "embedding model" label.
 

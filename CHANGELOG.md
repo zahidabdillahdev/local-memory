@@ -175,53 +175,6 @@ hot path are unchanged.
   and turn evidence with `[!suspicious]`. Marked text is still shown as
   untrusted data; it is never hidden, rewritten, or treated as an instruction.
 
-## [1.0.5] — 2026-12-09
-
-Release polish for the CLI, TUI, and time-bound facts. SQLite schema remains
-**v21**; the seven default agent tools and the zero-LLM hot path are unchanged.
-
-### CLI experience
-
-- `hermes local-memory --help` now carries the plugin description in Gruvbox
-  green, grouped command sections, and a Gruvbox-toned Guide and Examples block.
-  ANSI styling survives Hermes's speculative stdout redirect and falls back to
-  plain text for non-TTY output, `NO_COLOR`, and `TERM=dumb`.
-- Human `setup` output distinguishes first-run initialization from an already
-  active install and prints the exact ready message.
-- `doctor` prints the exact healthy summary when every check passes, or a single
-  actionable needs-attention line otherwise.
-
-### TUI
-
-- Decluttered the persistent footer to `q Quit`, `? Help`, `/ Search`, and
-  `^p Palette`, with contextual actions for Facts (`n Add`, `e Edit`, `P Pin`,
-  `d Delete`, `u Undo`), Sessions (`Enter Inspect`, `d Purge session`), and
-  Health (`c Compact DB`). Refresh, context preview, un-supersede, helpful
-  feedback, and trace/trash moved to Help and the command palette.
-- Sessions now have an interactive purge confirmation showing the session ID,
-  event/summary counts, and an `Include facts` checkbox that defaults to off.
-- Health's `c Compact DB` runs safe SQLite compaction and reports the result.
-
-### Time-bound facts
-
-- Extraction can populate `valid_to` for clear one-off events and schedules,
-  with malformed dates discarded safely. Recurring and durable facts keep
-  `valid_to` NULL.
-- Active recall, profile/facts prefetch, and search include future time-bound
-  facts and exclude facts whose `valid_to` has passed. Expired rows remain in
-  SQLite for history/inspection and are kept separate from Trash.
-
-### Dependencies
-
-- The local embedding stack (`torch`, `transformers`, `sentence-transformers`,
-  `numpy`) is part of the base dependency set in `pyproject.toml` and
-  `plugin.yaml`, so Hermes installs it into the plugin runtime environment. CI
-  installs the project without dependencies and adds only its lightweight test
-  tools, so the release checks do not download CUDA wheels. Version remains
-  **1.0.5** and schema stays **v21**.
-
-## [Unreleased]
-
 ### Phase 1: embedding cutover trust and delete transparency
 
 - Embedding indexes now compare provider and model metadata, not only vector
@@ -249,7 +202,6 @@ Release polish for the CLI, TUI, and time-bound facts. SQLite schema remains
 - Setup and configuration labels are generic local-Hugging-Face paths while
   keeping `qwen`/`qwen3` aliases compatible; README and configuration docs list
   the tested ungated models.
-
 
 ### Phase 3: documentation and invariants polish
 
@@ -319,6 +271,51 @@ Release polish for the CLI, TUI, and time-bound facts. SQLite schema remains
 - Add an explicit `cleanup_orphan_chunks()` maintenance helper for chunks
   whose event no longer exists; normal reads never run it implicitly.
   SQLite schema remains **v21**; package version remains **1.0.5**.
+
+## [1.0.5] — 2026-12-09
+
+Release polish for the CLI, TUI, and time-bound facts. SQLite schema remains
+**v21**; the seven default agent tools and the zero-LLM hot path are unchanged.
+
+### CLI experience
+
+- `hermes local-memory --help` now carries the plugin description in Gruvbox
+  green, grouped command sections, and a Gruvbox-toned Guide and Examples block.
+  ANSI styling survives Hermes's speculative stdout redirect and falls back to
+  plain text for non-TTY output, `NO_COLOR`, and `TERM=dumb`.
+- Human `setup` output distinguishes first-run initialization from an already
+  active install and prints the exact ready message.
+- `doctor` prints the exact healthy summary when every check passes, or a single
+  actionable needs-attention line otherwise.
+
+### TUI
+
+- Decluttered the persistent footer to `q Quit`, `? Help`, `/ Search`, and
+  `^p Palette`, with contextual actions for Facts (`n Add`, `e Edit`, `P Pin`,
+  `d Delete`, `u Undo`), Sessions (`Enter Inspect`, `d Purge session`), and
+  Health (`c Compact DB`). Refresh, context preview, un-supersede, helpful
+  feedback, and trace/trash moved to Help and the command palette.
+- Sessions now have an interactive purge confirmation showing the session ID,
+  event/summary counts, and an `Include facts` checkbox that defaults to off.
+- Health's `c Compact DB` runs safe SQLite compaction and reports the result.
+
+### Time-bound facts
+
+- Extraction can populate `valid_to` for clear one-off events and schedules,
+  with malformed dates discarded safely. Recurring and durable facts keep
+  `valid_to` NULL.
+- Active recall, profile/facts prefetch, and search include future time-bound
+  facts and exclude facts whose `valid_to` has passed. Expired rows remain in
+  SQLite for history/inspection and are kept separate from Trash.
+
+### Dependencies
+
+- The local embedding stack (`torch`, `transformers`, `sentence-transformers`,
+  `numpy`) is part of the base dependency set in `pyproject.toml` and
+  `plugin.yaml`, so Hermes installs it into the plugin runtime environment. CI
+  installs the project without dependencies and adds only its lightweight test
+  tools, so the release checks do not download CUDA wheels. Version remains
+  **1.0.5** and schema stays **v21**.
 
 ## [1.0.4] — 2026-12-08
 

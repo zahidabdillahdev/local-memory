@@ -44,7 +44,7 @@ to a vendor: everything is a file you own, every result is traceable, and every
 write goes through duplicate/conflict/quarantine checks.
 
 - **7 default agent tools** — search, add, update, forget, outcomes, sessions, events. No tool-schema bloat.
-- **<100 ms cold start** — measured on this codebase: ~88 ms for a recall in a fresh process, ~61 ms for `doctor`; no `torch`, `numpy`, `rich`, or `textual` on plugin/remember/recall/status paths.
+- **<100 ms cold start** — measured on this codebase: ~88 ms for a recall in a fresh process, ~61 ms for `doctor`; the default FTS5 path loads no `torch`, `numpy`, `rich`, or `textual`, and NumPy is imported lazily only for vector scoring when semantic recall is enabled.
 - **Inspectable by design** — `trace`, `preview`, `quality`, `stats`, the `review` queue, and the 7-tab TUI expose channels, scores, gates, conflicts, and health; `preview` shows the exact next-turn block with section budgets and exclusions.
 - **Portable** — JSONL/Markdown export and idempotent import for Git and dotfiles sync.
 
@@ -326,7 +326,7 @@ using the real widgets and rendering paths.
 | `backup [--force] [--list] [--verify [FILE]] [--restore FILE] [--to PATH\|--replace] [--dry-run] [--yes]` | Create, list, verify, or restore a checksum-verified SQLite backup. Restore is a dry run by default; `--replace` needs `--yes` and a verified pre-restore safety backup. |
 | `search <query> [--json]` | Hybrid search with scopes, temporal filters, and evidence metadata. |
 | `export [--format jsonl\|markdown] [--output PATH] [--redact-secrets] [--redact-pii]` | Deterministic 0600 export for Git/dotfiles sync. `--redact-pii` masks personal identifiers in export output and logs only, never in the database. |
-| `import PATH [--dry-run] [--conflicts POLICY]` | Idempotent JSONL import with explicit conflict policy. |
+| `import PATH [--dry-run] [--conflict-policy POLICY]` | Idempotent JSONL import with explicit conflict policy (`skip`, `stage`, `overwrite`; default `stage`). |
 | `tui` | 7-tab terminal UI: Review, Facts, Sessions, Pending, Health, Trash, Context Preview. |
 | `setup [--embedding ...] [--preset ...]` | Configure FTS5/BYOK/local embedding modes. |
 | `scopes`, `promote-scope`, `list`, `reindex`, `forget`, `restore` | Operator workflows. |
@@ -410,7 +410,7 @@ JSON and human output:
 - **Zero-LLM hot path:** recall makes no LLM calls and no network calls beyond an explicitly configured embedding endpoint.
 - **Optional LLM cold path:** session summaries use the configured Hermes model provider by default (`session_summary_llm: true`); LLM extraction is off by default (`llm_extraction: false`). Set both to `false` for no LLM calls.
 - **Seven default agent tools:** no new default LLM tools or context bloat; operator features stay in the CLI/TUI.
-- **Lightweight imports:** no heavy ML/TUI imports on plugin, remember, recall, or status paths; Rich is lazy-loaded only for human-rich CLI rendering.
+- **Lightweight imports:** no heavy ML/TUI imports on plugin, remember, or status paths, and the default FTS5 recall path stays free of them; Rich is lazy-loaded only for human-rich CLI rendering, and NumPy loads only when semantic recall scores vectors.
 - **<100 ms cold start:** measured on this codebase during recent QC — ~88 ms recall, ~61 ms doctor in fresh processes; single SQLite file and no daemon.
 - **Portable:** no vendor identity, absolute paths, or benchmark data in committed files.
 - **Quiet writes:** cron runs, scheduled heartbeats, and gateway notification turns are skipped; oversized turns are split at paragraph/sentence/word boundaries instead of raw mid-word slices.

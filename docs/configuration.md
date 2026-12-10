@@ -85,7 +85,7 @@ superseded facts (shown with a `[superseded YYYY-MM-DD]` marker).
 
 ### Temporal and entity-graph arms (opt-in)
 
-Both arms are disabled by default so an existing v1.10 installation keeps its
+Both arms are disabled by default so an existing installation keeps its
 current retrieval behavior. They use only local SQLite data and the configured
 embedding model; neither arm calls an LLM on the retrieval path.
 

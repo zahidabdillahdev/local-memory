@@ -15,10 +15,12 @@ git clone https://github.com/zahidabdillahdev/local-memory.git local-memory
 cd local-memory
 python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'
-
-# Optional: local offline embeddings (torch/transformers stack)
-.venv/bin/pip install -e '.[embeddings]'
 ```
+
+The local embedding stack (`torch`, `transformers`, `sentence-transformers`,
+`numpy`) is a base dependency, so this installs it. CI installs with
+`--no-deps` and adds only `textual`, `rich`, and the test tools, which keeps
+release checks free of CUDA wheels.
 
 Requirements: Python 3.10+ and Hermes Agent `>=0.21.6` for host integration.
 The CLI and headless TUI smoke test work without a running Hermes gateway.
@@ -35,9 +37,10 @@ overrides it.
    `local_memory_update`, `local_memory_forget`. New operator capabilities go to
    the CLI/TUI or behind `expose_operator_tools`.
 2. **Zero-LLM deterministic hot path.** Recall (`prefetch`, `search`,
-   `search_hybrid`, trace-off path) must make no LLM calls and no network
-   calls. LLM features are explicit cold-path opt-ins. Feedback calibration is
-   one indexed aggregate query, bounded to +/-0.09, with harmful suppression.
+   `search_hybrid`, trace-off path) must make no LLM calls and no network calls
+   beyond an explicitly configured embedding endpoint. LLM features are
+   explicit cold-path opt-ins. Feedback calibration is one indexed aggregate
+   query, bounded to +/-0.09, with harmful suppression.
 3. **Single SQLite file, `WAL`, `0600`.** Database, WAL/SHM sidecars, exports,
    and backups stay `0600`; backup directories `0700`; `PRAGMA secure_delete=ON`.
    Keep `logs` free of secrets and raw memory contents.
@@ -100,7 +103,9 @@ request:
 
 # Schema v18 -> v22 migration coverage
 .venv/bin/python -m pytest -c tests/pytest.ini \
-  tests/test_v119_migration.py tests/test_v118_distill_trace.py::SchemaV20Tests
+  tests/test_v119_migration.py \
+  tests/test_migrations.py::SchemaV22TriggerMigrationTests \
+  tests/test_v118_distill_trace.py::SchemaV20Tests
 
 # TUI data-path smoke test (no terminal required)
 .venv/bin/python tui.py --smoke-test
@@ -109,8 +114,8 @@ request:
 hermes plugins validate .            # must print ok: true
 ```
 
-CI runs the same checks on Ubuntu and macOS across Python 3.10-3.13, plus a
-minimum-Textual leg.
+CI runs the same checks on Ubuntu for Python 3.10-3.13 with one macOS 3.12
+leg, plus a minimum-Textual leg.
 
 Release or packaging changes additionally require a wheel and sdist build, plus
 a clean-venv wheel smoke install:
@@ -132,8 +137,8 @@ Fresh-install sanity (must report `0 fail`):
 python - <<'PY'
 import tempfile
 from pathlib import Path
-from config import _coerce_config
-import doctor
+from core.config import _coerce_config
+import core.doctor as doctor
 home = Path(tempfile.mkdtemp(prefix="lm-fresh-"))
 config = _coerce_config({}); config["hermes_home"] = str(home)
 report = doctor.collect_checks(home, config, db_path=home/"local_memory.db",
@@ -164,8 +169,10 @@ The nine repository invariants above are the standards for this repository; a
 change that breaks one is out of scope, regardless of test results. The process
 guidance below covers expectations the invariants do not state.
 
-- Keep hot-path imports light. No heavy ML or TUI imports on plugin, remember,
-  recall, or status paths; Rich stays lazy-loaded for human-rich CLI rendering.
+- Keep hot-path imports light. No TUI imports on plugin, remember, recall, or
+  status paths and no heavy ML imports on the default FTS5 path; Rich stays
+  lazy-loaded for human-rich CLI rendering, and NumPy is optional and lazy for
+  vector scoring only.
 - Prefer additive, reviewable changes. Preserve backward compatibility for
   existing databases, configs, and CLI flags; when in doubt, add a new surface
   instead of changing an existing one.

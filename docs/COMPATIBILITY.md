@@ -16,7 +16,7 @@ migration tests. Existing databases open and upgrade in place with zero data los
 | SQLite | Python stdlib SQLite with FTS5 | No server, extension, or ORM. |
 | macOS | Apple Silicon and Intel | Default local device is `mps` with CPU fallback. |
 | Linux | x86_64 and arm64 | CPU local embeddings. |
-| Embeddings | FTS5-only, OpenAI-compatible, local Hugging Face models (Qwen3, BGE, Arctic, Nomic, E5) | Optional; see `README.md` and `docs/configuration.md`. |
+| Embeddings | FTS5-only, OpenAI-compatible, local Hugging Face models (Qwen3, BGE, Arctic, Nomic, E5, EmbeddingGemma) | Optional; see `README.md` and `docs/configuration.md`. |
 | Schema | v22 | v18 -> v19 -> v20 -> v21 -> v22 chain is covered by migration tests. |
 
 ## Hermes hook behavior
@@ -32,6 +32,6 @@ migration tests. Existing databases open and upgrade in place with zero data los
 
 ## CI verification
 
-`.github/workflows/ci.yml` runs the suite on Ubuntu and macOS for Python
-3.10–3.13, plus a Textual `0.86.3` leg. It also builds a wheel and sdist and
-installs the wheel in a clean venv.
+`.github/workflows/ci.yml` runs the suite on Ubuntu for Python 3.10–3.13,
+with one macOS 3.12 leg and a Textual `0.86.3` leg. It also builds a wheel and
+sdist and installs the wheel in a clean venv.
