@@ -109,6 +109,30 @@ embedding model; neither arm calls an LLM on the retrieval path.
 | `multilingual_candidate_match` | `0.20` | Candidate-stage match floor for Indonesian |
 | `multilingual_candidate_vector` | `0.05` | Candidate-stage vector floor for Indonesian |
 
+### Associative fact graph
+
+Hybrid fact recall can follow a bounded neighbourhood over the existing
+`fact_links` table. It is deterministic, local-only, and default-enabled; set
+`associative_recall_enabled` to `false` to restore the previous behaviour.
+
+| Key | Default | Description |
+|---|---:|---|
+| `associative_recall_enabled` | `true` | Enable bounded fact-link traversal during hybrid recall |
+| `associative_hops` | `2` | Traversal depth, clamped to 1–2 |
+| `associative_weight` | `0.12` | Cap on the post-fusion graph boost |
+| `associative_hop_decay` | `0.5` | Per-hop score decay |
+| `associative_cross_session_bonus` | `0.15` | Additive bonus when an edge bridges two sessions |
+| `associative_max_seeds` | `5` | Top recall candidates used as graph seeds |
+| `associative_max_edges` | `200` | Maximum active links scanned per recall |
+
+Neighbors are scored with
+`edge.weight * edge.confidence * relation_weight * hop_decay ** depth`, plus the
+cross-session bonus where applicable. The score is applied as a bounded
+post-fusion boost, and strongly connected neighbors can be added as graph-only
+candidates. Existing scope/owner, trust, retired/quarantine, and harmful
+feedback gates still apply. `hermes local-memory trace --json` reports each
+neighbor's `graph_score`, `hop`, and `relation`.
+
 The temporal parser understands common English and Indonesian expressions
 (`last week`, `March 2023`, `minggu lalu`, `Maret lalu`, `2 weeks ago`, and
 `kemarin`). It returns no window for duration questions such as "how many
@@ -312,6 +336,18 @@ the active one. The schema remains unchanged.
 | `representation_llm_enabled` | `false` | Use the auxiliary LLM for profiles |
 | `representation_keep` | `10` | Profile versions retained |
 | `representation_max_facts` | `12` | Facts per profile |
+| `proactive_evolution_enabled` | `true` | Queue deterministic post-write fact evolution |
+| `proactive_evolution_max_links` | `3` | Maximum new/reinforced links per evolved fact |
+| `proactive_evolution_min_similarity` | `0.68` | Similarity floor for evolution candidates |
+| `proactive_evolution_refresh_summary` | `true` | Refresh summaries when older cross-session facts are refined or mitigated |
+
+After a successful write, `proactive_evolution_enabled` queues a deterministic
+`evolve_fact` job. It links the new fact to a few same-owner, same-scope
+neighbours with typed relations (`refines`, `supports`, `mitigates`, `related`),
+respects the Zettelkasten degree cap, and records the run in `fact_history`.
+If an older cross-session fact is refined or mitigated, a bounded
+`refresh_summary` job rebuilds that session's extractive summary — no LLM or
+network call is involved.
 
 ## Capture, retention, and backups
 

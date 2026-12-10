@@ -4,6 +4,46 @@ All notable changes to `local-memory` are documented here. The project follows
 [Semantic Versioning](https://semver.org/); the SQLite schema version is
 independent of the package version and is called out explicitly.
 
+## [Unreleased]
+
+### Proactive memory evolution
+
+- Successful provider writes now queue a lightweight deterministic
+  `evolve_fact` job (payload: fact id, source session, scope) instead of doing
+  extra work inline. The job finds a small bounded set of same-owner,
+  same-scope active candidates through the embedding index (lexical fallback
+  when embeddings are unavailable), infers a typed relation (`refines`,
+  `supports`, `mitigates`, or `related`), and creates or reinforces
+  `fact_links` rows with `origin = "evolution"`.
+- Evolution respects the existing Zettelkasten degree cap, never modifies
+  pinned or retired facts destructively, and appends one `fact_history`
+  audit row per run. When an older cross-session fact is refined or mitigated,
+  a bounded deterministic `refresh_summary` job rewrites that session summary
+  without calling an LLM.
+- New keys: `proactive_evolution_enabled` (`true`),
+  `proactive_evolution_max_links` (`3`),
+  `proactive_evolution_min_similarity` (`0.68`), and
+  `proactive_evolution_refresh_summary` (`true`).
+
+### Associative recall
+
+- Hybrid fact recall can now follow bounded 1–2 hop paths over active,
+  temporally valid, in-scope `fact_links`. Neighbors are scored with
+  `edge.weight * edge.confidence * relation_weight * hop_decay**depth` and get
+  an additive cross-session bridge bonus. The score is applied as a capped
+  post-fusion boost (`match += weight * graph_score * (1 - match)`); strongly
+  connected neighbors can also be added as graph-only candidates.
+- The traversal enforces the existing scope/owner, trust, retired/quarantine
+  visibility, and harmful-feedback suppression gates, and is skipped when
+  disabled. `trace --json` exposes each neighbor's `graph_score`, `hop`, and
+  `relation`.
+- New keys: `associative_recall_enabled` (`true`), `associative_hops` (`2`,
+  clamped 1–2), `associative_weight` (`0.12`), `associative_hop_decay`
+  (`0.5`), `associative_cross_session_bonus` (`0.15`),
+  `associative_max_seeds` (`5`), and `associative_max_edges` (`200`).
+- SQLite schema stays **v22**; both features use existing `facts`,
+  `fact_links`, `fact_history`, and `jobs` tables.
+
 ## [1.2.0] — 2026-12-11
 
 ### Schema
