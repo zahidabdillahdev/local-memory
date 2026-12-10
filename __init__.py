@@ -1143,6 +1143,45 @@ class LocalMemoryProvider(MemoryProvider):
             )
         }
 
+    def _associative_recall_kwargs(self) -> dict[str, Any]:
+        """Bounded fact-graph args for ``MemoryStore.search_hybrid``."""
+
+        cfg = self._config
+
+        def _int(key: str, default: int, low: int, high: int) -> int:
+            try:
+                value = int(float(cfg.get(key, default)))
+            except (TypeError, ValueError):
+                value = default
+            return max(low, min(high, value))
+
+        def _float(key: str, default: float, low: float, high: float) -> float:
+            try:
+                value = float(cfg.get(key, default))
+            except (TypeError, ValueError):
+                value = default
+            return max(low, min(high, value))
+
+        return {
+            "associative_enabled": bool(
+                cfg.get("associative_recall_enabled", True)
+            ),
+            "associative_hops": _int("associative_hops", 2, 1, 2),
+            "associative_weight": _float("associative_weight", 0.12, 0.0, 1.0),
+            "associative_hop_decay": _float(
+                "associative_hop_decay", 0.5, 0.0, 1.0
+            ),
+            "associative_cross_session_bonus": _float(
+                "associative_cross_session_bonus", 0.15, 0.0, 1.0
+            ),
+            "associative_max_seeds": _int(
+                "associative_max_seeds", 5, 1, 10
+            ),
+            "associative_max_edges": _int(
+                "associative_max_edges", 200, 10, 1000
+            ),
+        }
+
     def _with_historical_facts(
         self,
         facts: list[dict[str, Any]],
@@ -2719,6 +2758,7 @@ class LocalMemoryProvider(MemoryProvider):
             normalized,
             vector_scores=vector_scores,
             limit=max(limit * 3, limit),
+            **self._associative_recall_kwargs(),
             peer_id=self._peer_id,
             workspace_id=self._workspace_id,
             **read_scope,
@@ -2906,6 +2946,9 @@ class LocalMemoryProvider(MemoryProvider):
             "channels": {
                 "fts5": (fact_trace.get("channels") or {}).get("fts5", []),
                 "vector": (fact_trace.get("channels") or {}).get("vector", []),
+                "associative": (
+                    fact_trace.get("associative") or []
+                ),
                 "graph_links": graph_channel,
                 "temporal": (session_trace.get("channels") or {}).get("temporal", []),
                 "sessions": {
@@ -2929,6 +2972,16 @@ class LocalMemoryProvider(MemoryProvider):
             },
             "gates": {
                 "fact_candidate_count": int(fact_trace.get("candidate_count") or 0),
+                "associative_boosted": sum(
+                    1
+                    for item in (fact_trace.get("associative") or [])
+                    if not item.get("added")
+                ),
+                "associative_added": sum(
+                    1
+                    for item in (fact_trace.get("associative") or [])
+                    if item.get("added")
+                ),
                 "fact_passed": int(fact_trace.get("passed") or 0),
                 "fact_gate_dropped": int(fact_trace.get("gate_dropped") or 0),
                 "session_candidate_count": int(
@@ -3109,6 +3162,7 @@ class LocalMemoryProvider(MemoryProvider):
                     query,
                     vector_scores=vector_scores,
                     limit=search_limit,
+                    **self._associative_recall_kwargs(),
                     peer_id=self._peer_id,
                     workspace_id=self._workspace_id,
                     **read_scope,
@@ -5067,6 +5121,7 @@ class LocalMemoryProvider(MemoryProvider):
                 query,
                 vector_scores=vector_scores,
                 limit=limit,
+                **self._associative_recall_kwargs(),
                 category=category,
                 peer_id=self._peer_id,
                 workspace_id=self._workspace_id,
@@ -5203,6 +5258,7 @@ class LocalMemoryProvider(MemoryProvider):
                 query,
                 vector_scores=vector_scores,
                 limit=limit,
+                **self._associative_recall_kwargs(),
                 peer_id=self._peer_id,
                 workspace_id=self._workspace_id,
                 **read_scope,
@@ -5442,6 +5498,7 @@ class LocalMemoryProvider(MemoryProvider):
                     question,
                     vector_scores=fact_scores,
                     limit=limit,
+                    **self._associative_recall_kwargs(),
                     peer_id=self._peer_id,
                     workspace_id=self._workspace_id,
                     **read_scope,
@@ -5626,6 +5683,7 @@ class LocalMemoryProvider(MemoryProvider):
                     question,
                     vector_scores=fact_scores,
                     limit=limit,
+                    **self._associative_recall_kwargs(),
                     peer_id=self._peer_id,
                     workspace_id=self._workspace_id,
                     **read_scope,

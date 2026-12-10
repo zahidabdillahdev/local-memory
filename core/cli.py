@@ -832,6 +832,9 @@ def _trace(args: argparse.Namespace) -> int:
             "channels": {
                 "fts5": (fact_trace.get("channels") or {}).get("fts5", []),
                 "vector": (fact_trace.get("channels") or {}).get("vector", []),
+                "associative": (
+                    fact_trace.get("associative") or []
+                ),
                 "sessions": {
                     "fts5": (summary_trace.get("channels") or {}).get("fts5", []),
                     "vector": (summary_trace.get("channels") or {}).get("vector", []),
@@ -849,6 +852,16 @@ def _trace(args: argparse.Namespace) -> int:
             },
             "gates": {
                 "fact_candidate_count": fact_trace.get("candidate_count", 0),
+                "associative_boosted": sum(
+                    1
+                    for item in (fact_trace.get("associative") or [])
+                    if not item.get("added")
+                ),
+                "associative_added": sum(
+                    1
+                    for item in (fact_trace.get("associative") or [])
+                    if item.get("added")
+                ),
                 "fact_passed": fact_trace.get("passed", 0),
                 "fact_gate_dropped": fact_trace.get("gate_dropped", 0),
                 "session_candidate_count": summary_trace.get("candidate_count", 0),

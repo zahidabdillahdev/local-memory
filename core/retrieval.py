@@ -22,6 +22,18 @@ CANDIDATE_POOL = 30
 STRONG_SEMANTIC_FLOOR = 0.50
 RELATIVE_SCORE_MARGIN = 0.30
 
+# Bounded associative traversal weights for fact_links relations.  These are
+# deterministic ranking priors, not learned weights: typed evidence outranks a
+# generic "related" edge.
+ASSOCIATIVE_RELATION_WEIGHTS = {
+    "supports": 1.0,
+    "refines": 1.0,
+    "derived_from": 0.9,
+    "mitigates": 0.9,
+    "outcome_of": 0.85,
+    "related": 0.6,
+}
+
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
 _PHRASE_RE = re.compile(
     r'"([^"]{2,80})"|`([^`]{2,80})`'

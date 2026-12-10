@@ -33,6 +33,7 @@ try:
     )
     from .hardening import harden_database, normalize_unicode_text
     from .retrieval import (
+        ASSOCIATIVE_RELATION_WEIGHTS,
         CANDIDATE_POOL,
         anchor_match_score,
         apply_relative_margin,
@@ -2821,6 +2822,13 @@ class MemoryStore:
         min_match_score: float = 0.0,
         min_vector: float = 0.0,
         profile_min_match_score: float = 0.20,
+        associative_enabled: bool = False,
+        associative_hops: int = 2,
+        associative_weight: float = 0.12,
+        associative_hop_decay: float = 0.5,
+        associative_cross_session_bonus: float = 0.15,
+        associative_max_seeds: int = 5,
+        associative_max_edges: int = 200,
         multilingual_fallback: bool = False,
         multilingual_min_vector: float = 0.36,
         multilingual_min_match: float = 0.37,
@@ -3230,6 +3238,184 @@ class MemoryStore:
                 continue
             scored.append(item)
 
+        associative_trace: list[dict[str, Any]] = []
+        if associative_enabled and scored:
+            assoc_weight = max(0.0, min(1.0, float(associative_weight)))
+            assoc_hops = max(1, min(2, int(associative_hops)))
+            assoc_seeds = max(1, min(10, int(associative_max_seeds)))
+            assoc_max_edges = max(0, min(1000, int(associative_max_edges)))
+            assoc_decay = max(0.0, min(1.0, float(associative_hop_decay)))
+            assoc_cross_bonus = max(
+                0.0, min(1.0, float(associative_cross_session_bonus))
+            )
+            seed_rows = sorted(
+                scored,
+                key=lambda row: float(row.get("match_score") or 0.0),
+                reverse=True,
+            )[:assoc_seeds]
+            graph_scores = self.associative_scores(
+                [int(row["id"]) for row in seed_rows if row.get("id") is not None],
+                hops=assoc_hops,
+                max_edges=assoc_max_edges,
+                hop_decay=assoc_decay,
+                cross_session_bonus=assoc_cross_bonus,
+                max_seeds=assoc_seeds,
+                min_trust=float(min_trust),
+                as_of=as_of,
+                belief_as_of=belief_as_of,
+            )
+            if graph_scores:
+                by_id = {
+                    int(row["id"]): row
+                    for row in scored
+                    if row.get("id") is not None
+                }
+                for row in scored:
+                    fact_id = int(row.get("id") or 0)
+                    info = graph_scores.get(fact_id)
+                    if info is None:
+                        continue
+                    current = float(row.get("match_score") or 0.0)
+                    boosted = current + assoc_weight * float(
+                        info["graph_score"]
+                    ) * (1.0 - current)
+                    row["match_score"] = round(
+                        min(1.0, max(0.0, boosted)), 6
+                    )
+                    row["graph_score"] = round(
+                        float(info["graph_score"]), 6
+                    )
+                    row["associative_hop"] = int(info["hop"])
+                    row["associative_relation"] = str(info["relation"])
+                    associative_trace.append(
+                        {
+                            "fact_id": fact_id,
+                            "graph_score": row["graph_score"],
+                            "hop": row["associative_hop"],
+                            "relation": row["associative_relation"],
+                            "added": False,
+                            "match_score": row["match_score"],
+                        }
+                    )
+                missing = [
+                    fact_id
+                    for fact_id in graph_scores
+                    if fact_id not in by_id
+                ]
+                missing.sort(
+                    key=lambda fact_id: float(
+                        graph_scores[fact_id]["graph_score"]
+                    ),
+                    reverse=True,
+                )
+                missing = missing[: max(1, assoc_seeds) * 2]
+                if missing:
+                    placeholders = ",".join("?" for _ in missing)
+                    graph_sql = (
+                        "SELECT f.id, f.category, f.peer_id, "
+                        "f.workspace_id, f.scope_id, f.text, f.keywords, "
+                        "f.importance, f.confidence, f.trust, f.source, "
+                        "f.trust_tier, f.pinned, f.valid_from, f.valid_to, "
+                        "f.superseded_by, f.supersede_reason, f.recorded_at, "
+                        "f.superseded_at, f.source_event_id, "
+                        "f.source_session_id, f.created_at, "
+                        "f.last_recalled_at, f.recall_count, "
+                        "f.quarantine_reason, NULL AS rank FROM facts f "
+                        f"WHERE f.id IN ({placeholders})"
+                    )
+                    graph_params: list[Any] = list(missing)
+                    visibility_sql, visibility_params = (
+                        _fact_visibility_predicate(
+                            "f",
+                            include_superseded=include_superseded,
+                            as_of=as_of,
+                            belief_as_of=belief_as_of,
+                        )
+                    )
+                    graph_sql += visibility_sql
+                    graph_params.extend(visibility_params)
+                    if category:
+                        graph_sql += " AND f.category = ?"
+                        graph_params.append(category)
+                    if peer_id:
+                        graph_sql += " AND f.peer_id = ?"
+                        graph_params.append(peer_id)
+                    if workspace_id:
+                        graph_sql += " AND f.workspace_id = ?"
+                        graph_params.append(workspace_id)
+                    scope_sql, scope_params = _scope_predicate(
+                        "f.scope_id",
+                        scope_id=scope_id,
+                        scope_ids=scope_ids,
+                        all_scopes=all_scopes,
+                    )
+                    graph_sql += scope_sql
+                    graph_params.extend(scope_params)
+                    with self._lock:
+                        graph_rows = self._conn.execute(
+                            graph_sql, tuple(graph_params)
+                        ).fetchall()
+                    graph_feedback = self.feedback_summary(missing)
+                    for graph_row in graph_rows:
+                        row = dict(graph_row)
+                        fact_id = int(row.get("id") or 0)
+                        info = graph_scores.get(fact_id)
+                        if info is None or row.get("quarantine_reason"):
+                            continue
+                        if float(row.get("trust") or 0.0) < float(min_trust):
+                            continue
+                        feedback = graph_feedback.get(fact_id) or {}
+                        if int(feedback.get("harmful", 0) or 0) > 0:
+                            continue
+                        row["match_score"] = round(
+                            min(
+                                1.0,
+                                assoc_weight
+                                * float(info["graph_score"]),
+                            ),
+                            6,
+                        )
+                        row["graph_score"] = round(
+                            float(info["graph_score"]), 6
+                        )
+                        row["associative_hop"] = int(info["hop"])
+                        row["associative_relation"] = str(info["relation"])
+                        row["associative_added"] = True
+                        row["vector_score"] = 0.0
+                        row["bm25_score"] = 0.0
+                        row["rrf_score"] = 0.0
+                        row["anchor_score"] = 0.0
+                        row["feedback"] = dict(feedback)
+                        row["feedback_modifier"] = 0.0
+                        scored.append(row)
+                        by_id[fact_id] = row
+                        associative_trace.append(
+                            {
+                                "fact_id": fact_id,
+                                "graph_score": row["graph_score"],
+                                "hop": row["associative_hop"],
+                                "relation": row["associative_relation"],
+                                "added": True,
+                                "match_score": row["match_score"],
+                            }
+                        )
+                if trace_out is not None:
+                    associative_trace.sort(
+                        key=lambda item: float(
+                            item.get("graph_score") or 0.0
+                        ),
+                        reverse=True,
+                    )
+                    trace_out["associative"] = associative_trace
+                    channels = trace_out.get("channels")
+                    if isinstance(channels, dict):
+                        channels["associative"] = list(associative_trace)
+                    trace_out["associative_enabled"] = True
+                    trace_out["associative_seeds"] = [
+                        int(row["id"]) for row in seed_rows
+                    ]
+                    trace_out["associative_hops"] = assoc_hops
+                    trace_out["associative_edges_budget"] = assoc_max_edges
         scored.sort(key=lambda row: row["match_score"], reverse=True)
         max_multilingual_vector = 0.0
         if multilingual and scored:
@@ -3322,6 +3508,162 @@ class MemoryStore:
                     (now_text, *ids),
                 )
         return self._decorate_outcomes(selected)
+
+    def associative_scores(
+        self,
+        seed_fact_ids: Sequence[int],
+        *,
+        hops: int = 2,
+        max_edges: int = 200,
+        hop_decay: float = 0.5,
+        cross_session_bonus: float = 0.15,
+        max_seeds: int = 5,
+        min_trust: float = 0.0,
+        as_of: str = "",
+        belief_as_of: str = "",
+    ) -> dict[int, dict[str, Any]]:
+        """Bounded 1–2 hop traversal over active ``fact_links``.
+
+        Returns ``{neighbor_fact_id: {graph_score, hop, relation, path,
+        cross_session}}`` for neighbors reachable from *seed_fact_ids*.  The
+        traversal only follows active, temporally valid links whose owner and
+        scope match the seed fact, respects ``max_edges`` and ``max_seeds``,
+        and never mutates anything.
+        """
+
+        hops = max(1, min(2, int(hops)))
+        max_edges = max(0, min(1000, int(max_edges)))
+        max_seeds = max(1, min(10, int(max_seeds)))
+        hop_decay = max(0.0, min(1.0, float(hop_decay)))
+        cross_session_bonus = max(0.0, min(1.0, float(cross_session_bonus)))
+        as_of = normalize_temporal_time(as_of, date_end=True) if as_of else ""
+        belief_as_of = (
+            normalize_temporal_time(belief_as_of, date_end=True)
+            if belief_as_of
+            else ""
+        )
+        seed_ids: list[int] = []
+        seen_seeds: set[int] = set()
+        for value in seed_fact_ids:
+            try:
+                fact_id = int(value)
+            except (TypeError, ValueError):
+                continue
+            if fact_id <= 0 or fact_id in seen_seeds:
+                continue
+            seen_seeds.add(fact_id)
+            seed_ids.append(fact_id)
+            if len(seed_ids) >= max_seeds:
+                break
+        if not seed_ids:
+            return {}
+        placeholders = ",".join("?" for _ in seed_ids)
+        visibility_sql, visibility_params = _fact_visibility_predicate(
+            "facts", as_of=as_of, belief_as_of=belief_as_of
+        )
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM facts WHERE id IN ({placeholders})"
+                + visibility_sql,
+                tuple(seed_ids) + tuple(visibility_params),
+            ).fetchall()
+        seeds = {int(row["id"]): dict(row) for row in rows}
+        frontier: list[tuple[int, dict[str, Any]]] = [
+            (fact_id, seeds[fact_id]) for fact_id in seed_ids if fact_id in seeds
+        ]
+        if not frontier:
+            return {}
+        visited: set[int] = set(seeds)
+        results: dict[int, dict[str, Any]] = {}
+        edges_scanned = 0
+        for depth in range(1, hops + 1):
+            if not frontier or edges_scanned >= max_edges:
+                break
+            next_frontier: dict[int, dict[str, Any]] = {}
+            for node_id, node in frontier:
+                remaining = max_edges - edges_scanned
+                if remaining <= 0:
+                    break
+                try:
+                    links = self.get_fact_links(
+                        node_id,
+                        peer_id=str(node.get("peer_id") or ""),
+                        workspace_id=str(node.get("workspace_id") or ""),
+                        scope_id=str(node.get("scope_id") or ""),
+                        as_of=as_of,
+                        belief_as_of=belief_as_of,
+                        limit=min(50, remaining),
+                    )
+                except Exception:
+                    continue
+                edges_scanned += len(links)
+                node_session = str(node.get("source_session_id") or "")
+                for link in links:
+                    neighbor = dict(link.get("neighbor") or {})
+                    neighbor_id = int(neighbor.get("id") or 0)
+                    if not neighbor_id or neighbor_id in seeds:
+                        continue
+                    if neighbor.get("quarantine_reason"):
+                        continue
+                    try:
+                        trust = float(neighbor.get("trust") or 0.0)
+                    except (TypeError, ValueError):
+                        trust = 0.0
+                    if trust < float(min_trust):
+                        continue
+                    relation = str(link.get("relation") or "related")
+                    relation_weight = float(
+                        ASSOCIATIVE_RELATION_WEIGHTS.get(relation, 0.5)
+                    )
+                    try:
+                        weight = max(0.0, min(1.0, float(link.get("weight") or 0.0)))
+                        confidence = max(
+                            0.0, min(1.0, float(link.get("confidence") or 0.0))
+                        )
+                    except (TypeError, ValueError):
+                        weight = confidence = 0.0
+                    score = (
+                        weight
+                        * confidence
+                        * relation_weight
+                        * (hop_decay ** depth)
+                    )
+                    neighbor_session = str(
+                        neighbor.get("source_session_id") or ""
+                    )
+                    cross_session = bool(
+                        node_session
+                        and neighbor_session
+                        and node_session != neighbor_session
+                    )
+                    if cross_session:
+                        score += cross_session_bonus
+                    score = max(0.0, min(1.0, score))
+                    previous = results.get(neighbor_id)
+                    if previous is None or score > float(
+                        previous.get("graph_score") or 0.0
+                    ):
+                        results[neighbor_id] = {
+                            "graph_score": score,
+                            "hop": depth,
+                            "relation": relation,
+                            "path": [node_id, neighbor_id],
+                            "cross_session": cross_session,
+                        }
+                    if neighbor_id not in visited:
+                        next_frontier[neighbor_id] = neighbor
+            if not next_frontier:
+                break
+            visited.update(next_frontier)
+            ordered = sorted(
+                next_frontier.items(),
+                key=lambda item: float(
+                    results.get(item[0], {}).get("graph_score") or 0.0
+                ),
+                reverse=True,
+            )[:max_seeds]
+            frontier = [(neighbor_id, row) for neighbor_id, row in ordered]
+        return results
 
     def _fts_search(
         self,

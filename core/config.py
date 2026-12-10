@@ -321,6 +321,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "proactive_evolution_max_links": 3,
     "proactive_evolution_min_similarity": 0.68,
     "proactive_evolution_refresh_summary": True,
+    # v1.3.0 bounded associative recall over fact_links.
+    "associative_recall_enabled": True,
+    "associative_hops": 2,
+    "associative_weight": 0.12,
+    "associative_hop_decay": 0.5,
+    "associative_cross_session_bonus": 0.15,
+    "associative_max_seeds": 5,
+    "associative_max_edges": 200,
     "dream_enabled": True,
     "dream_interval_hours": 24,
     "dream_max_facts_per_run": 200,
@@ -848,15 +856,29 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
         config.get("proactive_evolution_refresh_summary"), True
     )
     for key, default, low, high in (
-        ("proactive_evolution_max_links", 3, 0, 10),
         ("proactive_evolution_min_similarity", 0.68, 0.0, 1.0),
+        ("associative_weight", 0.12, 0.0, 1.0),
+        ("associative_hop_decay", 0.5, 0.0, 1.0),
+        ("associative_cross_session_bonus", 0.15, 0.0, 1.0),
     ):
         try:
             result[key] = max(low, min(high, float(config.get(key, default))))
         except (TypeError, ValueError):
             result[key] = default
-    result["proactive_evolution_max_links"] = int(
-        result["proactive_evolution_max_links"]
+    for key, default, low, high in (
+        ("proactive_evolution_max_links", 3, 0, 10),
+        ("associative_hops", 2, 1, 2),
+        ("associative_max_seeds", 5, 1, 10),
+        ("associative_max_edges", 200, 10, 1000),
+    ):
+        try:
+            result[key] = max(
+                low, min(high, int(float(config.get(key, default))))
+            )
+        except (TypeError, ValueError):
+            result[key] = default
+    result["associative_recall_enabled"] = _coerce_bool(
+        config.get("associative_recall_enabled"), True
     )
     result["dream_enabled"] = _coerce_bool(
         config.get("dream_enabled"), True
