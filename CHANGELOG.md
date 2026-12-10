@@ -27,6 +27,11 @@ independent of the package version and is called out explicitly.
   is not a cold start. Warmup is local-only (no encode, no network call, and it
   is skipped when online model loading is enabled), and failures are logged
   without failing recall or backfill.
+- Turn-chunk embeddings are now model-aware: the background backfill
+  re-embeds chunk vectors that belong to a previous model instead of only
+  filling missing ones, so switching models no longer leaves stale inline
+  vectors behind. `stats` and `doctor` report chunk vector coverage and stale
+  vector counts.
 
 ### Review Center
 

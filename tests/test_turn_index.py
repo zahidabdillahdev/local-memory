@@ -236,6 +236,50 @@ class TurnStoreTests(unittest.TestCase):
         self.assertEqual(paused["status"], "ok")
         self.assertEqual(paused["embedded"], 0)
 
+    def test_backfill_refreshes_stale_model_vectors(self) -> None:
+        from core.embeddings import chunk_embedding_coverage
+
+        self.store.archive_turn(
+            "s1",
+            "I prefer PostgreSQL 16 for the analytics project.",
+            "We can use it for the new service.",
+            turn_id="t1",
+        )
+
+        class OldEmbedder:
+            model = "old-model"
+
+            def embed(self, texts, *, timeout=None):
+                return [[0.0, 1.0, 0.0] for _ in texts]
+
+        class NewEmbedder:
+            model = "new-model"
+
+            def embed(self, texts, *, timeout=None):
+                return [[1.0, 0.0] for _ in texts]
+
+        first = self.store.backfill_turn_embeddings(OldEmbedder(), limit=10)
+        self.assertGreater(first["embedded"], 0)
+        stale_coverage = chunk_embedding_coverage(self.store._conn, "new-model")
+        self.assertGreater(stale_coverage["stale_vectors"], 0)
+        self.assertFalse(stale_coverage["complete"])
+
+        refreshed = self.store.backfill_turn_embeddings(NewEmbedder(), limit=10)
+        self.assertGreater(refreshed["embedded"], 0)
+        self.assertGreater(refreshed["stale_vectors"], 0)
+        coverage = chunk_embedding_coverage(self.store._conn, "new-model")
+        self.assertEqual(coverage["stale_vectors"], 0)
+        self.assertEqual(coverage["missing"], 0)
+        self.assertTrue(coverage["complete"])
+        row = self.store._conn.execute(
+            "SELECT embedding_model, embedding_dim FROM event_chunks"
+        ).fetchone()
+        self.assertEqual(row["embedding_model"], "new-model")
+        self.assertEqual(row["embedding_dim"], 2)
+
+        idempotent = self.store.backfill_turn_embeddings(NewEmbedder(), limit=10)
+        self.assertEqual(idempotent["embedded"], 0)
+
 
 class Schema10To12MigrationTests(unittest.TestCase):
     def test_schema_10_to_12_preserves_data_and_is_idempotent(self) -> None:

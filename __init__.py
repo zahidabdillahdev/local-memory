@@ -759,6 +759,12 @@ class LocalMemoryProvider(MemoryProvider):
                         "local-memory: embedded %s turn chunks",
                         turn_result.get("embedded"),
                     )
+                if int(turn_result.get("stale_vectors") or 0) > 0:
+                    logger.info(
+                        "local-memory: refreshed %s stale turn-chunk vector(s) "
+                        "from a previous embedding model",
+                        turn_result.get("stale_vectors"),
+                    )
             # Preload local model state even when coverage was already
             # complete and the passes above embedded nothing: the first
             # interactive recall must not pay the cold load inside its

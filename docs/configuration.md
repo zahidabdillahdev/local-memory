@@ -214,6 +214,12 @@ MPS). Use float32 explicitly on CPU-only hosts. `embedding_trust_remote_code`
 defaults to false; enable it only after reviewing a model repository that
 requires custom code.
 
+Turn-chunk vectors are stored inline with the chunks and are model-aware: the
+background backfill re-embeds chunks whose vector came from a previous model,
+instead of only filling missing vectors, so switching models refreshes them
+automatically. `stats --json` and `doctor --json` report chunk vector coverage
+(`retrieval.chunk_embedding_coverage` and the embedding check details).
+
 `embedding_warmup` (default `true`) preloads the local model in the background
 right after the startup embedding backfill, so the first interactive recall is
 not a cold start. It only loads cached local weights when

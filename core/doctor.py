@@ -792,9 +792,15 @@ def _embedding_index_state(
         connection.row_factory = sqlite3.Row
         try:
             try:
-                from .embeddings import embedding_index_coverage
+                from .embeddings import (
+                    chunk_embedding_coverage,
+                    embedding_index_coverage,
+                )
             except ImportError:
-                from core.embeddings import embedding_index_coverage
+                from core.embeddings import (
+                    chunk_embedding_coverage,
+                    embedding_index_coverage,
+                )
 
             meta: dict[str, str] = {}
             for row in connection.execute("SELECT key, value FROM meta").fetchall():
@@ -807,6 +813,7 @@ def _embedding_index_state(
                 stored = int(row["dim"] or 0)
             coverage = embedding_index_coverage(connection, model)
             return {
+                "chunk_coverage": chunk_embedding_coverage(connection, model),
                 "stored_dimensions": stored,
                 "meta_provider": meta.get("embedding_index_provider", ""),
                 "meta_model": meta.get("embedding_index_model", ""),

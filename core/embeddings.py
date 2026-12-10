@@ -1887,6 +1887,98 @@ def embedding_index_coverage(
     return result
 
 
+def chunk_embedding_coverage(
+    connection: sqlite3.Connection,
+    model: str,
+) -> dict[str, Any]:
+    """Return model-aware coverage for inline turn-chunk vectors.
+
+    Turn chunks keep one inline embedding per row (not in the shared
+    ``embeddings`` table), so a model switch leaves old-model blobs behind
+    until the chunk is re-embedded.  This read-only helper makes that drift
+    visible to ``stats``, ``doctor``, and ``compact`` without loading a model.
+    """
+
+    active_model = str(model or "")
+    result: dict[str, Any] = {
+        "available": False,
+        "model": active_model,
+        "total": 0,
+        "current_vectors": 0,
+        "missing": 0,
+        "stale_vectors": 0,
+        "coverage": 0.0,
+        "complete": False,
+        "models": [],
+    }
+    try:
+        row = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'event_chunks'"
+        ).fetchone()
+    except sqlite3.Error:
+        return result
+    if row is None:
+        return result
+    result["available"] = True
+
+    def scalar(sql: str, params: tuple[Any, ...] = ()) -> int:
+        try:
+            found = connection.execute(sql, params).fetchone()
+        except sqlite3.Error:
+            return 0
+        return int(found[0] or 0) if found is not None else 0
+
+    result["total"] = scalar("SELECT COUNT(*) FROM event_chunks")
+    result["missing"] = scalar(
+        "SELECT COUNT(*) FROM event_chunks WHERE embedding IS NULL"
+    )
+    if active_model:
+        result["current_vectors"] = scalar(
+            "SELECT COUNT(*) FROM event_chunks "
+            "WHERE embedding IS NOT NULL AND embedding_model = ?",
+            (active_model,),
+        )
+    else:
+        result["current_vectors"] = scalar(
+            "SELECT COUNT(*) FROM event_chunks WHERE embedding IS NOT NULL"
+        )
+    result["stale_vectors"] = max(
+        0,
+        int(result["total"])
+        - int(result["current_vectors"])
+        - int(result["missing"]),
+    )
+    total = int(result["total"])
+    result["coverage"] = (
+        round(int(result["current_vectors"]) / total, 4) if total else 0.0
+    )
+    result["complete"] = bool(
+        total == 0 or (result["missing"] == 0 and result["stale_vectors"] == 0)
+    )
+    try:
+        rows = connection.execute(
+            "SELECT COALESCE(embedding_model, ''), embedding_dim, COUNT(*) "
+            "FROM event_chunks WHERE embedding IS NOT NULL "
+            "GROUP BY COALESCE(embedding_model, ''), embedding_dim"
+        ).fetchall()
+    except sqlite3.Error:
+        rows = []
+    result["models"] = sorted(
+        (
+            {
+                "model": str(row[0] or ""),
+                "dimensions": int(row[1] or 0),
+                "vectors": int(row[2] or 0),
+                "active": bool(active_model) and str(row[0] or "") == active_model,
+            }
+            for row in rows
+        ),
+        key=lambda item: (-item["vectors"], item["model"]),
+    )
+    return result
+
+
 def _normalize(vector: Sequence[float]) -> list[float]:
     values = [float(value) for value in vector]
     norm = math.sqrt(sum(value * value for value in values))

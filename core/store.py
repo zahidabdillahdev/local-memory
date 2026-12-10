@@ -23,6 +23,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 try:
     from .embeddings import (
         EMBEDDING_TABLE_SQL,
+        chunk_embedding_coverage,
         cosine,
         embedding_index_coverage,
         pack_vector,
@@ -45,6 +46,7 @@ try:
 except ImportError:  # direct import from the plugin directory
     from core.embeddings import (
         EMBEDDING_TABLE_SQL,
+        chunk_embedding_coverage,
         cosine,
         embedding_index_coverage,
         pack_vector,
@@ -4375,6 +4377,9 @@ class MemoryStore:
                 "embeddings": embeddings,
                 "embedding_coverage": round(coverage, 4),
                 "embedding_coverage_detail": coverage_detail,
+                "chunk_embedding_coverage": chunk_embedding_coverage(
+                    self._conn, embedding_model
+                ),
                 "embeddings_by_model": coverage_detail.get("models", []),
                 "stale_embedding_vectors": coverage_detail.get("stale_vectors", 0),
                 "active_embedding_model": embedding_model,
@@ -7726,10 +7731,17 @@ class MemoryStore:
         """Embed pending turn chunks without blocking interactive recall."""
         batch_size = max(1, min(128, int(batch_size)))
         limit = max(1, int(limit))
-        sql = (
-            "SELECT id, content FROM event_chunks WHERE embedding IS NULL"
-        )
+        model_name = str(embedding_model or getattr(embedder, "model", "") or "")
+        # Model-aware backfill: re-embed rows owned by a previous model instead
+        # of only filling NULLs, so a model switch refreshes stale inline chunk
+        # vectors rather than silently orphaning them.
+        where = "(embedding IS NULL"
         params: list[Any] = []
+        if model_name:
+            where += " OR COALESCE(embedding_model, '') <> ?"
+            params.append(model_name)
+        where += ")"
+        sql = f"SELECT id, content FROM event_chunks WHERE {where}"
         if session_id:
             sql += " AND session_id = ?"
             params.append(str(session_id))
@@ -7737,9 +7749,22 @@ class MemoryStore:
         params.append(limit)
         with self._lock:
             rows = self._conn.execute(sql, tuple(params)).fetchall()
+            stale = 0
+            if model_name:
+                stale_row = self._conn.execute(
+                    "SELECT COUNT(*) AS n FROM event_chunks "
+                    "WHERE embedding IS NOT NULL "
+                    "AND COALESCE(embedding_model, '') <> ?",
+                    (model_name,),
+                ).fetchone()
+                stale = int(stale_row["n"] or 0) if stale_row is not None else 0
         if not rows:
-            return {"status": "ok", "embedded": 0, "pending": 0}
-        model_name = str(embedding_model or getattr(embedder, "model", "") or "")
+            return {
+                "status": "ok",
+                "embedded": 0,
+                "pending": 0,
+                "stale_vectors": stale,
+            }
         embedded = 0
         status = "ok"
         for start in range(0, len(rows), batch_size):
@@ -7774,7 +7799,12 @@ class MemoryStore:
                         ),
                     )
                     embedded += 1
-        return {"status": status, "embedded": embedded, "pending": len(rows)}
+        return {
+            "status": status,
+            "embedded": embedded,
+            "pending": len(rows),
+            "stale_vectors": stale,
+        }
 
     def search_turn_chunks(
         self,
