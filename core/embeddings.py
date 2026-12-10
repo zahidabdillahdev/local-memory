@@ -185,6 +185,7 @@ class LocalEmbeddingProfile:
     query_prefix: str = ""
     document_prefix: str = ""
     supports_mrl: bool = False
+    float16_safe: bool = True
     trust_remote_code_required: bool = False
 
 
@@ -213,6 +214,18 @@ _LOCAL_PROFILE_SPECS = (
         label="BGE-M3 multilingual",
         dimensions=1024,
         max_seq_length=1024,
+    ),
+    LocalEmbeddingProfile(
+        model_id="google/embeddinggemma-300m",
+        label="EmbeddingGemma 300M",
+        dimensions=768,
+        max_seq_length=2048,
+        query_prompt="query",
+        document_prompt="document",
+        query_prefix="task: search result | query: ",
+        document_prefix="title: none | text: ",
+        supports_mrl=True,
+        float16_safe=False,
     ),
     LocalEmbeddingProfile(
         model_id="Snowflake/snowflake-arctic-embed-l-v2.0",
@@ -1052,7 +1065,7 @@ class LocalHFEmbeddingProvider(EmbeddingProvider):
             if device == "cpu":
                 return "float32"
             if device == "mps":
-                return "float16"
+                return "float16" if self._profile.float16_safe else "bfloat16"
             return "bfloat16"
         return requested
 

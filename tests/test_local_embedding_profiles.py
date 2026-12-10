@@ -34,6 +34,12 @@ class LocalEmbeddingProfileTests(unittest.TestCase):
             "BAAI/bge-small-en-v1.5": (384, "", "", ""),
             "BAAI/bge-base-en-v1.5": (768, "", "", ""),
             "BAAI/bge-m3": (1024, "", "", ""),
+            "google/embeddinggemma-300m": (
+                768,
+                "query",
+                "document",
+                "task: search result | query: ",
+            ),
             "Snowflake/snowflake-arctic-embed-l-v2.0": (
                 1024,
                 "query",
@@ -119,6 +125,26 @@ class LocalEmbeddingProfileTests(unittest.TestCase):
             local_embedding_prompt_plan(nomic_v2, query=False).prompt_name,
             "passage",
         )
+
+        gemma = resolve_local_embedding_profile(
+            "google/embeddinggemma-300m"
+        )
+        self.assertEqual(
+            local_embedding_prompt_plan(gemma, query=True).prompt_name,
+            "query",
+        )
+        self.assertEqual(
+            local_embedding_prompt_plan(gemma, query=False).prompt_name,
+            "document",
+        )
+        self.assertEqual(
+            local_embedding_prompt_plan(
+                gemma, query=True
+            ).fallback_prefix,
+            "task: search result | query: ",
+        )
+        self.assertTrue(gemma.supports_mrl)
+        self.assertFalse(gemma.float16_safe)
 
         e5 = resolve_local_embedding_profile(
             "intfloat/multilingual-e5-small"
@@ -246,6 +272,19 @@ class LocalEmbeddingProfileTests(unittest.TestCase):
         )
         self.assertEqual(explicit._resolve_dtype("cpu"), "float16")
 
+        gemma = LocalHFEmbeddingProvider(
+            EmbeddingConfig(
+                enabled=True,
+                provider="huggingface",
+                model="google/embeddinggemma-300m",
+                dimensions=768,
+                local_device="mps",
+                local_dtype="auto",
+            )
+        )
+        self.assertEqual(gemma._resolve_dtype("mps"), "bfloat16")
+        self.assertEqual(gemma._resolve_dtype("cpu"), "float32")
+
     def test_mrl_truncation_and_normalization(self) -> None:
         class FakeModel:
             max_seq_length = 768
@@ -275,6 +314,34 @@ class LocalEmbeddingProfileTests(unittest.TestCase):
             places=5,
         )
 
+    def test_embeddinggemma_mrl_truncation(self) -> None:
+        class FakeModel:
+            max_seq_length = 2048
+
+            def encode(self, texts, **kwargs):
+                return [[0.5] * 768 for _ in texts]
+
+        provider = LocalHFEmbeddingProvider(
+            EmbeddingConfig(
+                enabled=True,
+                provider="huggingface",
+                model="google/embeddinggemma-300m",
+                dimensions=512,
+                local_device="mps",
+                local_dtype="bfloat16",
+            )
+        )
+        provider._model = FakeModel()
+        provider._native_dimensions = 768
+        provider._dimensions = 512
+        vectors = provider.embed(["a memory"])
+        self.assertEqual(len(vectors[0]), 512)
+        self.assertAlmostEqual(
+            math.sqrt(sum(value * value for value in vectors[0])),
+            1.0,
+            places=5,
+        )
+
     def test_setup_uses_profile_dimensions_and_new_flags(self) -> None:
         updates = embedding_setup_values(
             "huggingface",
@@ -287,6 +354,12 @@ class LocalEmbeddingProfileTests(unittest.TestCase):
         self.assertEqual(updates["embedding_max_seq_length"], 512)
         self.assertEqual(updates["embedding_dtype"], "float32")
         self.assertTrue(updates["embedding_trust_remote_code"])
+
+        gemma = embedding_setup_values(
+            "huggingface", model="google/embeddinggemma-300m"
+        )
+        self.assertEqual(gemma["embedding_dimensions"], 768)
+        self.assertEqual(gemma["embedding_max_seq_length"], 2048)
 
         qwen = embedding_setup_values("qwen3")
         self.assertEqual(qwen["embedding_model"], "Qwen/Qwen3-Embedding-0.6B")

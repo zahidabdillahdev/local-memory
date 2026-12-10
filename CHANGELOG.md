@@ -4,6 +4,17 @@ All notable changes to `local-memory` are documented here. The project follows
 [Semantic Versioning](https://semver.org/); the SQLite schema version is
 independent of the package version and is called out explicitly.
 
+## [Unreleased]
+
+### Local embeddings
+
+- Added a tested `google/embeddinggemma-300m` profile: 768 dimensions,
+  2048-token context, native `query`/`document` prompts with prefix
+  fallback, MRL truncation, and bfloat16 instead of float16 on MPS
+  (the model does not support float16 activations). The model is gated
+  under the Gemma license, so accept it on Hugging Face and predownload it
+  before enabling offline loading.
+
 ## [1.1.0] — 2026-12-09
 
 SQLite schema remains **v21**; the seven default agent tools and the zero-LLM

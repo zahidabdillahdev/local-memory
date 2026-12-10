@@ -205,10 +205,11 @@ Config shape:
 }
 ```
 
-`embedding_dtype: auto` resolves to float32 on CPU and float16 on MPS. Use
-float32 explicitly on CPU-only hosts. `embedding_trust_remote_code` defaults to
-false; enable it only after reviewing a model repository that requires custom
-code.
+`embedding_dtype: auto` resolves to float32 on CPU and float16 on MPS, except
+for profiles that cannot run float16 (EmbeddingGemma resolves to bfloat16 on
+MPS). Use float32 explicitly on CPU-only hosts. `embedding_trust_remote_code`
+defaults to false; enable it only after reviewing a model repository that
+requires custom code.
 
 #### Tested model profiles
 
@@ -218,13 +219,17 @@ code.
 | `BAAI/bge-small-en-v1.5` | 384 | 512 | none | English; fast CPU baseline |
 | `BAAI/bge-base-en-v1.5` | 768 | 512 | none | English; optional query instruction |
 | `BAAI/bge-m3` | 1024 | 8192 | none | Multilingual; dense vectors only in this plugin |
+| `google/embeddinggemma-300m` | 768 | 2048 | `query` / `document` prompts; prefixes as fallback | MRL; gated (Gemma license); requires bfloat16 or float32 |
 | `Snowflake/snowflake-arctic-embed-l-v2.0` | 1024 | 8192 | `query` prompt | Multilingual long context |
 | `nomic-ai/nomic-embed-text-v1.5` | 768 | 8192 | `search_query: ` / `search_document: ` | MRL; custom code may require trust flag on older stacks |
 | `nomic-ai/nomic-embed-text-v2-moe` | 768 | 512 | `query` / `passage` prompts; prefixes as fallback | MRL; custom code may require trust flag on older stacks |
 | `intfloat/multilingual-e5-small` | 384 | 512 | `query: ` / `passage: ` | Multilingual; tiny |
 
-All listed models are ungated. The plugin does not load GGUF artifacts directly;
-use a GGUF-capable server and the OpenAI-compatible provider if needed.
+All listed models are ungated except `google/embeddinggemma-300m`, which is a
+gated Gemma model: accept the license on Hugging Face, run `hf auth login`, and
+predownload it before enabling `embedding_local_files_only`. The plugin does not
+load GGUF artifacts directly; use a GGUF-capable server and the
+OpenAI-compatible provider if needed.
 
 #### Multi-model switching and cleanup
 
