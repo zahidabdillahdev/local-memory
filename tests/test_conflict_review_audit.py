@@ -129,6 +129,60 @@ class ConflictAuditTests(unittest.TestCase):
         self.assertTrue(audit["truncated"])
 
 
+class ConflictAuditCoverageTests(unittest.TestCase):
+    def test_default_audit_scans_every_pair(self) -> None:
+        facts = [
+            {
+                "id": index + 1,
+                "text": f"Note{index} zebra quokka{index}",
+                "category": "general",
+            }
+            for index in range(20)
+        ]
+        audit = audit_fact_conflicts(facts)
+        self.assertEqual(audit["pairs_total"], 190)
+        self.assertEqual(audit["pairs_scanned"], 190)
+        self.assertEqual(audit["max_pairs"], 190)
+        self.assertFalse(audit["truncated"])
+
+    def test_large_sets_fall_back_to_finite_cap(self) -> None:
+        facts = [
+            {
+                "id": index + 1,
+                "text": f"Note{index} zebra quokka{index}",
+                "category": "general",
+            }
+            for index in range(550)
+        ]
+        audit = audit_fact_conflicts(facts)
+        self.assertEqual(audit["pairs_total"], 550 * 549 // 2)
+        self.assertEqual(audit["pairs_scanned"], 30000)
+        self.assertEqual(audit["max_pairs"], 30000)
+        self.assertTrue(audit["truncated"])
+
+    def test_features_are_computed_once_per_fact(self) -> None:
+        from unittest import mock
+
+        import core.conflict as conflict_module
+
+        facts = [
+            {
+                "id": index + 1,
+                "text": f"Note{index} zebra quokka{index}",
+                "category": "general",
+            }
+            for index in range(12)
+        ]
+        real_normalize = conflict_module.normalize_text
+        with mock.patch.object(
+            conflict_module,
+            "normalize_text",
+            wraps=real_normalize,
+        ) as wrapped:
+            audit_fact_conflicts(facts)
+        self.assertEqual(wrapped.call_count, len(facts))
+
+
 class DuplicateCleanupTests(unittest.TestCase):
     def test_add_fact_retires_every_exact_duplicate_in_one_transaction(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lm-duplicate-") as tmp:

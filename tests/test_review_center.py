@@ -435,11 +435,87 @@ class ReviewCenterTests(unittest.TestCase):
         )
         self.assertTrue(queue["coverage"]["partial"])
 
-    def test_review_queue_defaults_to_thirty_thousand_pairs(self) -> None:
+    def test_review_queue_default_audits_all_pairs(self) -> None:
         default = inspect.signature(
             build_review_queue
         ).parameters["max_pairs"].default
-        self.assertEqual(default, 30000)
+        self.assertIsNone(default)
+        for index in range(20):
+            self.store.add_fact(
+                f"Note{index} zebra quokka{index}", category="general"
+            )
+        queue = build_review_queue(
+            self.store,
+            workspace_id="",
+            scope_ids=[""],
+            facts_limit=100,
+        )
+        self.assertEqual(queue["audit"]["pairs_total"], 190)
+        self.assertEqual(queue["audit"]["pairs_scanned"], 190)
+        self.assertEqual(
+            queue["coverage"]["pairs"], {"scanned": 190, "total": 190}
+        )
+        self.assertFalse(queue["audit"]["truncated"])
+
+    def test_default_review_finds_conflict_after_thirty_thousand_pairs(
+        self,
+    ) -> None:
+        for index in range(1, 249):
+            self.store.add_fact(
+                f"Note{index} zebra quokka{index}", category="general"
+            )
+        old = self.store.add_fact(
+            "The deployment port is 8080", category="tool"
+        )
+        new = self.store.add_fact(
+            "The deployment port is 9090", category="tool"
+        )
+        queue = build_review_queue(
+            self.store,
+            workspace_id="",
+            scope_ids=[""],
+            facts_limit=500,
+        )
+        pairs_total = 250 * 249 // 2
+        self.assertGreater(pairs_total, 30000)
+        self.assertEqual(queue["audit"]["pairs_total"], pairs_total)
+        self.assertEqual(queue["audit"]["pairs_scanned"], pairs_total)
+        self.assertFalse(queue["audit"]["truncated"])
+        self.assertEqual(
+            queue["coverage"]["pairs"],
+            {"scanned": pairs_total, "total": pairs_total},
+        )
+        self.assertFalse(queue["coverage"]["partial"])
+        conflict_pairs = {
+            frozenset(
+                (int(item["left"]["id"]), int(item["right"]["id"]))
+            )
+            for item in queue["items"]
+            if item["kind"] == "conflict"
+        }
+        self.assertIn(
+            frozenset((int(old["id"]), int(new["id"]))), conflict_pairs
+        )
+
+    def test_review_explicit_max_pairs_still_truncates(self) -> None:
+        for index in range(5):
+            self.store.add_fact(
+                f"Note{index} zebra quokka{index}", category="general"
+            )
+        queue = build_review_queue(
+            self.store,
+            workspace_id="",
+            scope_ids=[""],
+            facts_limit=100,
+            max_pairs=3,
+        )
+        self.assertEqual(queue["audit"]["pairs_scanned"], 3)
+        self.assertEqual(queue["audit"]["pairs_total"], 10)
+        self.assertTrue(queue["audit"]["truncated"])
+        self.assertEqual(
+            queue["coverage"]["pairs"], {"scanned": 3, "total": 10}
+        )
+        self.assertTrue(queue["coverage"]["partial"])
 
     def test_format_review_coverage_line_is_ascii(self) -> None:
         line = format_review_coverage(
@@ -771,9 +847,15 @@ class ReviewPairCapTests(unittest.TestCase):
         cli_module.register_cli(local_memory)
         return parser
 
-    def test_review_default_pair_cap_is_thirty_thousand(self) -> None:
+    def test_review_default_pair_cap_is_auto(self) -> None:
         args = self._parser().parse_args(["local-memory", "review"])
-        self.assertEqual(args.max_pairs, 30000)
+        self.assertIsNone(args.max_pairs)
+
+    def test_review_explicit_pair_cap_still_wins(self) -> None:
+        args = self._parser().parse_args(
+            ["local-memory", "review", "--max-pairs", "5000"]
+        )
+        self.assertEqual(args.max_pairs, 5000)
 
     def test_conflicts_default_pair_cap_stays_fifty_thousand(self) -> None:
         args = self._parser().parse_args(["local-memory", "conflicts"])

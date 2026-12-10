@@ -88,6 +88,42 @@ _SHORT_FACT_CHARS = 120
 _SHORT_DUPLICATE_THRESHOLD = 0.88
 _CONTAINMENT_LEXICAL_FLOOR = 0.45
 
+# Default audit coverage: with lexical features computed once per fact a full
+# O(n^2) scan is cheap, so audit every pair up to this bound.  Larger sets keep
+# a finite cap and report coverage.partial instead of silently hiding findings.
+_AUTO_ALL_PAIRS_LIMIT = 150_000
+_AUTO_CAPPED_PAIRS = 30_000
+
+
+@dataclass(frozen=True)
+class _FactFeatures:
+    """Lexical features computed once per fact and reused for every pair."""
+
+    text: str
+    normalized: str
+    tokens: frozenset[str]
+    entities: frozenset[str]
+    word_tokens: frozenset[str]
+    sequence: tuple[str, ...]
+    negation: bool
+    update_cue: bool
+
+    @classmethod
+    def build(cls, text: Any) -> "_FactFeatures":
+        value = str(text or "")
+        normalized = normalize_text(value)
+        casefolded = normalized.casefold()
+        return cls(
+            text=value,
+            normalized=casefolded,
+            tokens=frozenset(_tokens(value)),
+            entities=frozenset(_entities(value)),
+            word_tokens=frozenset(re.findall(r"[a-z0-9_]+", casefolded)),
+            sequence=tuple(_WORD_SEQUENCE_RE.findall(normalized)),
+            negation=has_negation(value),
+            update_cue=has_update_cue(value),
+        )
+
 
 def _word_tokens(text: Any) -> set[str]:
     """Lowercase word tokens for conservative containment checks."""
@@ -95,11 +131,11 @@ def _word_tokens(text: Any) -> set[str]:
     return set(re.findall(r"[a-z0-9_]+", normalize_text(text).casefold()))
 
 
-def _tokens_contained(left: Any, right: Any) -> bool:
+def _tokens_contained_sets(
+    left_tokens: frozenset[str], right_tokens: frozenset[str]
+) -> bool:
     """True when the shorter fact's words are a subset of the longer one's."""
 
-    left_tokens = _word_tokens(left)
-    right_tokens = _word_tokens(right)
     if not left_tokens or not right_tokens:
         return False
     shorter, longer = (
@@ -110,6 +146,12 @@ def _tokens_contained(left: Any, right: Any) -> bool:
     if len(shorter) < 2:
         return False
     return shorter <= longer
+
+
+def _tokens_contained(left: Any, right: Any) -> bool:
+    """True when the shorter fact's words are a subset of the longer one's."""
+
+    return _tokens_contained_sets(_word_tokens(left), _word_tokens(right))
 
 
 def _entity_context_aligned(left: Any, right: Any) -> bool:
@@ -164,18 +206,11 @@ def _is_value_token(token: str) -> bool:
     )
 
 
-def _single_value_update(old_text: Any, new_text: Any) -> bool:
-    """Detect one value-like span replaced inside a stable sentence frame.
+def _single_value_update_sequences(
+    old_tokens: Sequence[str], new_tokens: Sequence[str]
+) -> bool:
+    """Detect one replaced value-like span in precomputed token sequences."""
 
-    The check is structural: both statements must share at least two leading
-    tokens, differ in exactly one contiguous middle span, and at least one side
-    of that span must be composed only of value-like tokens. Subject changes,
-    purpose changes, and wordy rewrites stay ambiguous instead of being
-    promoted to updates.
-    """
-
-    old_tokens = _sequence_tokens(old_text)
-    new_tokens = _sequence_tokens(new_text)
     if len(old_tokens) < 3 or len(new_tokens) < 3:
         return False
     prefix = 0
@@ -204,6 +239,21 @@ def _single_value_update(old_text: Any, new_text: Any) -> bool:
     old_value = all(_is_value_token(token) for token in old_middle)
     new_value = all(_is_value_token(token) for token in new_middle)
     return old_value or new_value
+
+
+def _single_value_update(old_text: Any, new_text: Any) -> bool:
+    """Detect one value-like span replaced inside a stable sentence frame.
+
+    The check is structural: both statements must share at least two leading
+    tokens, differ in exactly one contiguous middle span, and at least one side
+    of that span must be composed only of value-like tokens. Subject changes,
+    purpose changes, and wordy rewrites stay ambiguous instead of being
+    promoted to updates.
+    """
+
+    return _single_value_update_sequences(
+        _sequence_tokens(old_text), _sequence_tokens(new_text)
+    )
 
 
 def _scope_relation(left: dict[str, Any], right: dict[str, Any]) -> str:
@@ -235,13 +285,17 @@ def _audit_fact_ref(fact: dict[str, Any]) -> dict[str, Any]:
 def audit_fact_conflicts(
     facts: Sequence[dict[str, Any]],
     *,
-    max_pairs: int = 50000,
+    max_pairs: int | None = None,
     near_duplicate_threshold: float = 0.82,
 ) -> dict[str, Any]:
     """Return a read-only duplicate/conflict audit grouped by boundary.
 
     The audit intentionally uses deterministic lexical and entity evidence.
     It never writes, never auto-supersedes, and never loads embeddings.
+    Lexical features are computed once per fact, so the pair loop only compares
+    precomputed sets and token sequences.  ``max_pairs=None`` audits every pair
+    when the fact set is at or below ``_AUTO_ALL_PAIRS_LIMIT`` and otherwise
+    falls back to a finite cap so coverage is reported honestly.
     """
 
     active = [
@@ -249,41 +303,73 @@ def audit_fact_conflicts(
         for fact in facts
         if int(fact.get("id") or 0)
     ]
-    max_pairs = max(1, int(max_pairs))
+    total_pairs = len(active) * (len(active) - 1) // 2
+    if max_pairs is None:
+        effective_max_pairs = (
+            total_pairs
+            if total_pairs <= _AUTO_ALL_PAIRS_LIMIT
+            else _AUTO_CAPPED_PAIRS
+        )
+    else:
+        effective_max_pairs = max(1, int(max_pairs))
+    features = [_FactFeatures.build(fact.get("text")) for fact in active]
+    scopes = [str(fact.get("scope_id") or "") for fact in active]
+    categories = [str(fact.get("category") or "general") for fact in active]
     groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     evaluated = 0
     truncated = False
-    for index, left in enumerate(active):
+    for index in range(len(active)):
         if truncated:
             break
-        for right in active[index + 1:]:
-            if evaluated >= max_pairs:
+        left = active[index]
+        left_features = features[index]
+        left_scope = scopes[index]
+        left_category = categories[index]
+        for right_index in range(index + 1, len(active)):
+            if evaluated >= effective_max_pairs:
                 truncated = True
                 break
             evaluated += 1
-            left_text = str(left.get("text") or "")
-            right_text = str(right.get("text") or "")
-            left_tokens = _tokens(left_text)
-            right_tokens = _tokens(right_text)
-            lexical = _jaccard(left_tokens, right_tokens)
-            entity = _entity_overlap(_entities(left_text), _entities(right_text))
+            right = active[right_index]
+            right_features = features[right_index]
+            lexical = _jaccard(left_features.tokens, right_features.tokens)
+            entity = _entity_overlap(
+                left_features.entities, right_features.entities
+            )
             score = max(lexical, 0.70 * lexical + 0.30 * entity)
-            exact = (
-                normalize_text(left_text).casefold()
-                == normalize_text(right_text).casefold()
+            exact = left_features.normalized == right_features.normalized
+            slot_update = (
+                _single_value_update_sequences(
+                    left_features.sequence, right_features.sequence
+                )
+                or _single_value_update_sequences(
+                    right_features.sequence, left_features.sequence
+                )
             )
-            slot_update = _single_value_update(left_text, right_text) or _single_value_update(
-                right_text, left_text
+            negation_flip = (
+                left_features.negation != right_features.negation
             )
-            negation_flip = has_negation(left_text) != has_negation(right_text)
-            update_cue = has_update_cue(left_text) or has_update_cue(right_text)
+            update_cue = (
+                left_features.update_cue or right_features.update_cue
+            )
             contained = (
                 lexical >= _CONTAINMENT_LEXICAL_FLOOR
-                and _tokens_contained(left_text, right_text)
-                and _entity_context_aligned(left_text, right_text)
+                and _tokens_contained_sets(
+                    left_features.word_tokens,
+                    right_features.word_tokens,
+                )
+                and left_features.entities == right_features.entities
             )
-            scope_relation = _scope_relation(left, right)
-            category_relation = _category_relation(left, right)
+            right_scope = scopes[right_index]
+            right_category = categories[right_index]
+            scope_relation = (
+                "same_scope" if left_scope == right_scope else "cross_scope"
+            )
+            category_relation = (
+                "same_category"
+                if left_category == right_category
+                else "cross_category"
+            )
             same_boundary = (
                 scope_relation == "same_scope"
                 and category_relation == "same_category"
@@ -337,7 +423,7 @@ def audit_fact_conflicts(
                     "entity": round(entity, 4),
                     "score": round(score, 4),
                     "shared_entities": sorted(
-                        _entities(left_text) & _entities(right_text)
+                        left_features.entities & right_features.entities
                     ),
                     "negation_flip": negation_flip,
                     "update_cue": update_cue,
@@ -373,8 +459,8 @@ def audit_fact_conflicts(
         "read_only": True,
         "facts_scanned": len(active),
         "pairs_scanned": evaluated,
-        "pairs_total": len(active) * (len(active) - 1) // 2,
-        "max_pairs": max_pairs,
+        "pairs_total": total_pairs,
+        "max_pairs": effective_max_pairs,
         "truncated": truncated,
         "totals": totals,
         "groups": grouped,

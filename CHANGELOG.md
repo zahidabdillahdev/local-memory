@@ -42,8 +42,14 @@ independent of the package version and is called out explicitly.
 - `review --json` adds an additive `coverage` object with shown/total counts for
   active facts, pending observations, and session lessons, plus scanned/total
   pair counts and a `partial` flag; `counts` is unchanged.
-- The Review queue now compares up to 30,000 conflict pairs by default (up from
-  15,000); the standalone `conflicts` command keeps its 50,000-pair default.
+- The Review queue audits every active-fact pair when the set is at or below
+  150,000 pairs and otherwise keeps a finite 30,000-pair cap, reporting
+  `coverage.partial`; an explicit `--max-pairs` value still wins. The standalone
+  `conflicts` command keeps its 50,000-pair default.
+- Conflict auditing now computes lexical and entity features once per fact
+  instead of once per pair, so a full 100,000+ pair scan finishes in well under
+  a second and the default review no longer hides findings beyond the old
+  30,000-pair cutoff.
 - The TUI Review and Pending tabs load up to 200 rows each, show the Review tab
   as shown/total with a partial marker, and the empty state names the scanned
   subset instead of claiming the whole queue is clear.

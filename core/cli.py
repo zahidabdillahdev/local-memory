@@ -2319,7 +2319,11 @@ def _review(args: argparse.Namespace) -> int:
             all_scopes=scope_filter is None,
             item_limit=max(1, min(200, int(getattr(args, "limit", 60)))),
             facts_limit=max(2, min(2000, int(getattr(args, "facts_limit", 500)))),
-            max_pairs=max(1, min(500000, int(getattr(args, "max_pairs", 30000)))),
+            max_pairs=(
+                None
+                if getattr(args, "max_pairs", None) is None
+                else max(1, min(500000, int(args.max_pairs)))
+            ),
         )
     except (sqlite3.Error, OSError) as exc:
         return _storage_error(args, "local-memory review", exc)
@@ -3979,8 +3983,11 @@ def register_cli(subparser: Any) -> None:
     review.add_argument(
         "--max-pairs",
         type=int,
-        default=30000,
-        help="maximum conflict pairs to compare (default: 30000)",
+        default=None,
+        help=(
+            "maximum conflict pairs to compare (default: audit all pairs up "
+            "to 150000, then fall back to 30000)"
+        ),
     )
     _add_output_args(review)
     review.set_defaults(func=_review)

@@ -219,7 +219,7 @@ def build_review_queue(
     all_scopes: bool = False,
     item_limit: int = 60,
     facts_limit: int = 500,
-    max_pairs: int = 30000,
+    max_pairs: int | None = None,
 ) -> dict[str, Any]:
     """Build one deterministic review queue from existing SQLite signals."""
 
