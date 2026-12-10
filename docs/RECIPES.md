@@ -1,7 +1,7 @@
 # Recipes
 
 Copy-paste, verified configurations for common `local-memory` setups. Every
-recipe uses the same single SQLite file and Schema v21; switching modes never
+recipe uses the same single SQLite file and Schema v22; switching modes never
 rewrites existing facts, and you can always return to zero-download with
 Recipe 1.
 
@@ -282,7 +282,7 @@ The dry-run reports counts for every affected table: `events`, `summaries`,
 `graph_entities`. It also reports `session_found` and any post-transaction
 foreign-key `orphans`.
 
-Policy notes for schema `v21`:
+Policy notes for schema `v22`:
 
 - `retrieval_feedback` stores redacted query text keyed by `fact_id` but has no
   `session_id`, so it cannot be enumerated per session. With `--include-facts`,

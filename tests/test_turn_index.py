@@ -236,6 +236,47 @@ class TurnStoreTests(unittest.TestCase):
         self.assertEqual(paused["status"], "ok")
         self.assertEqual(paused["embedded"], 0)
 
+    def test_embedding_update_skips_chunk_fts_but_content_update_refreshes(
+        self,
+    ) -> None:
+        self.store.archive_turn(
+            "s1",
+            "I prefer PostgreSQL 16 for the analytics project.",
+            "Noted.",
+            turn_id="t1",
+        )
+        chunk = self.store._conn.execute(
+            "SELECT id FROM event_chunks"
+        ).fetchone()
+        self.assertIsNotNone(chunk)
+        chunk_id = int(chunk["id"])
+        conn = self.store._conn
+
+        before = conn.total_changes
+        conn.execute(
+            "UPDATE event_chunks SET embedding = ?, embedding_model = ?, "
+            "embedding_dim = ? WHERE id = ?",
+            (pack_vector([1.0, 0.0]), "test-model", 2, chunk_id),
+        )
+        # The old AFTER UPDATE trigger would have churned FTS here.
+        self.assertEqual(conn.total_changes - before, 1)
+        conn.commit()
+        self.assertEqual(
+            len(self.store.search_turn_chunks("PostgreSQL", limit=5)), 1
+        )
+
+        before = conn.total_changes
+        conn.execute(
+            "UPDATE event_chunks SET content = ? WHERE id = ?",
+            ("User upgraded MariaDB 11 for the reporting project.", chunk_id),
+        )
+        self.assertGreater(conn.total_changes - before, 1)
+        conn.commit()
+        self.assertEqual(self.store.search_turn_chunks("PostgreSQL", limit=5), [])
+        hits = self.store.search_turn_chunks("MariaDB", limit=5)
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(int(hits[0]["id"]), chunk_id)
+
     def test_backfill_refreshes_stale_model_vectors(self) -> None:
         from core.embeddings import chunk_embedding_coverage
 
@@ -341,7 +382,7 @@ class Schema10To12MigrationTests(unittest.TestCase):
             store = MemoryStore(db_path)
             try:
                 self.assertEqual(
-                    store._conn.execute("PRAGMA user_version").fetchone()[0], 21
+                    store._conn.execute("PRAGMA user_version").fetchone()[0], 22
                 )
                 self.assertEqual(
                     store._conn.execute(
@@ -392,7 +433,7 @@ class Schema10To12MigrationTests(unittest.TestCase):
             reopened = MemoryStore(db_path)
             try:
                 self.assertEqual(
-                    reopened._conn.execute("PRAGMA user_version").fetchone()[0], 21
+                    reopened._conn.execute("PRAGMA user_version").fetchone()[0], 22
                 )
                 again = reopened.index_session_turns("s1")
                 self.assertEqual(again["chunks_indexed"], 0)

@@ -394,7 +394,7 @@ class SchemaAndLinkHistoryTests(unittest.TestCase):
             conn.close()
             reopened = MemoryStore(db)
             try:
-                self.assertEqual(reopened.schema_version(), 21)
+                self.assertEqual(reopened.schema_version(), 22)
                 self.assertEqual(
                     [row["id"] for row in reopened.get_fact_links(first["id"])],
                     [1],

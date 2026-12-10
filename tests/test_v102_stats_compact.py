@@ -97,7 +97,7 @@ class StatsCommandTests(unittest.TestCase):
             self.assertEqual(code, 0, err)
             data = json.loads(out)
             self.assertTrue(data["ok"])
-            self.assertEqual(data["db"]["schema_version"], 21)
+            self.assertEqual(data["db"]["schema_version"], 22)
             self.assertTrue(data["db"]["journal_mode"])
             self.assertTrue(data["db"]["permissions_secure"])
             self.assertGreater(data["db"]["size_bytes"], 0)
@@ -109,7 +109,7 @@ class StatsCommandTests(unittest.TestCase):
             self.assertEqual(code, 0, err)
             self.assertIn("local-memory stats", out)
             self.assertIn("Storage & schema", out)
-            self.assertIn("schema        v21", out)
+            self.assertIn("schema        v22", out)
             self.assertIn("Memory", out)
             self.assertIn("Retrieval & embeddings", out)
 

@@ -50,7 +50,7 @@ jobs:
       - name: Unit tests (pytest)
         working-directory: tests
         run: python -m pytest -c pytest.ini
-      - name: Schema v18 -> v19 -> v20 -> v21 migration fixtures
+      - name: Schema v18 -> v19 -> v20 -> v21 -> v22 migration fixtures
         working-directory: tests
         run: >
           python -m pytest -c pytest.ini

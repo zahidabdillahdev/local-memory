@@ -43,7 +43,7 @@ except ImportError:  # direct import from the plugin directory
     from core.maintenance import resolve_backup_dir
 
 EXPECTED_PLUGIN_VERSION = "1.1.0"
-EXPECTED_SCHEMA_VERSION = 21
+EXPECTED_SCHEMA_VERSION = 22
 MIN_PYTHON = (3, 10)
 MIN_RICH = "13.7"
 MIN_TEXTUAL = "0.86"
@@ -1711,18 +1711,18 @@ def _db_checks(
             details={"missing": missing_tables},
         )
     )
-    if schema_version >= 21:
+    if schema_version >= 22:
         feedback_ok = "retrieval_feedback" in existing_tables
         checks.append(
             Check(
                 id="database:feedback-table",
                 category="Database Health & Permissions",
-                name="Schema v21 feedback table",
+                name="Schema v22 feedback table",
                 status=OK if feedback_ok else FAIL,
                 message=(
                     "retrieval_feedback is present"
                     if feedback_ok
-                    else "schema v21 retrieval_feedback table is missing"
+                    else "schema v22 retrieval_feedback table is missing"
                 ),
                 details={"table": "retrieval_feedback"},
             )

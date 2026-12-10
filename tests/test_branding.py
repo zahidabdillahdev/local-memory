@@ -245,7 +245,7 @@ class BrandingTests(unittest.TestCase):
 
         self.assertIn("Seven default agent tools", contributing)
         self.assertIn("Zero-LLM deterministic hot path", contributing)
-        self.assertIn("v18 -> v19 -> v20 -> v21", contributing)
+        self.assertIn("v18 -> v19 -> v20 -> v21 -> v22", contributing)
         self.assertIn("ruff check .", contributing)
         self.assertIn("hermes plugins validate .", contributing)
         self.assertFalse((ROOT / "AGENTS.md").exists())

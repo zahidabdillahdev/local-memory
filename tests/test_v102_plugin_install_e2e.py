@@ -137,7 +137,7 @@ print(json.dumps(out))
             self.assertEqual(completed.returncode, 0, completed.stderr[-2000:])
             payload = json.loads(completed.stdout.strip().splitlines()[-1])
             self.assertEqual(payload["stats"]["code"], 0)
-            self.assertEqual(payload["stats"]["payload"]["db"]["schema_version"], 21)
+            self.assertEqual(payload["stats"]["payload"]["db"]["schema_version"], 22)
             self.assertEqual(
                 payload["compact"]["payload"]["orphaned_embeddings_removed"], 0
             )
@@ -232,7 +232,7 @@ class HermesInstallE2ETests(unittest.TestCase):
             )
             self.assertEqual(stats.returncode, 0, stats.stderr[-3000:])
             stats_payload = _json_payload(stats.stdout)
-            self.assertEqual(stats_payload["db"]["schema_version"], 21)
+            self.assertEqual(stats_payload["db"]["schema_version"], 22)
             self.assertIn("memory", stats_payload)
 
             compact = _run(

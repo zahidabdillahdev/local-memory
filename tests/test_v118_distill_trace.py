@@ -84,7 +84,7 @@ class SchemaV20Tests(unittest.TestCase):
 
             reopened = MemoryStore(db)
             try:
-                self.assertEqual(reopened.schema_version(), 21)
+                self.assertEqual(reopened.schema_version(), 22)
                 for table in (
                     "pipeline_runs",
                     "session_learnings",
@@ -134,7 +134,7 @@ class SchemaV20Tests(unittest.TestCase):
             conn.close()
             reopened = MemoryStore(db)
             try:
-                self.assertEqual(reopened.schema_version(), 21)
+                self.assertEqual(reopened.schema_version(), 22)
                 self.assertIsNotNone(reopened.get_fact(int(fact["id"])))
                 self.assertIn(
                     "idx_fact_links_active_unique",

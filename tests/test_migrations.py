@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from core.sessions import SessionRecall
-from core.store import MemoryStore, SchemaVersionError
+from core.store import SCHEMA_VERSION, MemoryStore, SchemaVersionError
 
 V1_SCHEMA = """
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -87,13 +87,13 @@ class MigrationTests(unittest.TestCase):
                 self.assertIn("occurred_at", event_columns)
                 self.assertIn("learned_at", event_columns)
                 self.assertEqual(
-                    store._conn.execute("PRAGMA user_version").fetchone()[0], 21
+                    store._conn.execute("PRAGMA user_version").fetchone()[0], 22
                 )
                 self.assertEqual(
                     store._conn.execute(
                         "SELECT value FROM meta WHERE key='schema_version'"
                     ).fetchone()[0],
-                    "21",
+                    "22",
                 )
                 job_columns = {
                     row["name"] for row in store._conn.execute("PRAGMA table_info(jobs)")
@@ -313,7 +313,7 @@ class MigrationTests(unittest.TestCase):
 
             reopened = MemoryStore(db_path)
             try:
-                self.assertEqual(reopened.schema_version(), 21)
+                self.assertEqual(reopened.schema_version(), 22)
                 columns = {
                     row["name"]
                     for row in reopened._conn.execute(
@@ -374,7 +374,7 @@ class MigrationTests(unittest.TestCase):
 
             reopened = MemoryStore(db_path)
             try:
-                self.assertEqual(reopened.schema_version(), 21)
+                self.assertEqual(reopened.schema_version(), 22)
                 columns = {
                     row["name"]
                     for row in reopened._conn.execute(
@@ -407,9 +407,9 @@ class MigrationTests(unittest.TestCase):
                     )
                 }
                 self.assertIn("quarantine_reason", observation_columns)
-                reopened._conn.execute("PRAGMA user_version=22")
+                reopened._conn.execute("PRAGMA user_version=23")
                 reopened._conn.execute(
-                    "UPDATE meta SET value='22' WHERE key='schema_version'"
+                    "UPDATE meta SET value='23' WHERE key='schema_version'"
                 )
                 reopened._conn.commit()
                 reopened.close()
@@ -421,6 +421,329 @@ class MigrationTests(unittest.TestCase):
                         reopened.close()
                     except Exception:
                         pass
+
+# Pre-v22 trigger definitions.  A database that has not run the schema-22
+# migration fires these on any UPDATE, so non-indexed column writes churn FTS.
+V21_FACTS_AU_SQL = """
+CREATE TRIGGER facts_au AFTER UPDATE ON facts BEGIN
+    INSERT INTO facts_fts (facts_fts, rowid, text, keywords, category)
+    VALUES ('delete', old.id, old.text, old.keywords, old.category);
+    INSERT INTO facts_fts (rowid, text, keywords, category)
+    VALUES (new.id, new.text, new.keywords, new.category);
+END;
+"""
+
+V21_EVENT_CHUNKS_AU_SQL = """
+CREATE TRIGGER event_chunks_au AFTER UPDATE ON event_chunks BEGIN
+    INSERT INTO event_chunks_fts (event_chunks_fts, rowid, content, role, session_id)
+    VALUES ('delete', old.id, old.content, old.role, old.session_id);
+    INSERT INTO event_chunks_fts (rowid, content, role, session_id)
+    VALUES (new.id, new.content, new.role, new.session_id);
+END;
+"""
+
+
+def _trigger_sql(conn: sqlite3.Connection, name: str) -> str:
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?", (name,)
+    ).fetchone()
+    return "" if row is None else str(row[0] or "")
+
+
+def _downgrade_v22_to_v21(db_path: Path) -> None:
+    """Turn a current database into a faithful schema-21 fixture."""
+
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("DROP TRIGGER IF EXISTS facts_au")
+        conn.execute(V21_FACTS_AU_SQL)
+        conn.execute("DROP TRIGGER IF EXISTS event_chunks_au")
+        conn.execute(V21_EVENT_CHUNKS_AU_SQL)
+        conn.execute("DELETE FROM schema_migrations WHERE version = 22")
+        conn.execute("PRAGMA user_version=21")
+        conn.execute("UPDATE meta SET value='21' WHERE key='schema_version'")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+class SchemaV22TriggerMigrationTests(unittest.TestCase):
+    def test_v21_database_migrates_to_column_scoped_fts_triggers(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-v22-mig-") as temp:
+            db_path = Path(temp) / "memory.db"
+            store = MemoryStore(db_path)
+            fact = store.add_fact("v21 fact survives the trigger migration")
+            store.archive_turn(
+                "s1",
+                "I prefer PostgreSQL 16 for the analytics project.",
+                "Noted.",
+                turn_id="t1",
+            )
+            store.close()
+            sessions = SessionRecall(db_path)
+            try:
+                sessions.upsert_summary("s1", "v21 summary survives the migration")
+            finally:
+                sessions.close()
+
+            conn = sqlite3.connect(db_path)
+            try:
+                self.assertIn(
+                    "UPDATE OF text, keywords, category",
+                    _trigger_sql(conn, "facts_au"),
+                )
+                counts = {
+                    table: conn.execute(
+                        f"SELECT COUNT(*) FROM {table}"
+                    ).fetchone()[0]
+                    for table in (
+                        "facts",
+                        "events",
+                        "event_chunks",
+                        "session_summaries",
+                        "embeddings",
+                    )
+                }
+                rows = {
+                    "facts": [
+                        tuple(row)
+                        for row in conn.execute(
+                            "SELECT id, text FROM facts ORDER BY id"
+                        )
+                    ],
+                    "events": [
+                        tuple(row)
+                        for row in conn.execute(
+                            "SELECT id, session_id, content_hash "
+                            "FROM events ORDER BY id"
+                        )
+                    ],
+                    "event_chunks": [
+                        tuple(row)
+                        for row in conn.execute(
+                            "SELECT id, event_id, content "
+                            "FROM event_chunks ORDER BY id"
+                        )
+                    ],
+                    "session_summaries": [
+                        tuple(row)
+                        for row in conn.execute(
+                            "SELECT session_id, summary "
+                            "FROM session_summaries ORDER BY id"
+                        )
+                    ],
+                }
+            finally:
+                conn.close()
+            self.assertGreaterEqual(counts["event_chunks"], 1)
+            self.assertEqual(counts["session_summaries"], 1)
+
+            _downgrade_v22_to_v21(db_path)
+            conn = sqlite3.connect(db_path)
+            try:
+                self.assertEqual(
+                    conn.execute("PRAGMA user_version").fetchone()[0], 21
+                )
+                self.assertNotIn("UPDATE OF", _trigger_sql(conn, "facts_au"))
+                self.assertNotIn("UPDATE OF", _trigger_sql(conn, "event_chunks_au"))
+            finally:
+                conn.close()
+
+            reopened = MemoryStore(db_path)
+            try:
+                self.assertEqual(SCHEMA_VERSION, 22)
+                self.assertEqual(reopened.schema_version(), 22)
+                self.assertEqual(
+                    reopened._conn.execute("PRAGMA user_version").fetchone()[0],
+                    22,
+                )
+                self.assertEqual(
+                    reopened._conn.execute(
+                        "SELECT value FROM meta WHERE key='schema_version'"
+                    ).fetchone()[0],
+                    "22",
+                )
+                migrations = {
+                    int(row["version"])
+                    for row in reopened._conn.execute(
+                        "SELECT version FROM schema_migrations"
+                    )
+                }
+                self.assertIn(22, migrations)
+                self.assertIn(
+                    "UPDATE OF text, keywords, category",
+                    _trigger_sql(reopened._conn, "facts_au"),
+                )
+                self.assertIn(
+                    "UPDATE OF content, role, session_id",
+                    _trigger_sql(reopened._conn, "event_chunks_au"),
+                )
+                after = {
+                    table: reopened._conn.execute(
+                        f"SELECT COUNT(*) FROM {table}"
+                    ).fetchone()[0]
+                    for table in (
+                        "facts",
+                        "events",
+                        "event_chunks",
+                        "session_summaries",
+                        "embeddings",
+                    )
+                }
+                self.assertEqual(after, counts)
+                after_rows = {
+                    "facts": [
+                        tuple(row)
+                        for row in reopened._conn.execute(
+                            "SELECT id, text FROM facts ORDER BY id"
+                        )
+                    ],
+                    "events": [
+                        tuple(row)
+                        for row in reopened._conn.execute(
+                            "SELECT id, session_id, content_hash "
+                            "FROM events ORDER BY id"
+                        )
+                    ],
+                    "event_chunks": [
+                        tuple(row)
+                        for row in reopened._conn.execute(
+                            "SELECT id, event_id, content "
+                            "FROM event_chunks ORDER BY id"
+                        )
+                    ],
+                    "session_summaries": [
+                        tuple(row)
+                        for row in reopened._conn.execute(
+                            "SELECT session_id, summary "
+                            "FROM session_summaries ORDER BY id"
+                        )
+                    ],
+                }
+                self.assertEqual(after_rows, rows)
+                self.assertEqual(reopened.quick_check(), "ok")
+                # The FTS mirror is intact without a rebuild: the old fact and
+                # the existing chunk are still searchable after the migration.
+                self.assertEqual(
+                    [int(row["id"]) for row in reopened.search("survives")],
+                    [int(fact["id"])],
+                )
+                self.assertEqual(
+                    len(reopened.search_turn_chunks("PostgreSQL", limit=5)), 1
+                )
+                if reopened._table_exists("facts_fts_docsize"):
+                    self.assertEqual(
+                        reopened._conn.execute(
+                            "SELECT COUNT(*) FROM facts_fts_docsize"
+                        ).fetchone()[0],
+                        counts["facts"],
+                    )
+                if reopened._table_exists("event_chunks_fts_docsize"):
+                    self.assertEqual(
+                        reopened._conn.execute(
+                            "SELECT COUNT(*) FROM event_chunks_fts_docsize"
+                        ).fetchone()[0],
+                        counts["event_chunks"],
+                    )
+            finally:
+                reopened.close()
+
+            # Reopening a migrated database must not duplicate the step.
+            second = MemoryStore(db_path)
+            try:
+                self.assertEqual(second.schema_version(), 22)
+                self.assertEqual(
+                    second._conn.execute(
+                        "SELECT COUNT(*) FROM schema_migrations WHERE version = 22"
+                    ).fetchone()[0],
+                    1,
+                )
+                self.assertIn(
+                    "UPDATE OF text, keywords, category",
+                    _trigger_sql(second._conn, "facts_au"),
+                )
+                self.assertIn(
+                    "UPDATE OF content, role, session_id",
+                    _trigger_sql(second._conn, "event_chunks_au"),
+                )
+                self.assertEqual(second.quick_check(), "ok")
+            finally:
+                second.close()
+
+
+class FtsUpdateTriggerScopeTests(unittest.TestCase):
+    def test_recall_counter_update_leaves_facts_fts_untouched(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-v22-fts-") as temp:
+            store = MemoryStore(Path(temp) / "memory.db")
+            try:
+                fact = store.add_fact("PostgreSQL migration note")
+                fact_id = int(fact["id"])
+                conn = store._conn
+                before = conn.total_changes
+                conn.execute(
+                    "UPDATE facts SET recall_count = recall_count + 1 WHERE id = ?",
+                    (fact_id,),
+                )
+                # The old AFTER UPDATE trigger would have churned FTS here.
+                self.assertEqual(conn.total_changes - before, 1)
+                conn.commit()
+                self.assertEqual(
+                    [int(row["id"]) for row in store.search("PostgreSQL")],
+                    [fact_id],
+                )
+                if store._table_exists("facts_fts_docsize"):
+                    self.assertEqual(
+                        conn.execute(
+                            "SELECT COUNT(*) FROM facts_fts_docsize"
+                        ).fetchone()[0],
+                        1,
+                    )
+
+                # A real indexed-column update still refreshes the FTS mirror.
+                before = conn.total_changes
+                conn.execute(
+                    "UPDATE facts SET text = ? WHERE id = ?",
+                    ("PostgreSQL 17 upgrade notes", fact_id),
+                )
+                self.assertGreater(conn.total_changes - before, 1)
+                conn.commit()
+                # The stale keywords column still contains "migration", so
+                # query the FTS text column directly to prove it was refreshed.
+                fts_text_rows = [
+                    int(row[0])
+                    for row in conn.execute(
+                        "SELECT rowid FROM facts_fts "
+                        "WHERE facts_fts MATCH 'text:migration'"
+                    )
+                ]
+                self.assertEqual(fts_text_rows, [])
+                self.assertEqual(
+                    [
+                        int(row[0])
+                        for row in conn.execute(
+                            "SELECT rowid FROM facts_fts "
+                            "WHERE facts_fts MATCH 'text:upgrade'"
+                        )
+                    ],
+                    [fact_id],
+                )
+                self.assertEqual(
+                    [int(row["id"]) for row in store.search("upgrade")],
+                    [fact_id],
+                )
+
+                # Non-indexed column updates are scoped out as well.
+                before = conn.total_changes
+                conn.execute(
+                    "UPDATE facts SET confidence = confidence + 0.01, "
+                    "updated_at = updated_at WHERE id = ?",
+                    (fact_id,),
+                )
+                self.assertEqual(conn.total_changes - before, 1)
+                conn.commit()
+            finally:
+                store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

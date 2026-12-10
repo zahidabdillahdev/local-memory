@@ -89,6 +89,6 @@
 
     
     <line x1="32" y1="402" x2="1068" y2="402" stroke="#504945" stroke-width="1" />
-    <text x="32" y="428" fill="#83a598" font-size="12.5">schema v21 · single SQLite WAL (0600) · opt-in cold path · MIT · zero telemetry</text>
+    <text x="32" y="428" fill="#83a598" font-size="12.5">schema v22 · single SQLite WAL (0600) · opt-in cold path · MIT · zero telemetry</text>
   </g>
 </svg>

@@ -59,18 +59,18 @@ class SchemaV21MigrationTests(unittest.TestCase):
             _downgrade_to_v20(db)
             reopened = MemoryStore(db)
             try:
-                self.assertEqual(reopened.schema_version(), 21)
-                self.assertEqual(SCHEMA_VERSION, 21)
+                self.assertEqual(reopened.schema_version(), 22)
+                self.assertEqual(SCHEMA_VERSION, 22)
                 self.assertTrue(reopened._table_exists("retrieval_feedback"))
                 self.assertEqual(
                     reopened._conn.execute("PRAGMA user_version").fetchone()[0],
-                    21,
+                    22,
                 )
                 self.assertEqual(
                     reopened._conn.execute(
                         "SELECT value FROM meta WHERE key='schema_version'"
                     ).fetchone()[0],
-                    "21",
+                    "22",
                 )
                 migrations = {
                     int(row["version"])
@@ -78,7 +78,7 @@ class SchemaV21MigrationTests(unittest.TestCase):
                         "SELECT version FROM schema_migrations"
                     )
                 }
-                self.assertTrue({18, 19, 20, 21} <= migrations)
+                self.assertTrue({18, 19, 20, 21, 22} <= migrations)
                 self.assertEqual(
                     int(reopened.get_fact(int(fact["id"]))["id"]),
                     int(fact["id"]),
@@ -105,11 +105,15 @@ class SchemaV21MigrationTests(unittest.TestCase):
             for _ in range(3):
                 store = MemoryStore(db)
                 try:
-                    self.assertEqual(store.schema_version(), 21)
+                    self.assertEqual(store.schema_version(), 22)
                     count = store._conn.execute(
                         "SELECT COUNT(*) FROM schema_migrations WHERE version = 21"
                     ).fetchone()[0]
                     self.assertEqual(count, 1)
+                    current = store._conn.execute(
+                        "SELECT COUNT(*) FROM schema_migrations WHERE version = 22"
+                    ).fetchone()[0]
+                    self.assertEqual(current, 1)
                     self.assertEqual(store.quick_check(), "ok")
                 finally:
                     store.close()
@@ -119,8 +123,8 @@ class SchemaV21MigrationTests(unittest.TestCase):
             db = Path(tmp) / "memory.db"
             MemoryStore(db).close()
             conn = sqlite3.connect(db)
-            conn.execute("PRAGMA user_version=22")
-            conn.execute("UPDATE meta SET value='22' WHERE key='schema_version'")
+            conn.execute("PRAGMA user_version=23")
+            conn.execute("UPDATE meta SET value='23' WHERE key='schema_version'")
             conn.commit()
             conn.close()
             with self.assertRaisesRegex(SchemaVersionError, "newer"):
@@ -128,7 +132,7 @@ class SchemaV21MigrationTests(unittest.TestCase):
             conn = sqlite3.connect(db)
             try:
                 self.assertEqual(
-                    conn.execute("PRAGMA user_version").fetchone()[0], 22
+                    conn.execute("PRAGMA user_version").fetchone()[0], 23
                 )
             finally:
                 conn.close()
@@ -178,7 +182,7 @@ class SchemaChainV18ToV21Tests(unittest.TestCase):
             for table in V21_TABLES:
                 conn.execute(f"DROP TABLE IF EXISTS {table}")
             conn.execute(
-                "DELETE FROM schema_migrations WHERE version IN (19, 20, 21)"
+                "DELETE FROM schema_migrations WHERE version IN (19, 20, 21, 22)"
             )
             conn.execute("PRAGMA user_version=18")
             conn.execute("UPDATE meta SET value='18' WHERE key='schema_version'")
@@ -207,14 +211,14 @@ class SchemaChainV18ToV21Tests(unittest.TestCase):
             self._downgrade_to_v18(db, int(fact["id"]))
             reopened = MemoryStore(db)
             try:
-                self.assertEqual(reopened.schema_version(), 21)
+                self.assertEqual(reopened.schema_version(), 22)
                 migrations = {
                     int(row["version"])
                     for row in reopened._conn.execute(
                         "SELECT version FROM schema_migrations"
                     )
                 }
-                self.assertTrue({18, 19, 20, 21} <= migrations)
+                self.assertTrue({18, 19, 20, 21, 22} <= migrations)
                 self.assertEqual(
                     int(reopened.get_fact(int(fact["id"]))["id"]),
                     int(fact["id"]),

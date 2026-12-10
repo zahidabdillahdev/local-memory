@@ -6,6 +6,17 @@ independent of the package version and is called out explicitly.
 
 ## [Unreleased]
 
+### Schema
+
+- SQLite schema **v22** scopes the two FTS update triggers to the columns they
+  index: `facts_au` now fires only on `UPDATE OF text, keywords, category` and
+  `event_chunks_au` only on `UPDATE OF content, role, session_id`. Recall-counter
+  bumps and chunk embedding backfills no longer rewrite FTS rows, which removes
+  FTS delete+insert churn from the hot path. The v21 -> v22 step is a
+  trigger-only, idempotent migration with no data rewrite, no table rebuild
+  (`DROP TRIGGER IF EXISTS` plus `CREATE TRIGGER`), and no row loss; existing
+  databases upgrade in place.
+
 ### Documentation
 
 - Moved the repository invariants, required commands, testing rules, and change

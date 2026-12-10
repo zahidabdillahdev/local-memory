@@ -1,10 +1,10 @@
 # Compatibility Matrix
 
-`local-memory` v1.1.0 uses **SQLite schema v21** (unchanged from the schema
+`local-memory` v1.1.0 uses **SQLite schema v22** (additive over the schema
 shipped during the 1.x preview line). Migrations are transactional and
 additive: existing facts, sessions, vectors, and fingerprint metadata are
-preserved, and the full v18 -> v19 -> v20 -> v21 chain is covered by migration
-tests. Existing databases open and upgrade in place with zero data loss.
+preserved, and the full v18 -> v19 -> v20 -> v21 -> v22 chain is covered by
+migration tests. Existing databases open and upgrade in place with zero data loss.
 
 | Surface | Supported | Notes |
 |---|---|---|
@@ -17,7 +17,7 @@ tests. Existing databases open and upgrade in place with zero data loss.
 | macOS | Apple Silicon and Intel | Default local device is `mps` with CPU fallback. |
 | Linux | x86_64 and arm64 | CPU local embeddings. |
 | Embeddings | FTS5-only, OpenAI-compatible, local Hugging Face models (Qwen3, BGE, Arctic, Nomic, E5) | Optional; see `README.md` and `docs/configuration.md`. |
-| Schema | v21 | v18 -> v19 -> v20 -> v21 chain is covered by migration tests. |
+| Schema | v22 | v18 -> v19 -> v20 -> v21 -> v22 chain is covered by migration tests. |
 
 ## Hermes hook behavior
 

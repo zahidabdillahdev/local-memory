@@ -60,9 +60,9 @@ class MigrationV118Tests(unittest.TestCase):
 
             reopened = MemoryStore(db_path)
             try:
-                self.assertEqual(reopened.schema_version(), 21)
+                self.assertEqual(reopened.schema_version(), 22)
                 self.assertEqual(
-                    reopened._conn.execute("PRAGMA user_version").fetchone()[0], 21
+                    reopened._conn.execute("PRAGMA user_version").fetchone()[0], 22
                 )
                 for table in ("fact_links", "fact_outcomes", "dream_runs"):
                     self.assertTrue(reopened._table_exists(table))
@@ -99,8 +99,8 @@ class MigrationV118Tests(unittest.TestCase):
                 reopened.close()
 
             conn = sqlite3.connect(db_path)
-            conn.execute("PRAGMA user_version=22")
-            conn.execute("UPDATE meta SET value='22' WHERE key='schema_version'")
+            conn.execute("PRAGMA user_version=23")
+            conn.execute("UPDATE meta SET value='23' WHERE key='schema_version'")
             conn.commit()
             conn.close()
             with self.assertRaisesRegex(SchemaVersionError, "newer"):

@@ -198,7 +198,7 @@ preserved.
 ```mermaid
 flowchart LR
     A[Hermes Agent<br/>hooks + 7 tools] --> B[local-memory plugin]
-    B --> C[(Single SQLite file<br/>WAL · 0600 · schema v21)]
+    B --> C[(Single SQLite file<br/>WAL · 0600 · schema v22)]
     B --> D[Recall pipeline]
     D --> E[FTS5 BM25]
     D --> F[Optional BYOK / Ollama vectors]

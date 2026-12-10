@@ -69,7 +69,7 @@ except ImportError:  # direct import from the plugin directory
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 22
 MAX_FACT_CHARS = 8000
 
 FEEDBACK_SIGNALS = ("helpful", "unhelpful", "harmful", "stale")
@@ -897,7 +897,7 @@ CREATE TRIGGER IF NOT EXISTS facts_ad AFTER DELETE ON facts BEGIN
     VALUES ('delete', old.id, old.text, old.keywords, old.category);
 END;
 
-CREATE TRIGGER IF NOT EXISTS facts_au AFTER UPDATE ON facts BEGIN
+CREATE TRIGGER IF NOT EXISTS facts_au AFTER UPDATE OF text, keywords, category ON facts BEGIN
     INSERT INTO facts_fts (facts_fts, rowid, text, keywords, category)
     VALUES ('delete', old.id, old.text, old.keywords, old.category);
     INSERT INTO facts_fts (rowid, text, keywords, category)
@@ -952,7 +952,7 @@ CREATE TRIGGER IF NOT EXISTS event_chunks_ad AFTER DELETE ON event_chunks BEGIN
     VALUES ('delete', old.id, old.content, old.role, old.session_id);
 END;
 
-CREATE TRIGGER IF NOT EXISTS event_chunks_au AFTER UPDATE ON event_chunks BEGIN
+CREATE TRIGGER IF NOT EXISTS event_chunks_au AFTER UPDATE OF content, role, session_id ON event_chunks BEGIN
     INSERT INTO event_chunks_fts (event_chunks_fts, rowid, content, role, session_id)
     VALUES ('delete', old.id, old.content, old.role, old.session_id);
     INSERT INTO event_chunks_fts (rowid, content, role, session_id)
@@ -1123,6 +1123,29 @@ CREATE INDEX IF NOT EXISTS idx_retrieval_feedback_fact
 
 CREATE INDEX IF NOT EXISTS idx_retrieval_feedback_created
     ON retrieval_feedback (created_at DESC);
+"""
+
+# Schema 22 keeps the FTS mirrors in sync only for the columns they index.
+# The pre-v22 triggers fired on any UPDATE, so a recall-counter bump rewrote a
+# facts_fts row and an embedding backfill rewrote an event_chunks_fts row.
+V22_SCHEMA_SQL = """
+DROP TRIGGER IF EXISTS facts_au;
+
+CREATE TRIGGER IF NOT EXISTS facts_au AFTER UPDATE OF text, keywords, category ON facts BEGIN
+    INSERT INTO facts_fts (facts_fts, rowid, text, keywords, category)
+    VALUES ('delete', old.id, old.text, old.keywords, old.category);
+    INSERT INTO facts_fts (rowid, text, keywords, category)
+    VALUES (new.id, new.text, new.keywords, new.category);
+END;
+
+DROP TRIGGER IF EXISTS event_chunks_au;
+
+CREATE TRIGGER IF NOT EXISTS event_chunks_au AFTER UPDATE OF content, role, session_id ON event_chunks BEGIN
+    INSERT INTO event_chunks_fts (event_chunks_fts, rowid, content, role, session_id)
+    VALUES ('delete', old.id, old.content, old.role, old.session_id);
+    INSERT INTO event_chunks_fts (rowid, content, role, session_id)
+    VALUES (new.id, new.content, new.role, new.session_id);
+END;
 """
 
 SCHEMA_SQL = (
@@ -1520,6 +1543,15 @@ class MemoryStore:
         self._conn.execute(
             "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
             (21, utc_now()),
+        )
+        # Schema 22 scopes the two FTS update triggers to the indexed columns,
+        # so recall-counter bumps and chunk embedding backfills stop rewriting
+        # FTS rows.  Trigger-only and idempotent: no table is rebuilt, no row
+        # is rewritten, and the DROP IF EXISTS makes the step safe to re-run.
+        _execute_script(self._conn, V22_SCHEMA_SQL)
+        self._conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+            (22, utc_now()),
         )
         self._conn.execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",

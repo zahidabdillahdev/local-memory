@@ -58,7 +58,7 @@
     <text x="550" y="268" fill="#ebdbb2" font-size="13" text-anchor="middle">single file · WAL · 0600</text>
     <text x="550" y="290" fill="#ebdbb2" font-size="12.5" text-anchor="middle">facts · events · summaries</text>
     <text x="550" y="312" fill="#ebdbb2" font-size="12.5" text-anchor="middle">FTS5 · vectors · feedback</text>
-    <text x="550" y="338" fill="#83a598" font-size="11.5" text-anchor="middle">schema v21 · verified backups</text>
+    <text x="550" y="338" fill="#83a598" font-size="11.5" text-anchor="middle">schema v22 · verified backups</text>
 
     <!-- Right Column -->
     <rect x="752" y="130" width="316" height="158" rx="10" fill="#3c3836" stroke="#fe8019" stroke-width="2"/>

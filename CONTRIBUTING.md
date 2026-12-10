@@ -41,10 +41,10 @@ overrides it.
 3. **Single SQLite file, `WAL`, `0600`.** Database, WAL/SHM sidecars, exports,
    and backups stay `0600`; backup directories `0700`; `PRAGMA secure_delete=ON`.
    Keep `logs` free of secrets and raw memory contents.
-4. **Schema `v21` with a backward-compatible migration chain.** Schema changes
+4. **Schema `v22` with a backward-compatible migration chain.** Schema changes
    must be additive, idempotent, transactional, and preserve
-   `v18 -> v19 -> v20 -> v21`; extend migration tests whenever the schema moves.
-   Existing databases must open without data loss.
+   `v18 -> v19 -> v20 -> v21 -> v22`; extend migration tests whenever the
+   schema moves. Existing databases must open without data loss.
 5. **100% MIT, zero telemetry, no accounts/quotas.** No analytics, remote
    config, license checks, or "phone home" behavior. Optional network calls are
    limited to the user-configured embedding endpoint or an explicitly enabled
@@ -98,7 +98,7 @@ request:
 .venv/bin/python -m unittest discover -s tests
 .venv/bin/python -m pytest -c tests/pytest.ini tests/
 
-# Schema v18 -> v21 migration coverage
+# Schema v18 -> v22 migration coverage
 .venv/bin/python -m pytest -c tests/pytest.ini \
   tests/test_v119_migration.py tests/test_v118_distill_trace.py::SchemaV20Tests
 

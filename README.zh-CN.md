@@ -149,7 +149,7 @@ hermes plugins validate /path/to/local-memory --json
 ```mermaid
 flowchart LR
     A[Hermes Agent<br/>hooks + 7 tools] --> B[local-memory 插件]
-    B --> C[(单个 SQLite 文件<br/>WAL · 0600 · schema v21)]
+    B --> C[(单个 SQLite 文件<br/>WAL · 0600 · schema v22)]
     B --> D[召回流水线]
     D --> E[FTS5 BM25]
     D --> F[可选 BYOK / Ollama 向量]

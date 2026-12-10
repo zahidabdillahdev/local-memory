@@ -131,7 +131,7 @@ class Schema11CardTests(unittest.TestCase):
             store = MemoryStore(db_path)
             try:
                 self.assertEqual(
-                    store._conn.execute("PRAGMA user_version").fetchone()[0], 21
+                    store._conn.execute("PRAGMA user_version").fetchone()[0], 22
                 )
                 columns = {
                     row["name"]
