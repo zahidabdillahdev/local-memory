@@ -331,13 +331,18 @@ def build_review_queue(
         )
 
     items.sort(key=sort_key)
+    total_items = len(items)
+    # The queue is a UI surface: render at most ``item_limit`` rows even when
+    # conflict/stale/feedback scans produce many more. Counts stay totals and
+    # coverage records the cap so the UI can show a truthful "partial" badge.
+    shown_items = items[:item_limit]
     counts = {
         "conflict": len(conflict_items),
         "pending": len(pending_items),
         "feedback": len(feedback_items),
         "stale": len(stale_items),
+        "total": total_items,
     }
-    counts["total"] = len(items)
     facts_shown = len(facts)
     pending_shown = len(observations)
     lessons_shown = len(lessons)
@@ -348,16 +353,18 @@ def build_review_queue(
         "pending": {"shown": pending_shown, "total": pending_total},
         "lessons": {"shown": lessons_shown, "total": lessons_total},
         "pairs": {"scanned": pairs_scanned, "total": pairs_total},
+        "items": {"shown": len(shown_items), "total": total_items},
         "partial": bool(
             bool(audit.get("truncated"))
             or facts_shown < facts_total
             or pending_shown < pending_total
             or lessons_shown < lessons_total
+            or len(shown_items) < total_items
         ),
     }
     return {
         "read_only": True,
-        "items": items,
+        "items": shown_items,
         "counts": counts,
         "coverage": coverage,
         "audit": {

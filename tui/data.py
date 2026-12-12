@@ -92,12 +92,19 @@ def review_badge(items_shown: int, coverage: dict[str, Any] | None) -> str:
     pending = data.get("pending") or {}
     lessons = data.get("lessons") or {}
     shown = max(0, int(items_shown))
-    unseen = max(
-        0, int(pending.get("total") or 0) - int(pending.get("shown") or 0)
-    )
-    unseen += max(
-        0, int(lessons.get("total") or 0) - int(lessons.get("shown") or 0)
-    )
+    items = data.get("items") or {}
+    if items:
+        # The capped review queue already accounts for every item kind.
+        unseen = max(
+            0, int(items.get("total") or 0) - int(items.get("shown") or 0)
+        )
+    else:
+        unseen = max(
+            0, int(pending.get("total") or 0) - int(pending.get("shown") or 0)
+        )
+        unseen += max(
+            0, int(lessons.get("total") or 0) - int(lessons.get("shown") or 0)
+        )
     label = f"{shown}/{shown + unseen}"
     if data.get("partial"):
         return f"{label} partial"
@@ -185,6 +192,9 @@ class MemoryTUI:
         self._health_cache: dict[str, Any] = {}
         self._health_cache_at = 0.0
         self._health_cache_seconds = 30.0
+        self._fact_detail_cache: dict[int, tuple[int, dict[str, Any]]] = {}
+        self._trash_rows_loaded = False
+        self._review_signature: tuple[Any, ...] | None = None
         self.review_loaded = False
         self.review_version = -1
         self.review_error = ""
@@ -208,7 +218,12 @@ class MemoryTUI:
         object.__getattribute__(self, "load")()
         return object.__getattribute__(self, name)
 
-    def load(self, *, load_review: bool | None = None) -> None:
+    def load(
+        self,
+        *,
+        load_review: bool | None = None,
+        include_trash: bool = True,
+    ) -> None:
         """Open the database and build the first in-memory snapshot.
 
         Safe to call from any thread and idempotent once loaded.  The app runs
@@ -243,7 +258,7 @@ class MemoryTUI:
                         f"cannot open local-memory database "
                         f"{self.db_path}: {exc}"
                     ) from exc
-                self.refresh()
+                self.refresh(include_trash=include_trash)
                 if (
                     self._load_review_default
                     if load_review is None
@@ -423,22 +438,12 @@ class MemoryTUI:
             params.append(scope)
         return sql, params
 
-    def _load_trash(self) -> None:
+    def _load_trash_counts(self) -> None:
+        """Refresh Trash badge counts without loading up to 1,000 rows."""
+
         workspace, _scope = self._scope_filter()
         read_scope = self._read_scope_kwargs()
-        fact_rows = self.store.list_trashed_facts(
-            peer_id=self.peer_id,
-            workspace_id=workspace,
-            **read_scope,
-            limit=500,
-        )
         fact_count = self.store.trashed_fact_count(
-            peer_id=self.peer_id,
-            workspace_id=workspace,
-            **read_scope,
-        )
-        session_rows = self.sessions.list_deleted_sessions(
-            limit=500,
             peer_id=self.peer_id,
             workspace_id=workspace,
             **read_scope,
@@ -451,7 +456,25 @@ class MemoryTUI:
         self.trash_fact_count = fact_count
         self.trash_session_count = session_count
         self.trash_count = fact_count + session_count
+        self._trash_rows_loaded = False
 
+    def _load_trash_rows(self) -> None:
+        if self._trash_rows_loaded:
+            return
+        workspace, _scope = self._scope_filter()
+        read_scope = self._read_scope_kwargs()
+        fact_rows = self.store.list_trashed_facts(
+            peer_id=self.peer_id,
+            workspace_id=workspace,
+            **read_scope,
+            limit=500,
+        )
+        session_rows = self.sessions.list_deleted_sessions(
+            limit=500,
+            peer_id=self.peer_id,
+            workspace_id=workspace,
+            **read_scope,
+        )
         rows: list[dict[str, Any]] = []
         for row in fact_rows:
             rows.append(
@@ -493,12 +516,27 @@ class MemoryTUI:
             )
         rows.sort(key=lambda row: str(row.get("deleted_at") or ""), reverse=True)
         self.trash_rows = rows
-        self.trash_index = min(
-            self.trash_index, max(0, len(self.trash_rows) - 1)
-        )
+        self._trash_rows_loaded = True
 
-    def refresh(self) -> None:
-        """Refresh UI data, preserving the last good view on DB errors."""
+    def ensure_trash_rows(self) -> None:
+        """Load Trash rows on first tab activation, not on every refresh."""
+
+        self._load_trash_counts()
+        self._load_trash_rows()
+
+    def _load_trash(self) -> None:
+        self._load_trash_counts()
+        self._load_trash_rows()
+
+    def refresh(
+        self, *, include_trash: bool = True, review_dirty: bool = False
+    ) -> None:
+        """Refresh UI data, preserving the last good view on DB errors.
+
+        ``include_trash`` keeps the expensive Trash row scan out of refreshes
+        while that tab is inactive; ``review_dirty`` forces the review cache
+        to rebuild only when review inputs actually changed.
+        """
 
         snapshot = {
             "scopes": self.scopes,
@@ -516,17 +554,52 @@ class MemoryTUI:
             "message": self.message,
         }
         try:
-            self._refresh_locked()
+            self._refresh_locked(include_trash=include_trash)
             self.refresh_error = ""
-            self.review_loaded = False
             self.data_version += 1
+            self._fact_detail_cache.clear()
+            if review_dirty:
+                self.review_loaded = False
+                self._review_signature = None
+            else:
+                signature = self._review_input_signature()
+                if self.review_loaded and signature != self._review_signature:
+                    self.review_loaded = False
+                self._review_signature = signature
         except (sqlite3.Error, OSError) as exc:
             for name, value in snapshot.items():
                 setattr(self, name, value)
             self.refresh_error = str(exc)
             self.message = f"Refresh failed: {exc}"
 
-    def _refresh_locked(self) -> None:
+    def _review_input_signature(self) -> tuple[Any, ...]:
+        """Cheap signature of the rows the Review queue is built from."""
+
+        if self.query:
+            # Search only filters the fact table; it does not change review
+            # inputs, so keep the previous signature instead of invalidating.
+            return self._review_signature or ()
+        pending = tuple(
+            (
+                str(row.get("_kind") or ""),
+                str(row.get("id") or ""),
+                str(row.get("status") or ""),
+            )
+            for row in self.pending_rows
+        )
+        facts = tuple(
+            (
+                int(row.get("id") or 0),
+                str(row.get("updated_at") or ""),
+                bool(row.get("pinned")),
+                bool(row.get("flagged_stale")),
+                tuple(sorted((row.get("feedback") or {}).items())),
+            )
+            for row in self.fact_rows
+        )
+        return (len(pending), pending, len(facts), facts)
+
+    def _refresh_locked(self, *, include_trash: bool = True) -> None:
         self._load_scopes()
         workspace, scope = self._scope_filter()
         read_scope = self._read_scope_kwargs()
@@ -604,7 +677,10 @@ class MemoryTUI:
             }
             for row in lesson_rows
         ]
-        self._load_trash()
+        if include_trash:
+            self._load_trash()
+        else:
+            self._load_trash_counts()
         self.session_index = min(
             self.session_index, max(0, len(self.session_rows) - 1)
         )
@@ -613,11 +689,30 @@ class MemoryTUI:
             self.pending_index, max(0, len(self.pending_rows) - 1)
         )
 
-    def selected_fact(self) -> dict[str, Any] | None:
+    def cached_fact_detail(self, fact_id: int | None = None) -> dict[str, Any] | None:
+        """Return a cached detail payload for the selected/current fact."""
+
         if not self.fact_rows:
             return None
-        row = self.fact_rows[min(self.fact_index, len(self.fact_rows) - 1)]
-        full = self.store.get_fact(int(row["id"]))
+        if fact_id is None:
+            row = self.fact_rows[min(self.fact_index, len(self.fact_rows) - 1)]
+            fact_id = int(row["id"])
+        cached = self._fact_detail_cache.get(int(fact_id))
+        if cached is not None and cached[0] == self.data_version:
+            return cached[1]
+        return None
+
+    def fact_detail(self, fact_id: int) -> dict[str, Any]:
+        """Load and cache the expensive fact detail for one data version."""
+
+        cached = self._fact_detail_cache.get(int(fact_id))
+        if cached is not None and cached[0] == self.data_version:
+            return cached[1]
+        row = next(
+            (item for item in self.fact_rows if int(item.get("id") or 0) == int(fact_id)),
+            {"id": int(fact_id)},
+        )
+        full = self.store.get_fact(int(fact_id))
         fact = full or row
         lineage_fn = getattr(self.store, "fact_lineage", None)
         if callable(lineage_fn):
@@ -627,8 +722,22 @@ class MemoryTUI:
             int(fact["id"])
         )
         if summary:
-            fact = {**fact, "feedback": summary, "flagged_stale": bool(summary.get("stale"))}
+            fact = {
+                **fact,
+                "feedback": summary,
+                "flagged_stale": bool(summary.get("stale")),
+            }
+        self._fact_detail_cache[int(fact_id)] = (self.data_version, fact)
+        if len(self._fact_detail_cache) > 64:
+            oldest = next(iter(self._fact_detail_cache))
+            self._fact_detail_cache.pop(oldest, None)
         return fact
+
+    def selected_fact(self) -> dict[str, Any] | None:
+        if not self.fact_rows:
+            return None
+        row = self.fact_rows[min(self.fact_index, len(self.fact_rows) - 1)]
+        return self.fact_detail(int(row["id"]))
 
     def feedback_stats(self) -> dict[str, Any]:
         return self.store.feedback_stats()
@@ -686,6 +795,7 @@ class MemoryTUI:
                 peer_id=self.peer_id,
                 workspace_id=workspace,
                 item_limit=200,
+                max_pairs=2000,
                 **self._read_scope_kwargs(),
             )
         except Exception as exc:

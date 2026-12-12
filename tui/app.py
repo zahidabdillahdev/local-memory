@@ -247,6 +247,17 @@ class MemoryTUIApp(App[None]):
         self._preview_rendered_key: tuple[str, int | None] | None = None
         self._preview_requested = False
         self._search_timer: Any = None
+        self._fact_detail_timer: Any = None
+        self._fact_detail_pending_index: int | None = None
+        self._refresh_loading = False
+        self._refresh_pending = False
+        self._refresh_pending_health = False
+        self._refresh_pending_review_dirty = False
+        self._refresh_include_health = False
+        self._refresh_review_dirty = False
+        self._refresh_active_tab = "facts"
+        self._dirty_tabs: set[str] = set(TAB_IDS)
+        self._tab_versions: dict[str, int] = {}
         self._fact_show_links = True
         self._fact_show_outcomes = True
 
@@ -400,7 +411,7 @@ class MemoryTUIApp(App[None]):
         """Open the store and build the first snapshot in a worker thread."""
 
         try:
-            self.model.load()
+            self.model.load(include_trash=False)
         except BaseException:
             self._load_finished.set()
             if self._closing:
@@ -483,6 +494,12 @@ class MemoryTUIApp(App[None]):
         """
 
         self._quitting = True
+        if self._fact_detail_timer is not None:
+            try:
+                self._fact_detail_timer.stop()
+            except Exception:
+                pass
+            self._fact_detail_timer = None
         try:
             screen = self.screen
         except Exception:
@@ -665,16 +682,25 @@ class MemoryTUIApp(App[None]):
             self._set_status("")
 
     def refresh_all(
-        self, *, reload: bool = True, include_health: bool = False
+        self,
+        *,
+        reload: bool = True,
+        include_health: bool = False,
+        review_dirty: bool = False,
     ) -> None:
-        if self._closing or self._refreshing:
+        """Refresh data without blocking the UI loop.
+
+        Reloads run in one single-flight Textual worker. While it runs, later
+        requests are coalesced into one follow-up pass. Rendering stays scoped
+        to the active tab; inactive panes are repainted when first visited.
+        """
+
+        if self._closing:
             return
-        self._refreshing = True
-        try:
-            if reload:
-                self.model.refresh()
+        if not reload:
             self._snapshot_ready = True
-            self._render_snapshot()
+            self._dirty_tabs.update(TAB_IDS)
+            self._render_active_tab(force=True)
             if self._review_requested:
                 self._ensure_review_panel()
             if include_health:
@@ -682,61 +708,148 @@ class MemoryTUIApp(App[None]):
             self._render_doctor_report()
             self._set_status(self.model.message)
             self.refresh_bindings()
-        except TUIStartupError as exc:
-            self._on_model_failed(exc)
-        except (sqlite3.Error, OSError) as exc:
-            self.model.message = f"Refresh failed: {exc}"
+            return
+        if self._refresh_loading:
+            self._refresh_pending = True
+            self._refresh_pending_health = (
+                self._refresh_pending_health or include_health
+            )
+            self._refresh_pending_review_dirty = (
+                self._refresh_pending_review_dirty or review_dirty
+            )
+            return
+        self._refresh_loading = True
+        self._refreshing = True
+        self._refresh_include_health = include_health
+        self._refresh_review_dirty = review_dirty
+        try:
+            active = self.query_one("#tabs", TabbedContent).active
+        except Exception:
+            active = "facts"
+        self._refresh_active_tab = active
+        self.run_worker(
+            self._refresh_worker,
+            name="refresh",
+            group="refresh",
+            thread=True,
+            exclusive=True,
+            exit_on_error=False,
+        )
+
+    def _refresh_worker(self) -> int:
+        self.model.refresh(
+            include_trash=self._refresh_active_tab == "trash",
+            review_dirty=self._refresh_review_dirty,
+        )
+        return self.model.data_version
+
+    def _handle_refresh_state(self, event: Worker.StateChanged) -> None:
+        if event.state == WorkerState.SUCCESS:
+            self._refresh_loading = False
+            self._refreshing = False
+            if self._closing:
+                return
+            if self._refresh_pending:
+                self._refresh_pending = False
+                health = self._refresh_pending_health
+                review_dirty = self._refresh_pending_review_dirty
+                self._refresh_pending_health = False
+                self._refresh_pending_review_dirty = False
+                self.refresh_all(
+                    include_health=health, review_dirty=review_dirty
+                )
+                return
+            self._snapshot_ready = True
+            self._dirty_tabs.update(TAB_IDS)
+            self._render_active_tab()
+            if self._review_requested:
+                self._ensure_review_panel()
+            if self._refresh_include_health:
+                self.refresh_health()
+            self._render_doctor_report()
             self._set_status(self.model.message)
-        finally:
+            self.refresh_bindings()
+        elif event.state == WorkerState.ERROR:
+            self._refresh_loading = False
+            self._refreshing = False
+            self._refresh_pending = False
+            self._refresh_pending_health = False
+            self._refresh_pending_review_dirty = False
+            self.model.message = f"Refresh failed: {event.worker.error}"
+            self._set_status(self.model.message)
+        elif event.state == WorkerState.CANCELLED:
+            self._refresh_loading = False
             self._refreshing = False
 
-    def _render_snapshot(self) -> None:
-        """Repaint every cached row; used after loads and mutations only."""
+    def _render_active_tab(self, *, force: bool = False) -> None:
+        """Repaint only the currently visible tab and its detail pane."""
 
+        try:
+            active = self.query_one("#tabs", TabbedContent).active
+        except Exception:
+            active = "facts"
         self._main_query("#context-bar", Static).update(self._context_text())
         self._main_query(ScopeList).show_scopes(
             self.model.scopes, self.model.scope_index
         )
-
-        facts = self._main_query(FactTable)
-        facts.show_facts(self.model.fact_rows)
-        if self.model.fact_rows:
-            facts.move_cursor(
-                row=min(self.model.fact_index, len(self.model.fact_rows) - 1)
-            )
-
-        sessions = self._main_query(SessionTable)
-        sessions.show_sessions(self.model.session_rows)
-        if self.model.session_rows:
-            sessions.move_cursor(
-                row=min(
-                    self.model.session_index,
-                    len(self.model.session_rows) - 1,
-                )
-            )
-
-        pending = self._main_query(PendingTable)
-        pending.show_pending(self.model.pending_rows)
-        if self.model.pending_rows:
-            pending.move_cursor(
-                row=min(
-                    self.model.pending_index,
-                    len(self.model.pending_rows) - 1,
-                )
-            )
-
-        trash = self._main_query(TrashTable)
-        trash.show_trash(self.model.trash_rows)
-        if self.model.trash_rows:
-            trash.move_cursor(
-                row=min(
-                    self.model.trash_index,
-                    len(self.model.trash_rows) - 1,
-                )
-            )
-
+        self._render_tab(active, force=force)
         self._update_tab_badges()
-        self._update_details()
+        self._update_details(active)
+
+    def _render_tab(self, tab: str, *, force: bool = False) -> None:
+        version = self.model.data_version
+        if not force and tab not in self._dirty_tabs:
+            if self._tab_versions.get(tab) == version:
+                return
+
+        if tab == "facts":
+            table = self._main_query(FactTable)
+            table.show_facts(self.model.fact_rows)
+            if self.model.fact_rows:
+                table.move_cursor(
+                    row=min(
+                        self.model.fact_index, len(self.model.fact_rows) - 1
+                    )
+                )
+        elif tab == "sessions":
+            table = self._main_query(SessionTable)
+            table.show_sessions(self.model.session_rows)
+            if self.model.session_rows:
+                table.move_cursor(
+                    row=min(
+                        self.model.session_index,
+                        len(self.model.session_rows) - 1,
+                    )
+                )
+        elif tab == "pending":
+            table = self._main_query(PendingTable)
+            table.show_pending(self.model.pending_rows)
+            if self.model.pending_rows:
+                table.move_cursor(
+                    row=min(
+                        self.model.pending_index,
+                        len(self.model.pending_rows) - 1,
+                    )
+                )
+        elif tab == "trash":
+            self.model.ensure_trash_rows()
+            table = self._main_query(TrashTable)
+            table.show_trash(self.model.trash_rows)
+            if self.model.trash_rows:
+                table.move_cursor(
+                    row=min(
+                        self.model.trash_index,
+                        len(self.model.trash_rows) - 1,
+                    )
+                )
+        self._tab_versions[tab] = version
+        self._dirty_tabs.discard(tab)
+
+    def _render_snapshot(self) -> None:
+        """Compatibility wrapper: repaint the active tab only."""
+
+        self._dirty_tabs.update(TAB_IDS)
+        self._render_active_tab(force=True)
 
     def _update_tab_badges(self) -> None:
         """Update the review/trash counts only when they actually changed."""
@@ -767,25 +880,37 @@ class MemoryTUIApp(App[None]):
         if str(trash_tab.label) != trash_label:
             trash_tab.label = trash_label
 
-    def _update_details(self) -> None:
-        self._main_query("#review-detail", DetailPane).show_review(
-            self.model.selected_review(),
-            coverage=self.model.review_coverage,
-        )
-        self._main_query("#fact-detail", DetailPane).show_fact(
-            self.model.selected_fact(),
-            show_links=self._fact_show_links,
-            show_outcomes=self._fact_show_outcomes,
-        )
-        self._main_query("#session-detail", DetailPane).show_session(
-            self.model.selected_session()
-        )
-        self._main_query("#pending-detail", DetailPane).show_pending(
-            self.model.selected_pending()
-        )
-        self._main_query("#trash-detail", DetailPane).show_trash_item(
-            self.model.selected_trash()
-        )
+    def _update_details(self, active: str | None = None) -> None:
+        """Repaint only the active tab's detail pane."""
+
+        if active is None:
+            try:
+                active = self.query_one("#tabs", TabbedContent).active
+            except Exception:
+                active = "facts"
+        if active == "review":
+            self._main_query("#review-detail", DetailPane).show_review(
+                self.model.selected_review(),
+                coverage=self.model.review_coverage,
+            )
+        elif active == "facts":
+            self._main_query("#fact-detail", DetailPane).show_fact(
+                self.model.selected_fact(),
+                show_links=self._fact_show_links,
+                show_outcomes=self._fact_show_outcomes,
+            )
+        elif active == "sessions":
+            self._main_query("#session-detail", DetailPane).show_session(
+                self.model.selected_session()
+            )
+        elif active == "pending":
+            self._main_query("#pending-detail", DetailPane).show_pending(
+                self.model.selected_pending()
+            )
+        elif active == "trash":
+            self._main_query("#trash-detail", DetailPane).show_trash_item(
+                self.model.selected_trash()
+            )
 
     # -- review center ----------------------------------------------------
     def _ensure_review_panel(self) -> None:
@@ -976,11 +1101,7 @@ class MemoryTUIApp(App[None]):
             )
         elif table_id == "facts-table":
             self.model.fact_index = row
-            self._main_query("#fact-detail", DetailPane).show_fact(
-                self.model.selected_fact(),
-                show_links=self._fact_show_links,
-                show_outcomes=self._fact_show_outcomes,
-            )
+            self._schedule_fact_detail()
         elif table_id == "sessions-table":
             self.model.session_index = row
             self._main_query("#session-detail", DetailPane).show_session(
@@ -996,6 +1117,47 @@ class MemoryTUIApp(App[None]):
             self._main_query("#trash-detail", DetailPane).show_trash_item(
                 self.model.selected_trash()
             )
+
+    def _schedule_fact_detail(self) -> None:
+        """Debounce the expensive SQLite detail load while scrolling."""
+
+        if self._fact_detail_timer is not None:
+            try:
+                self._fact_detail_timer.stop()
+            except Exception:
+                pass
+        self._fact_detail_pending_index = self.model.fact_index
+        cached = self.model.cached_fact_detail()
+        if cached is not None:
+            self._main_query("#fact-detail", DetailPane).show_fact(
+                cached,
+                show_links=self._fact_show_links,
+                show_outcomes=self._fact_show_outcomes,
+            )
+        self._fact_detail_timer = self.set_timer(
+            0.08, self._apply_fact_detail
+        )
+
+    def _apply_fact_detail(self) -> None:
+        self._fact_detail_timer = None
+        if self._closing or not self._snapshot_ready or self._refreshing:
+            return
+        try:
+            active = self.query_one("#tabs", TabbedContent).active
+        except Exception:
+            return
+        if active != "facts":
+            return
+        try:
+            fact = self.model.selected_fact()
+        except (sqlite3.Error, OSError) as exc:
+            self._set_status(f"Fact detail failed: {exc}")
+            return
+        self._main_query("#fact-detail", DetailPane).show_fact(
+            fact,
+            show_links=self._fact_show_links,
+            show_outcomes=self._fact_show_outcomes,
+        )
 
     def on_tabbed_content_tab_activated(
         self, event: TabbedContent.TabActivated
@@ -1042,6 +1204,12 @@ class MemoryTUIApp(App[None]):
         elif tab == "context":
             self._preview_requested = True
             self._autostart_preview()
+        else:
+            if tab == "trash":
+                self.model.ensure_trash_rows()
+            self._render_tab(tab)
+            self._update_details(tab)
+            self._update_tab_badges()
         self.refresh_bindings()
         self._focus_generation += 1
         if not focus_pane:
@@ -1288,6 +1456,9 @@ class MemoryTUIApp(App[None]):
             return
         if name == "review":
             self._handle_review_state(event)
+            return
+        if name == "refresh":
+            self._handle_refresh_state(event)
             return
         if name == "health":
             self._handle_health_state(event)
