@@ -441,7 +441,12 @@ hermes local-memory tui
 `doctor` is read-only by default. It checks `PRAGMA foreign_key_check` plus
 orphan `event_chunks`, verifies the configured local embedding backend can
 import, and compares the release version in `plugin.yaml`, `pyproject.toml`,
-`__init__.py`, and `CHANGELOG.md`.
+`__init__.py`, and `CHANGELOG.md`. In human output it also performs a
+best-effort, 1.5-second GitHub release check and shows an orange update notice
+when a newer version exists. The check is cached briefly, never affects the
+doctor exit code, and is silent when offline or rate-limited. Disable it with
+`hermes local-memory doctor --no-update-check` or
+`LOCAL_MEMORY_UPDATE_CHECK=0`.
 
 `doctor --fix` repairs file permissions, missing backup checksums, and orphaned
 v18/v19 side rows only. It never installs Python packages and never runs pip in

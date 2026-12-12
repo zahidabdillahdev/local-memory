@@ -6,6 +6,21 @@ independent of the package version and is called out explicitly.
 
 ## [Unreleased]
 
+### Doctor update notice and unified copy
+
+- `hermes local-memory doctor` now performs a lightweight, cached check of the
+  public GitHub releases feed and prints an orange update notice when a newer
+  release is available. The check is bounded to 1.5 seconds, never changes
+  doctor's status or exit code, and stays silent on offline/rate-limited
+  machines. Opt out with `--no-update-check` or
+  `LOCAL_MEMORY_UPDATE_CHECK=0`.
+- `hermes local-memory status` now leads with a plain-language summary:
+  “Local memory is active on SQLite — fast keyword search (FTS5), optional
+  semantic/vector recall, and session context.”
+- Plugin metadata (`plugin.yaml`, `pyproject.toml`) uses the unified tagline
+  “Local-first SQLite memory for Hermes Agent — fast FTS5 & semantic recall,
+  associative graph links, and session context.”
+
 ### Proactive memory evolution
 
 - Successful provider writes now queue a lightweight deterministic

@@ -12,6 +12,12 @@ import json
 import sys
 from typing import Any, Iterable, Sequence, TextIO
 
+STATUS_SUMMARY = (
+    "Local memory is active on SQLite — fast keyword search (FTS5), optional "
+    "semantic/vector recall, and session context."
+)
+UPDATE_ORANGE = "#ff8c00"
+
 RICH_AVAILABLE = importlib.util.find_spec("rich") is not None
 box: Any = None
 Console: Any = None
@@ -41,9 +47,9 @@ def _load_rich() -> bool:
     return True
 
 
-def _console(file: TextIO | None = None) -> Any:
+def _console(file: TextIO | None = None, *, soft_wrap: bool = True) -> Any:
     _load_rich()
-    return Console(file=file, highlight=False, soft_wrap=True)
+    return Console(file=file, highlight=False, soft_wrap=soft_wrap)
 
 
 def _clip(value: Any, limit: int = 120) -> str:
@@ -103,6 +109,7 @@ def print_status(
     if not RICH_AVAILABLE:
         lines = [
             "local-memory status",
+            STATUS_SUMMARY,
             f"  facts:         {facts}",
             f"  sessions:      {sessions}",
             f"  events:        {stats.get('events', 0)}",
@@ -135,6 +142,7 @@ def print_status(
     summary.add_row("Embeddings", str(stats.get("embeddings", 0)))
     summary.add_row("Database", _bytes(stats.get("db_bytes")))
     console = _console(file)
+    console.print(Text(STATUS_SUMMARY, style="cyan"))
     console.print(
         Panel(summary, title="local-memory status", border_style="cyan", expand=False)
     )
@@ -435,6 +443,7 @@ def print_doctor(
     *,
     verbose: bool = False,
     file: TextIO | None = None,
+    update: Any = None,
 ) -> None:
     _load_rich()
     payload = report.to_dict()
@@ -447,6 +456,8 @@ def print_doctor(
             f"{counts.get('fail', 0)} fail)",
             doctor_summary_line(payload),
         ]
+        if update is not None:
+            lines.append(update.notice())
         for check in payload.get("checks", []):
             lines.append(
                 f"  [{str(check.get('status', '')).upper()}] "
@@ -504,6 +515,16 @@ def print_doctor(
             style=_doctor_status_style(str(payload.get("status") or "")),
         )
     )
+    if update is not None:
+        notice_console = _console(file, soft_wrap=False)
+        notice_console.print(
+            Panel(
+                Text(update.notice(), style=f"bold {UPDATE_ORANGE}"),
+                title="local-memory update",
+                border_style=UPDATE_ORANGE,
+                expand=False,
+            )
+        )
     categories: list[str] = []
     for check in payload.get("checks", []):
         category = str(check.get("category") or "Other")

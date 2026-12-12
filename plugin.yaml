@@ -1,6 +1,6 @@
 name: local-memory
 version: 1.2.0
-description: Local-first SQLite memory with hybrid FTS5/vector recall, tiered session context, and evidence-sufficiency gating
+description: "Local-first SQLite memory for Hermes Agent — fast FTS5 & semantic recall, associative graph links, and session context."
 license: MIT
 author: Zahid Abdillah
 requires_hermes: ">=0.21.6"

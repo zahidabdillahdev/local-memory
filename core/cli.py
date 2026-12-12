@@ -1679,6 +1679,7 @@ def _health(args: argparse.Namespace) -> int:
 
 def _doctor(args: argparse.Namespace) -> int:
     from .doctor import (
+        EXPECTED_PLUGIN_VERSION,
         apply_repairs,
         build_repair_plan,
         collect_checks,
@@ -1726,12 +1727,21 @@ def _doctor(args: argparse.Namespace) -> int:
             report.repairs = [
                 {**item, "dry_run": True} for item in plan
             ]
+    update = None
+    if not getattr(args, "json", False) and getattr(args, "update_check", True):
+        try:
+            from .release_check import check_for_update
+
+            update = check_for_update(EXPECTED_PLUGIN_VERSION)
+        except Exception:  # noqa: BLE001 - never let a release check break doctor
+            update = None
     if getattr(args, "json", False):
         print_json(report.to_dict())
     else:
         print_doctor(
             report,
             verbose=bool(getattr(args, "verbose", False)),
+            update=update,
         )
     return int(report.exit_code)
 
@@ -4076,6 +4086,13 @@ def register_cli(subparser: Any) -> None:
         "--dry-run",
         action="store_true",
         help="show the repair plan without changing anything",
+    )
+    doctor.add_argument(
+        "--no-update-check",
+        action="store_false",
+        dest="update_check",
+        default=True,
+        help="skip the short online check for a newer local-memory release",
     )
     doctor.set_defaults(func=_doctor)
 

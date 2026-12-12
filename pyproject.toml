@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "hermes-local-memory"
 version = "1.2.0"
-description = "Local-first SQLite memory provider for Hermes Agent: FTS5 + optional BYOK vectors, scoped isolation, deterministic recall"
+description = "Local-first SQLite memory for Hermes Agent — fast FTS5 & semantic recall, associative graph links, and session context."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
