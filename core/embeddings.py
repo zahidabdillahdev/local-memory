@@ -36,10 +36,12 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 try:  # package import from the provider
     from .accel import optional_numpy
     from .choices import EMBEDDING_PRESETS
+    from .fact_semantics import active_fact_sql, utc_now
     from .summarization import build_session_index_text
 except ImportError:  # direct import from the plugin directory
     from core.accel import optional_numpy
     from core.choices import EMBEDDING_PRESETS
+    from core.fact_semantics import active_fact_sql, utc_now
     from core.summarization import build_session_index_text
 
 logger = logging.getLogger(__name__)
@@ -1663,16 +1665,19 @@ def embedding_index_coverage(
     model: str,
     *,
     provider: str = "",
+    now: str = "",
 ) -> dict[str, Any]:
     """Return model-aware vector coverage without loading an embedding model.
 
     Coverage is measured against the same rows that ``EmbeddingIndex.backfill``
-    indexes: active facts plus session summaries.  Counting all embedding rows
+    indexes: active facts (including future time-bound facts, excluding expired
+    and retired ones) plus session summaries.  Counting all embedding rows
     (including orphans and vectors for a previous model) hides the exact drift
     that a model swap creates, so the two totals are kept separate.
     """
 
     active_model = str(model or "")
+    current = str(now or utc_now())
     result: dict[str, Any] = {
         "available": False,
         "model": active_model,
@@ -1716,14 +1721,15 @@ def embedding_index_coverage(
 
     if table_exists("facts"):
         result["facts_total"] = scalar(
-            "SELECT COUNT(*) FROM facts WHERE valid_to IS NULL"
+            f"SELECT COUNT(*) FROM facts f WHERE {active_fact_sql('f')}",
+            (current,),
         )
         result["fact_vectors"] = scalar(
             "SELECT COUNT(DISTINCT e.owner_id) FROM embeddings e "
             "JOIN facts f ON CAST(f.id AS TEXT) = e.owner_id "
             "WHERE e.owner_type = 'fact' AND e.model = ? "
-            "AND f.valid_to IS NULL",
-            (active_model,),
+            f"AND {active_fact_sql('f')}",
+            (active_model, current),
         )
     if table_exists("session_summaries"):
         result["summaries_total"] = scalar(
@@ -2467,9 +2473,12 @@ class EmbeddingIndex:
         if not self._table_exists("facts"):
             return 0
         existing = self._existing("fact")
+        current = utc_now()
         with self._lock:
             rows = self._conn.execute(
-                "SELECT id, text FROM facts WHERE valid_to IS NULL ORDER BY id"
+                "SELECT id, text FROM facts f WHERE "
+                f"{active_fact_sql('f')} ORDER BY f.id",
+                (current,),
             ).fetchall()
         pending = [(str(row["id"]), row["text"]) for row in rows if str(row["id"]) not in existing]
         inserted = 0

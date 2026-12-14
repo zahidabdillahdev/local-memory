@@ -31,6 +31,8 @@ try:
         pack_vector,
         unpack_vector,
     )
+    from .fact_semantics import active_fact_sql as _active_fact_sql
+    from .fact_semantics import fact_is_active, utc_now  # noqa: F401
     from .hardening import harden_database, normalize_unicode_text
     from .retrieval import (
         ASSOCIATIVE_RELATION_WEIGHTS,
@@ -57,6 +59,8 @@ except ImportError:  # direct import from the plugin directory
         pack_vector,
         unpack_vector,
     )
+    from core.fact_semantics import active_fact_sql as _active_fact_sql
+    from core.fact_semantics import fact_is_active, utc_now  # noqa: F401
     from core.hardening import harden_database, normalize_unicode_text
     from core.retrieval import (
         CANDIDATE_POOL,
@@ -278,12 +282,6 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
     re.compile(r"\b\d{4}[- ]?\d{4}[- ]?\d{4}[- ]?\d{4}\b"),
 )
-
-
-def utc_now() -> str:
-    """UTC timestamp with second precision, ISO-8601."""
-
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 def normalize_text(text: Any) -> str:
@@ -564,29 +562,6 @@ def normalize_temporal_time(value: Any, *, date_end: bool = False) -> str:
 
 
 EXPIRY_REASON = "valid_to_expiry"
-
-
-def _active_fact_sql(alias: str) -> str:
-    """SQL predicate for facts that are currently active.
-
-    A NULL ``valid_to`` is durable. A future ``valid_to`` is a time-bound fact
-    that remains active until its expiry instant. Past values are Trash,
-    superseded history, or expired time-bound facts.
-    """
-
-    return f"({alias}.valid_to IS NULL OR {alias}.valid_to > ?)"
-
-
-def fact_is_active(row: Mapping[str, Any], *, now: str = "") -> bool:
-    """Python-side counterpart of :func:`_active_fact_sql`."""
-
-    if row.get("superseded_by") not in (None, "", 0, "0"):
-        return False
-    raw = str(row.get("valid_to") or "").strip()
-    if not raw:
-        return True
-    current = str(now or utc_now())
-    return raw > current
 
 
 def _guard_verdict(text: Any, trust_tier: Any) -> Any:
@@ -2195,12 +2170,10 @@ class MemoryStore:
         scope_id: str = "",
         scope_ids: Sequence[str] | None = None,
         all_scopes: bool = False,
+        now: str = "",
     ) -> dict[str, Any] | None:
-        sql = (
-            "SELECT * FROM facts WHERE id = ? AND (valid_to IS NULL OR valid_to > ?)"
-        )
-        now = utc_now()
-        params: list[Any] = [int(fact_id), now]
+        sql = f"SELECT * FROM facts WHERE id = ? AND {_active_fact_sql('facts')}"
+        params: list[Any] = [int(fact_id), str(now or utc_now())]
         if workspace_id:
             sql += " AND workspace_id = ?"
             params.append(str(workspace_id))
@@ -4452,22 +4425,15 @@ class MemoryStore:
             total = self._conn.execute("SELECT COUNT(*) AS n FROM facts").fetchone()["n"]
             stat_now = utc_now()
             active = self._conn.execute(
-                "SELECT COUNT(*) AS n FROM facts "
-                "WHERE valid_to IS NULL OR valid_to > ?",
+                "SELECT COUNT(*) AS n FROM facts f WHERE "
+                f"{_active_fact_sql('f')}",
                 (stat_now,),
             ).fetchone()["n"]
             retired = int(total) - int(active)
             builtin_mirrors = self._conn.execute(
-                "SELECT COUNT(*) AS n FROM facts "
-                "WHERE (valid_to IS NULL OR valid_to > ?) "
-                "AND source = 'builtin-import'",
-                (stat_now,),
-            ).fetchone()["n"]
-            dynamic = int(active) - int(builtin_mirrors)
-            builtin_mirrors = self._conn.execute(
-                "SELECT COUNT(*) AS n FROM facts "
-                "WHERE (valid_to IS NULL OR valid_to > ?) "
-                "AND source = 'builtin-import'",
+                "SELECT COUNT(*) AS n FROM facts f WHERE "
+                f"{_active_fact_sql('f')} "
+                "AND f.source = 'builtin-import'",
                 (stat_now,),
             ).fetchone()["n"]
             dynamic = int(active) - int(builtin_mirrors)
@@ -4515,20 +4481,21 @@ class MemoryStore:
             categories = [
                 dict(row)
                 for row in self._conn.execute(
-                    "SELECT category, COUNT(*) AS count FROM facts "
-                    "WHERE valid_to IS NULL OR valid_to > ? "
-                    "GROUP BY category ORDER BY count DESC",
+                    "SELECT f.category AS category, COUNT(*) AS count "
+                    "FROM facts f WHERE "
+                    f"{_active_fact_sql('f')} "
+                    "GROUP BY f.category ORDER BY count DESC",
                     (stat_now,),
                 ).fetchall()
             ]
             oldest = self._conn.execute(
-                "SELECT MIN(created_at) AS value FROM facts "
-                "WHERE valid_to IS NULL OR valid_to > ?",
+                "SELECT MIN(f.created_at) AS value FROM facts f WHERE "
+                f"{_active_fact_sql('f')}",
                 (stat_now,),
             ).fetchone()["value"]
             newest = self._conn.execute(
-                "SELECT MAX(created_at) AS value FROM facts "
-                "WHERE valid_to IS NULL OR valid_to > ?",
+                "SELECT MAX(f.created_at) AS value FROM facts f WHERE "
+                f"{_active_fact_sql('f')}",
                 (stat_now,),
             ).fetchone()["value"]
 
@@ -4628,6 +4595,7 @@ class MemoryStore:
             sizes["db"] and all(mode == "0600" for mode in existing_modes)
         )
         with self._lock:
+            now = utc_now()
             journal_row = self._conn.execute("PRAGMA journal_mode").fetchone()
             journal_mode = str(journal_row[0] if journal_row else "").lower()
             schema_version = int(
@@ -4638,7 +4606,9 @@ class MemoryStore:
             )
             facts_active = int(
                 self._conn.execute(
-                    "SELECT COUNT(*) AS n FROM facts WHERE valid_to IS NULL"
+                    "SELECT COUNT(*) AS n FROM facts f WHERE "
+                    f"{_active_fact_sql('f')}",
+                    (now,),
                 ).fetchone()["n"]
             )
             facts_deprecated = max(0, facts_total - facts_active)
@@ -4679,9 +4649,11 @@ class MemoryStore:
                 if signal in feedback:
                     feedback[signal] = int(row["n"])
             recalled_rows = self._conn.execute(
-                "SELECT id, text, category, scope_id, recall_count FROM facts "
-                "WHERE valid_to IS NULL AND recall_count > 0 "
-                "ORDER BY recall_count DESC, id DESC LIMIT 5"
+                "SELECT f.id, f.text, f.category, f.scope_id, f.recall_count "
+                "FROM facts f WHERE "
+                f"{_active_fact_sql('f')} AND f.recall_count > 0 "
+                "ORDER BY f.recall_count DESC, f.id DESC LIMIT 5",
+                (now,),
             ).fetchall()
             orphaned_embeddings = int(
                 self._conn.execute(
@@ -4695,18 +4667,22 @@ class MemoryStore:
                     "SELECT COUNT(*) AS n FROM fact_links l "
                     "WHERE l.valid_to IS NULL AND ("
                     "NOT EXISTS (SELECT 1 FROM facts f WHERE f.id = "
-                    "l.source_fact_id AND f.valid_to IS NULL) OR "
+                    "l.source_fact_id AND "
+                    f"{_active_fact_sql('f')}) OR "
                     "NOT EXISTS (SELECT 1 FROM facts f WHERE f.id = "
-                    "l.target_fact_id AND f.valid_to IS NULL))"
+                    "l.target_fact_id AND "
+                    f"{_active_fact_sql('f')}))",
+                    (now, now),
                 ).fetchone()["n"]
             )
             duplicate_active_facts = int(
                 self._conn.execute(
                     "SELECT COALESCE(SUM(cnt - 1), 0) AS n FROM ("
-                    "SELECT COUNT(*) AS cnt FROM facts "
-                    "WHERE valid_to IS NULL "
-                    "GROUP BY workspace_id, peer_id, scope_id, "
-                    "lower(trim(text)) HAVING COUNT(*) > 1)"
+                    "SELECT COUNT(*) AS cnt FROM facts f WHERE "
+                    f"{_active_fact_sql('f')} "
+                    "GROUP BY f.workspace_id, f.peer_id, f.scope_id, "
+                    "lower(trim(f.text)) HAVING COUNT(*) > 1)",
+                    (now,),
                 ).fetchone()["n"]
             )
             facts_rows = int(
@@ -4745,6 +4721,7 @@ class MemoryStore:
             self._conn,
             embedding_model,
             provider=embedding_provider,
+            now=now,
         )
         coverage = (
             float(coverage_detail["coverage"])
@@ -4907,6 +4884,7 @@ class MemoryStore:
                 coverage = embedding_index_coverage(
                     self._conn,
                     embedding_model,
+                    now=utc_now(),
                 )
                 prune = _embedding_prune_summary(coverage, embedding_model)
                 report.update(prune)
@@ -5103,23 +5081,27 @@ class MemoryStore:
                         item["last_activity"] = stamp
 
         with self._lock:
+            now = utc_now()
             where: list[str] = []
             params: list[Any] = []
             if peer_id:
-                where.append("peer_id = ?")
+                where.append("f.peer_id = ?")
                 params.append(str(peer_id))
             if workspace_id:
-                where.append("workspace_id = ?")
+                where.append("f.workspace_id = ?")
                 params.append(str(workspace_id))
             facts_sql = (
-                "SELECT scope_id, COUNT(*) AS total, "
-                "SUM(CASE WHEN valid_to IS NULL THEN 1 ELSE 0 END) AS active, "
-                "MAX(created_at) AS last FROM facts"
+                "SELECT f.scope_id AS scope_id, COUNT(*) AS total, "
+                "SUM(CASE WHEN "
+                f"{_active_fact_sql('f')} THEN 1 ELSE 0 END) AS active, "
+                "MAX(f.created_at) AS last FROM facts f"
             )
             if where:
                 facts_sql += " WHERE " + " AND ".join(where)
-            facts_sql += " GROUP BY scope_id"
-            self._fill_scope_facts(facts_sql, tuple(params), bucket)
+            facts_sql += " GROUP BY f.scope_id"
+            self._fill_scope_facts(
+                facts_sql, (now, *params), bucket
+            )
             for sql, key in (
                 (
                     "SELECT scope_id, COUNT(*) AS n, MAX(created_at) AS last "
@@ -5982,6 +5964,7 @@ class MemoryStore:
         as_of: str = "",
         belief_as_of: str = "",
         recorded_as_of: str = "",
+        now: str = "",
     ) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit), 5000))
         as_of = normalize_temporal_time(as_of, date_end=True) if as_of else ""
@@ -6005,6 +5988,7 @@ class MemoryStore:
             "f",
             as_of=as_of,
             belief_as_of=belief_as_of,
+            now=now,
         )
         sql += visibility_sql
         params.extend(visibility_params)
@@ -6308,7 +6292,7 @@ class MemoryStore:
                 self._conn.execute(
                     "UPDATE facts SET valid_to = ?, superseded_by = ?, "
                     "supersede_reason = ?, superseded_at = ?, updated_at = ? "
-                    "WHERE id = ? AND valid_to IS NULL",
+                    "WHERE id = ? AND (valid_to IS NULL OR valid_to > ?)",
                     (
                         now,
                         new_id,
@@ -6316,6 +6300,7 @@ class MemoryStore:
                         now,
                         now,
                         old_id,
+                        now,
                     ),
                 )
                 # Retain the retired vector for historical/temporal recall only.
@@ -6607,18 +6592,22 @@ class MemoryStore:
         clean_reason = redact_secrets(str(reason or ""))[:500]
         with self._lock, self._conn:
             source_row = self._conn.execute(
-                "SELECT id, peer_id, workspace_id, scope_id, valid_to "
+                "SELECT id, peer_id, workspace_id, scope_id, valid_to, "
+                "superseded_by "
                 "FROM facts WHERE id = ?",
                 (source,),
             ).fetchone()
             target_row = self._conn.execute(
-                "SELECT id, peer_id, workspace_id, scope_id, valid_to "
+                "SELECT id, peer_id, workspace_id, scope_id, valid_to, "
+                "superseded_by "
                 "FROM facts WHERE id = ?",
                 (target,),
             ).fetchone()
             if source_row is None or target_row is None:
                 raise ValueError("both link endpoints must exist")
-            if source_row["valid_to"] is not None or target_row["valid_to"] is not None:
+            if not fact_is_active(
+                dict(source_row), now=now
+            ) or not fact_is_active(dict(target_row), now=now):
                 raise ValueError("both link endpoints must be active")
             owner = (
                 str(source_row["peer_id"] or "local-user"),
