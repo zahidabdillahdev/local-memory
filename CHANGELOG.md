@@ -6,6 +6,17 @@ independent of the package version and is called out explicitly.
 
 ## [Unreleased]
 
+### Active-fact consistency
+
+- Status, stats, scope counts, embedding coverage, `top_recalled`, duplicate
+  detection, and proactive evolution now share one active-fact definition:
+  a `NULL` `valid_to` is durable, a future `valid_to` is active until expiry,
+  and a past `valid_to` is retired. The shared SQL and Python predicates live
+  in `core/fact_semantics.py` so no surface can drift back to a raw
+  `valid_to IS NULL` check.
+- Future-valid facts are now eligible for embedding backfill and evolution
+  links; active-fact counts from `status`, `stats`, and scope rows agree.
+
 ### Doctor update notice and unified copy
 
 - `hermes local-memory doctor` now performs a lightweight, cached check of the

@@ -15,12 +15,12 @@ try:
     from .consolidation import _age_days, _has_negation, _token_similarity
     from .embeddings import cosine
     from .scoping import normalize_scope_id
-    from .store import MemoryStore
+    from .store import MemoryStore, fact_is_active, utc_now
 except ImportError:  # direct import from the plugin directory
     from core.consolidation import _age_days, _has_negation, _token_similarity
     from core.embeddings import cosine
     from core.scoping import normalize_scope_id
-    from core.store import MemoryStore
+    from core.store import MemoryStore, fact_is_active, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -563,6 +563,7 @@ def _evolution_candidates(
     candidate_cap: int,
     embeddings: Any,
     embedder: Any,
+    now: str = "",
 ) -> tuple[list[tuple[float, dict[str, Any]]], bool]:
     """Return ``(candidates, semantic_used)`` above *min_similarity*."""
 
@@ -596,6 +597,7 @@ def _evolution_candidates(
             workspace_id=workspace_id,
             scope_ids=[scope_id],
             limit=200,
+            now=now,
         )
         for row in rows:
             row_id = int(row.get("id") or 0)
@@ -615,10 +617,13 @@ def _evolution_candidates(
                 candidate_id,
                 workspace_id=workspace_id,
                 scope_ids=[scope_id],
+                now=now,
             )
         except (TypeError, ValueError):
             continue
         if candidate is None:
+            continue
+        if not fact_is_active(candidate, now=now):
             continue
         if bool(candidate.get("pinned")) or candidate.get("quarantine_reason"):
             continue
@@ -654,10 +659,11 @@ def evolve_fact_links(
     )
     if max_links <= 0:
         return {"status": "disabled", "fact_id": numeric_fact_id, "links": []}
-    fact = store.get_fact(numeric_fact_id)
+    now = utc_now()
+    fact = store.get_fact(numeric_fact_id, now=now)
     if fact is None:
         return {"status": "not_found", "fact_id": numeric_fact_id, "links": []}
-    if fact.get("valid_to") or bool(fact.get("pinned")):
+    if not fact_is_active(fact, now=now) or bool(fact.get("pinned")):
         return {"status": "skipped", "fact_id": numeric_fact_id, "links": []}
 
     candidates, semantic_used = _evolution_candidates(
@@ -667,6 +673,7 @@ def evolve_fact_links(
         candidate_cap=_EVOLUTION_CANDIDATE_CAP,
         embeddings=embeddings,
         embedder=embedder,
+        now=now,
     )
     selected = candidates[:max_links]
     links: list[dict[str, Any]] = []
