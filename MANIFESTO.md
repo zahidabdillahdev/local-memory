@@ -111,7 +111,7 @@ Session deletion is a hard delete, not a hide. It removes events, event chunks, 
 - **Tool sprawl.** Seven default tools. More operator power belongs in the CLI and TUI, not in the model's function schema.
 - **Language-specific magic in the conflict engine.** Structural rules with tests scale better than a growing dictionary of one language's verbs. Language-specific retrieval behavior belongs in the retrieval profiles, where it can be measured.
 - **Benchmark theater.** No performance claim without a reproducible method, and no benchmark data or personal paths in the public repository.
-- **A personality layer.** `local-memory` does not pretend to be the user, make decisions for them, or turn every conversation into a permanent identity. It stores what the agent needs to remember and keeps the rest out of the way.
+- **A personality layer.** `local-memory` does not impersonate the user, make decisions for them, or turn every conversation into a permanent identity. It stores what the agent needs to remember and keeps the rest out of the way.
 
 ## Boring is a feature
 

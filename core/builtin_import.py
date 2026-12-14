@@ -25,17 +25,7 @@ def _split_file(path: Path) -> list[str]:
 
 
 def load_builtin_entries() -> dict[str, list[str]]:
-    """Read the live built-in store; fall back to the two files."""
-    try:
-        from tools.memory_tool import load_on_disk_store
-
-        store = load_on_disk_store()
-        return {
-            "memory": [str(item).strip() for item in store.memory_entries if str(item).strip()],
-            "user": [str(item).strip() for item in store.user_entries if str(item).strip()],
-        }
-    except Exception as exc:
-        logger.debug("local-memory: built-in store unavailable, reading files: %s", exc)
+    """Read the two built-in memory files under the active Hermes home."""
     try:
         from hermes_constants import get_hermes_home
 
