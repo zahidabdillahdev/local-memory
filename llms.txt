@@ -193,6 +193,7 @@ hermes local-memory import ./local-memory.jsonl   # idempotent; conflicts stage
 
 ```bash
 hermes local-memory pending|approve|reject|resolve     # review queue
+hermes local-memory review --merge <pending-id> --text-file ./merged.txt --dry-run  # add --yes to apply
 hermes local-memory improve --dry-run                  # gated distillation
 hermes local-memory consolidate|dream                 # offline maintenance
 hermes local-memory scopes --json
@@ -202,6 +203,10 @@ hermes local-memory import <path> [--conflict-policy stage] [--dry-run]
 hermes local-memory doctor --fix                      # permissions/checksums only; never pip
 hermes local-memory doctor --fix-orphans              # explicit orphan event_chunks repair
 ```
+
+With `expose_operator_tools: true`, the agent can call read-only
+`local_memory_health` and `local_memory_review` (`action=list` or dry-run
+`action=revalidate`); neither exposes approve, reject, merge, or apply.
 
 Full docs: `README.md`, `docs/RECIPES.md`, `docs/configuration.md`,
 `docs/COMPATIBILITY.md`, `SECURITY.md`. Repository rules: `CONTRIBUTING.md`

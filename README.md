@@ -322,7 +322,7 @@ using the real widgets and rendering paths.
 | `trace <query> [--json]` | Per-channel score breakdown, gate decisions, fallback/embedding status. |
 | `preview [query] [--scope SCOPE] [--budget CHARS] [--session ID] [--historical] [--json] [--raw]` | Read-only, terminal-width-aware preview of the exact next-turn prefetch block plus per-section budget bars, historical-gate, active/retired, exclusion and omission diagnostics. Empty query previews the baseline profile + pinned rules. `--raw` prints the verbatim block exactly as sent to the LLM. |
 | `quality [--json]` | Recall quality metrics, feedback counts, fallback rate, fact-level open conflicts, and pending observation conflicts. |
-| `review [--json]` | Read-only Review Center queue: pending observations/lessons, conflict pairs, harmful feedback, and stale facts. |
+| `review [--json]` | Read-only Review Center queue: pending observations/lessons, conflict pairs, harmful feedback, and stale facts. `--merge ITEM_ID --text-file PATH` previews (default) or, with `--yes`, atomically merges a pending observation into one new fact that supersedes its target; actor `cli-review`. |
 | `backup [--force] [--list] [--verify [FILE]] [--restore FILE] [--to PATH\|--replace] [--dry-run] [--yes]` | Create, list, verify, or restore a checksum-verified SQLite backup. Restore is a dry run by default; `--replace` needs `--yes` and a verified pre-restore safety backup. |
 | `search <query> [--json]` | Hybrid search with scopes, temporal filters, and evidence metadata. |
 | `export [--format jsonl\|markdown] [--output PATH] [--redact-secrets] [--redact-pii]` | Deterministic 0600 export for Git/dotfiles sync. `--redact-pii` masks personal identifiers in export output and logs only, never in the database. |
@@ -401,7 +401,8 @@ JSON and human output:
 - `dangling_links` — active graph links pointing at missing or inactive facts.
 - `duplicate_active_facts` — exact normalized-text duplicates in the same scope.
 - `fts_row_mismatch` — difference between fact rows and the FTS5 indexed-document count.
-- `healthy` — true only when all four are zero.
+- `dangling_source_events`, `dangling_observation_facts`, `dangling_observation_events` — provenance references whose target event/fact was purged; preview cleanup with `maintain --provenance --dry-run`.
+- `healthy` — true only when all counts above are zero.
 
 ## Security & performance guarantees
 
@@ -409,7 +410,7 @@ JSON and human output:
 - **Zero telemetry:** no analytics, remote config, accounts, or phone-home behavior.
 - **Zero-LLM hot path:** recall makes no LLM calls and no network calls beyond an explicitly configured embedding endpoint.
 - **Optional LLM cold path:** session summaries use the configured Hermes model provider by default (`session_summary_llm: true`); LLM extraction is off by default (`llm_extraction: false`). Set both to `false` for no LLM calls.
-- **Seven default agent tools:** no new default LLM tools or context bloat; operator features stay in the CLI/TUI.
+- **Seven default agent tools:** no new default LLM tools or context bloat; operator features stay in the CLI/TUI. Opt-in `expose_operator_tools` adds explain/improve/feedback plus read-only health and review state.
 - **Lightweight imports:** no heavy ML/TUI imports on plugin, remember, or status paths, and the default FTS5 recall path stays free of them; Rich is lazy-loaded only for human-rich CLI rendering, and NumPy loads only when semantic recall scores vectors.
 - **<100 ms cold start:** measured on this codebase during recent QC — ~88 ms recall, ~61 ms doctor in fresh processes; single SQLite file and no daemon.
 - **Portable:** no vendor identity, absolute paths, or benchmark data in committed files.

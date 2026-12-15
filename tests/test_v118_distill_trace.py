@@ -373,7 +373,9 @@ class StageAndConflictTests(unittest.TestCase):
         self.assertIn("local_memory_explain", names)
         self.assertIn("local_memory_improve", names)
         self.assertIn("local_memory_feedback", names)
-        self.assertEqual(len(names), 10)
+        self.assertIn("local_memory_health", names)
+        self.assertIn("local_memory_review", names)
+        self.assertEqual(len(names), 12)
 
 
 class TraceAndQualityTests(unittest.TestCase):

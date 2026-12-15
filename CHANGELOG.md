@@ -6,6 +6,23 @@ independent of the package version and is called out explicitly.
 
 ## [Unreleased]
 
+### Safe review merge and read-only operator tools
+
+- Added `hermes local-memory review --merge ITEM_ID --text-file PATH`
+  (`--dry-run` default, `--yes` to apply, actor `cli-review`). The caller
+  supplies the merged fact text; dry-run prints the proposed fact and every
+  write without touching the database. Apply inserts exactly one new fact,
+  supersedes the target, repoints links, resolves the observation, preserves
+  the available `source_event_id`, and writes exactly one
+  `conflict_resolutions` row in a single transaction that rolls back fully on
+  error. Empty or over-length merged text is rejected.
+- Added opt-in (`expose_operator_tools`) read-only agent tools
+  `local_memory_health` (db, health, retrieval, review counts, pending
+  observation conflicts, dangling provenance) and `local_memory_review`
+  (`action=list` with limit/scope filters, or dry-run
+  `action=revalidate`). They expose no approve, reject, merge, or apply
+  action, and the default seven-tool surface is unchanged.
+
 ### FTS5 lexical evolution backfill
 
 - Lexical fact evolution now builds candidates from FTS5 top matches for the

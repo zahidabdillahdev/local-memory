@@ -151,8 +151,10 @@ are preserved.
 ## Embeddings
 
 Semantic recall is opt-in. Without it, FTS5 remains fully functional.
-`expose_operator_tools` (default `false`) adds `explain`/`improve` to the
-agent tool list; the CLI and TUI always expose them.
+`expose_operator_tools` (default `false`) adds `explain`/`improve`/`feedback`
+and the read-only `health`/`review` operator tools to the agent tool list; the
+CLI and TUI always expose the corresponding operations. `local_memory_health`
+and `local_memory_review` never approve, reject, merge, or apply anything.
 
 Use the setup command rather than hand-editing JSON:
 
