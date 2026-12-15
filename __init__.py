@@ -3995,6 +3995,8 @@ class LocalMemoryProvider(MemoryProvider):
                     "local_memory_explain",
                     "local_memory_improve",
                     "local_memory_feedback",
+                    "local_memory_health",
+                    "local_memory_review",
                 }
             )
         return [
@@ -4644,6 +4646,87 @@ class LocalMemoryProvider(MemoryProvider):
                     },
                 },
             },
+            {
+                "name": "local_memory_health",
+                "description": (
+                    "Read-only operator health snapshot: database metadata, "
+                    "health invariants, retrieval/embedding coverage, review "
+                    "queue counts, pending observation conflicts, and dangling "
+                    "provenance. Never writes, approves, rejects, merges, or "
+                    "applies anything. Operator-only."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "scope_id": {
+                            "type": "string",
+                            "description": (
+                                "Optional exact scope filter for review counts; "
+                                "omit to count every scope."
+                            ),
+                        },
+                        "all_scopes": {
+                            "type": "boolean",
+                            "default": True,
+                            "description": (
+                                "Count review items across all scopes (default "
+                                "true when no scope_id is supplied)."
+                            ),
+                        },
+                    },
+                },
+            },
+            {
+                "name": "local_memory_review",
+                "description": (
+                    "Read-only review state: action=list returns the Review "
+                    "Center queue with limit/scope filters; action=revalidate "
+                    "classifies pending observation conflict annotations in "
+                    "strictly dry-run mode. Never approves, rejects, merges, or "
+                    "applies anything. Operator-only."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": ["list", "revalidate"],
+                            "default": "list",
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 200,
+                            "default": 60,
+                        },
+                        "scope_id": {
+                            "type": "string",
+                            "description": (
+                                "Optional exact scope filter for action=list."
+                            ),
+                        },
+                        "all_scopes": {
+                            "type": "boolean",
+                            "default": False,
+                            "description": (
+                                "List across every scope instead of the "
+                                "current scope context."
+                            ),
+                        },
+                        "facts_limit": {
+                            "type": "integer",
+                            "minimum": 2,
+                            "maximum": 2000,
+                            "default": 500,
+                        },
+                        "max_pairs": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 500000,
+                        },
+                    },
+                },
+            },
         ]
 
     def handle_tool_call(
@@ -4713,6 +4796,10 @@ class LocalMemoryProvider(MemoryProvider):
                 return self._tool_profile()
             if tool_name == "local_memory_feedback":
                 return self._tool_feedback(args or {})
+            if tool_name == "local_memory_health":
+                return self._tool_health(args or {})
+            if tool_name == "local_memory_review":
+                return self._tool_review(args or {})
             return _error(f"unknown local memory tool: {tool_name}")
         except Exception as exc:
             logger.warning("local-memory: tool %s failed: %s", tool_name, exc)
@@ -5433,6 +5520,169 @@ class LocalMemoryProvider(MemoryProvider):
             )
             stats["plugin_version"] = _PLUGIN_VERSION
         return _json({"ok": True, **stats})
+
+    def _agent_scope_kwargs(
+        self,
+        args: dict[str, Any],
+        *,
+        default_all_scopes: bool = False,
+    ) -> dict[str, Any]:
+        if "all_scopes" in args and args.get("all_scopes") is not None:
+            if bool(args.get("all_scopes")):
+                return {"all_scopes": True}
+        if "scope_id" in args and args.get("scope_id") is not None:
+            return {
+                "scope_ids": [
+                    normalize_scope_id(str(args.get("scope_id") or ""))
+                ]
+            }
+        if default_all_scopes:
+            return {"all_scopes": True}
+        try:
+            return self._read_scope_kwargs()
+        except Exception:
+            return {
+                "scope_ids": [
+                    normalize_scope_id(
+                        str(getattr(self, "_scope_id", "") or "")
+                    )
+                ]
+            }
+
+    def _tool_health(self, args: dict[str, Any]) -> str:
+        """Read-only health snapshot for the agent operator surface."""
+
+        if not self._store:
+            return _error("local memory is not initialized")
+        args = args or {}
+        config = getattr(self, "_config", {}) or {}
+        try:
+            from .core.review import build_review_queue
+        except ImportError:
+            from core.review import build_review_queue
+        provider = str(config.get("embedding_provider") or "none").strip().lower()
+        model = str(config.get("embedding_model") or "").strip()
+        if not bool(config.get("semantic_recall", False)) or provider in {
+            "",
+            "none",
+            "off",
+            "disabled",
+        }:
+            provider, model = "", ""
+        overview = self._store.database_overview(
+            embedding_model=model,
+            embedding_provider=provider,
+        )
+        scope_kwargs = self._agent_scope_kwargs(
+            args, default_all_scopes=True
+        )
+        queue = build_review_queue(
+            self._store,
+            peer_id=str(getattr(self, "_peer_id", "local-user") or "local-user"),
+            workspace_id=str(
+                getattr(self, "_workspace_id", "hermes") or "hermes"
+            ),
+            item_limit=60,
+            facts_limit=500,
+            **scope_kwargs,
+        )
+        dangling = self._store.dangling_provenance_preview()
+        dangling_total = sum(int(value or 0) for value in dangling.values())
+        pending_conflicts = len(
+            self._store.list_conflicting_observations(status="candidate")
+        )
+        try:
+            embedding_status = self._embedding_status()
+        except Exception:
+            embedding_status = ""
+        review_counts = dict(queue.get("counts") or {})
+        return _json(
+            {
+                "ok": True,
+                "read_only": True,
+                "embedding_status": embedding_status,
+                "db": overview.get("db") or {},
+                "health": overview.get("health") or {},
+                "retrieval": overview.get("retrieval") or {},
+                "review": {
+                    "counts": review_counts,
+                    "coverage": queue.get("coverage") or {},
+                    "audit": queue.get("audit") or {},
+                },
+                "review_counts": review_counts,
+                "pending_observation_conflicts": pending_conflicts,
+                "dangling_provenance": {
+                    **dangling,
+                    "total": dangling_total,
+                },
+            }
+        )
+
+    def _tool_review(self, args: dict[str, Any]) -> str:
+        """Read-only review queue or dry-run observation revalidation."""
+
+        if not self._store:
+            return _error("local memory is not initialized")
+        args = args or {}
+        action = str(args.get("action") or "list").strip().lower()
+        if action not in {"list", "revalidate"}:
+            return _error("action must be 'list' or 'revalidate'")
+        if action == "revalidate":
+            # Strictly dry-run: ignore any caller-supplied apply flag.
+            report = self._store.revalidate_observation_conflicts(apply=False)
+            return _json(
+                {
+                    "ok": True,
+                    "action": "revalidate",
+                    "read_only": True,
+                    "dry_run": True,
+                    "applied": False,
+                    **report,
+                }
+            )
+        try:
+            from .core.review import build_review_queue
+        except ImportError:
+            from core.review import build_review_queue
+        try:
+            limit = max(1, min(200, int(args.get("limit", 60) or 60)))
+        except (TypeError, ValueError):
+            limit = 60
+        try:
+            facts_limit = max(
+                2, min(2000, int(args.get("facts_limit", 500) or 500))
+            )
+        except (TypeError, ValueError):
+            facts_limit = 500
+        raw_max_pairs = args.get("max_pairs")
+        try:
+            max_pairs = (
+                max(1, min(500000, int(raw_max_pairs)))
+                if raw_max_pairs not in (None, "")
+                else None
+            )
+        except (TypeError, ValueError):
+            max_pairs = None
+        scope_kwargs = self._agent_scope_kwargs(args)
+        queue = build_review_queue(
+            self._store,
+            peer_id=str(getattr(self, "_peer_id", "local-user") or "local-user"),
+            workspace_id=str(
+                getattr(self, "_workspace_id", "hermes") or "hermes"
+            ),
+            item_limit=limit,
+            facts_limit=facts_limit,
+            max_pairs=max_pairs,
+            **scope_kwargs,
+        )
+        return _json(
+            {
+                "ok": True,
+                "action": "list",
+                "read_only": True,
+                **queue,
+            }
+        )
 
     def _tool_observations(self, args: dict[str, Any]) -> str:
         if not self._store:
@@ -6995,7 +7245,8 @@ class LocalMemoryProvider(MemoryProvider):
             {
                 "key": "expose_operator_tools",
                 "description": (
-                    "Expose explain and improve to the agent. Default false keeps "
+                    "Expose explain, improve, feedback, read-only health, and "
+                    "read-only review state to the agent. Default false keeps "
                     "the 7-tool hot-path surface."
                 ),
                 "type": "boolean",

@@ -304,7 +304,9 @@ class FeedbackProviderTests(unittest.TestCase):
         provider._config = {"expose_operator_tools": True}
         names = {schema["name"] for schema in provider.get_tool_schemas()}
         self.assertIn("local_memory_feedback", names)
-        self.assertEqual(len(names), 10)
+        self.assertIn("local_memory_health", names)
+        self.assertIn("local_memory_review", names)
+        self.assertEqual(len(names), 12)
 
 
 if __name__ == "__main__":

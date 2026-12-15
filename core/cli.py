@@ -2392,6 +2392,137 @@ def _stats_overview(args: argparse.Namespace) -> int:
     return 0
 
 
+def _review_merge_item_id(value: Any) -> int | None:
+    """Parse a numeric observation id or a pending review item key."""
+
+    text = str(value or "").strip()
+    if text.isdigit():
+        return int(text)
+    for prefix in ("pending:observation:", "observation:", "pending:"):
+        if text.startswith(prefix):
+            tail = text[len(prefix):].strip()
+            if tail.isdigit():
+                return int(tail)
+    return None
+
+
+def _review_merge(args: argparse.Namespace, db_path: Path) -> int:
+    from .render import print_json
+    from .review import merge_pending_observation
+    from .store import MemoryStore, ReadOnlyStore, SchemaVersionError
+
+    observation_id = _review_merge_item_id(getattr(args, "merge", None))
+    if observation_id is None:
+        message = (
+            "review --merge requires a numeric observation id or "
+            "pending:observation:<id> key"
+        )
+        if getattr(args, "json", False):
+            print_json({"ok": False, "error": message})
+        else:
+            print(f"local-memory review --merge: {message}", file=sys.stderr)
+        return 2
+    text_file = str(getattr(args, "text_file", None) or "").strip()
+    if not text_file:
+        message = "review --merge requires --text-file <path>"
+        if getattr(args, "json", False):
+            print_json({"ok": False, "error": message})
+        else:
+            print(f"local-memory review --merge: {message}", file=sys.stderr)
+        return 2
+    try:
+        merged_text = Path(text_file).expanduser().read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        message = f"cannot read merged text file: {exc}"
+        if getattr(args, "json", False):
+            print_json({"ok": False, "error": message})
+        else:
+            print(f"local-memory review --merge: {message}", file=sys.stderr)
+        return 1
+    apply = bool(getattr(args, "yes", False)) and not bool(
+        getattr(args, "dry_run", False)
+    )
+    dry_run = not apply
+    try:
+        if not db_path.exists():
+            raise FileNotFoundError(f"database not found: {db_path}")
+        store = MemoryStore(db_path) if apply else ReadOnlyStore(db_path)
+    except (sqlite3.Error, SchemaVersionError, OSError) as exc:
+        return _storage_error(args, "local-memory review --merge", exc)
+    try:
+        result = merge_pending_observation(
+            store,
+            observation_id,
+            merged_text,
+            actor="cli-review",
+            dry_run=dry_run,
+        )
+    except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
+        return _storage_error(args, "local-memory review --merge", exc)
+    finally:
+        store.close()
+    if getattr(args, "json", False):
+        print_json(result)
+        return 0 if result.get("ok") else 1
+    if not result.get("ok"):
+        print(
+            "local-memory review --merge: "
+            + str(result.get("reason") or result.get("status") or "failed"),
+            file=sys.stderr,
+        )
+        return 1
+    mode = "dry-run" if result.get("dry_run") else "applied"
+    print(f"local-memory review merge ({mode})")
+    print(
+        f"  observation   #{observation_id} -> "
+        f"target #{result.get('target_fact_id')}"
+    )
+    merged = result.get("merged_fact") or {}
+    print(f"  merged fact   {merged.get('text', '')}")
+    if result.get("fact_id"):
+        print(f"  fact id       #{result['fact_id']}")
+    print(
+        "  applied writes:"
+        if not dry_run
+        else "  proposed writes:"
+    )
+    for write in result.get("writes") or []:
+        table = str(write.get("table") or "")
+        action = str(write.get("action") or "")
+        if table == "facts" and action == "insert":
+            detail = (
+                "insert new fact (supersedes "
+                f"#{write.get('supersedes_id')})"
+            )
+        elif table == "facts" and action == "supersede":
+            detail = (
+                f"supersede fact #{write.get('fact_id')} -> "
+                f"#{write.get('superseded_by') or 'new'}"
+            )
+        elif table == "observations":
+            detail = (
+                f"resolve observation #{write.get('observation_id')} "
+                "-> new fact"
+            )
+        elif table == "conflict_resolutions":
+            detail = (
+                "insert one resolution row (new fact, conflicting "
+                f"#{write.get('conflicting_fact_id')}, "
+                f"{write.get('resolved_by')})"
+            )
+        elif table == "fact_links":
+            detail = (
+                f"repoint links from #{write.get('from_fact_id')} -> "
+                f"#{write.get('to_fact_id') or 'new'}"
+            )
+        else:
+            detail = f"{action} {write.get('fact_id')}"
+        print(f"    {table:<22} {detail}")
+    if dry_run:
+        print("  no rows changed; re-run with --yes to apply")
+    return 0
+
+
 def _review(args: argparse.Namespace) -> int:
     from .render import print_json
     from .review import build_review_queue, format_review_coverage
@@ -2400,6 +2531,8 @@ def _review(args: argparse.Namespace) -> int:
     home = _home()
     config = _config(home)
     db_path = Path(_db_path(home, config))
+    if getattr(args, "merge", None) is not None:
+        return _review_merge(args, db_path)
     workspace = str(
         getattr(args, "workspace", None)
         or config.get("workspace_id")
@@ -4298,6 +4431,34 @@ def register_cli(subparser: Any) -> None:
             "maximum conflict pairs to compare (default: audit all pairs up "
             "to 150000, then fall back to 30000)"
         ),
+    )
+    review.add_argument(
+        "--merge",
+        metavar="ITEM_ID",
+        default=None,
+        help=(
+            "merge the pending observation identified by an id or "
+            "pending:observation:<id> key (requires --text-file; dry-run "
+            "unless --yes)"
+        ),
+    )
+    review.add_argument(
+        "--text-file",
+        default=None,
+        help=(
+            "path to a UTF-8 file containing the caller-supplied merged fact "
+            "text for --merge"
+        ),
+    )
+    review.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="preview --merge without writing (default when --yes is absent)",
+    )
+    review.add_argument(
+        "--yes",
+        action="store_true",
+        help="apply --merge (creates one fact, retires target, resolves observation)",
     )
     _add_output_args(review)
     review.set_defaults(func=_review)

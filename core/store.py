@@ -6046,6 +6046,432 @@ class MemoryStore:
             "resolution_reason": str(resolution_reason or "") or None,
         }
 
+    def merge_pending_observation(
+        self,
+        observation_id: int,
+        merged_text: Any,
+        actor: str = "cli-review",
+        *,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Merge one pending observation into a new fact and retire its target.
+
+        ``merged_text`` is supplied by the caller and is never generated or
+        rewritten.  Dry-run validates and returns the proposed fact and writes
+        without touching the database.  Apply performs the fact insert, target
+        supersede, link repoint, observation resolution, and exactly one
+        ``conflict_resolutions`` row in a single transaction; any error rolls
+        the whole merge back.
+        """
+
+        numeric_observation_id = int(observation_id)
+        raw_text = str(merged_text or "")
+        if not raw_text.strip():
+            return {
+                "ok": False,
+                "status": "rejected",
+                "dry_run": bool(dry_run),
+                "applied": False,
+                "observation_id": numeric_observation_id,
+                "reason": "merged text is empty",
+            }
+        try:
+            clean = redact_for_storage(raw_text, field="fact text")
+        except ValueError as exc:
+            return {
+                "ok": False,
+                "status": "rejected",
+                "dry_run": bool(dry_run),
+                "applied": False,
+                "observation_id": numeric_observation_id,
+                "reason": str(exc),
+            }
+        if not clean:
+            return {
+                "ok": False,
+                "status": "rejected",
+                "dry_run": bool(dry_run),
+                "applied": False,
+                "observation_id": numeric_observation_id,
+                "reason": "merged text is empty",
+            }
+        collapsed = " ".join(
+            normalize_unicode_text(raw_text).replace("\x00", "").split()
+        )
+        if len(collapsed) > MAX_FACT_CHARS:
+            return {
+                "ok": False,
+                "status": "rejected",
+                "dry_run": bool(dry_run),
+                "applied": False,
+                "observation_id": numeric_observation_id,
+                "reason": (
+                    "merged text exceeds maximum fact length "
+                    f"({MAX_FACT_CHARS} characters)"
+                ),
+            }
+
+        observation = self.get_observation(numeric_observation_id)
+        if observation is None:
+            return {
+                "ok": False,
+                "status": "not_found",
+                "dry_run": bool(dry_run),
+                "applied": False,
+                "observation_id": numeric_observation_id,
+                "reason": "observation not found",
+            }
+        if str(observation.get("status") or "") != "candidate":
+            return {
+                "ok": False,
+                "status": "skipped",
+                "dry_run": bool(dry_run),
+                "applied": False,
+                "observation_id": numeric_observation_id,
+                "reason": f"observation status is {observation.get('status')}",
+            }
+        target_raw = observation.get("conflicts_with")
+        if target_raw in (None, "", 0, "0"):
+            return {
+                "ok": False,
+                "status": "rejected",
+                "dry_run": bool(dry_run),
+                "applied": False,
+                "observation_id": numeric_observation_id,
+                "reason": "observation has no active conflict target to merge",
+            }
+        target_id = int(target_raw)
+        obs_peer = str(observation.get("peer_id") or "local-user")
+        obs_workspace = str(observation.get("workspace_id") or "hermes")
+        obs_scope = str(observation.get("scope_id") or "")
+        actor_name = str(actor or "cli-review")[:120] or "cli-review"
+        now = utc_now()
+        target = self.get_fact_any_state(target_id)
+        if target is None or not fact_is_active(target, now=now):
+            return {
+                "ok": False,
+                "status": "rejected",
+                "dry_run": bool(dry_run),
+                "applied": False,
+                "observation_id": numeric_observation_id,
+                "target_fact_id": target_id,
+                "reason": "conflict target is missing or retired",
+            }
+        active_target = self.get_fact(
+            target_id,
+            workspace_id=obs_workspace,
+            scope_ids=[obs_scope],
+            now=now,
+        )
+        if (
+            active_target is None
+            or str(active_target.get("peer_id") or "local-user") != obs_peer
+        ):
+            return {
+                "ok": False,
+                "status": "rejected",
+                "dry_run": bool(dry_run),
+                "applied": False,
+                "observation_id": numeric_observation_id,
+                "target_fact_id": target_id,
+                "reason": "conflict target is not active in the observation scope",
+            }
+        target = active_target
+        category = str(target.get("category") or "general")
+        source_event_id = (
+            observation.get("event_id")
+            if observation.get("event_id") is not None
+            else target.get("source_event_id")
+        )
+        source_session_id = str(
+            observation.get("session_id")
+            or target.get("source_session_id")
+            or ""
+        )
+        proposal: dict[str, Any] = {
+            "text": clean,
+            "category": category,
+            "peer_id": obs_peer,
+            "workspace_id": obs_workspace,
+            "scope_id": obs_scope,
+            "keywords": " ".join(
+                dict.fromkeys(derive_keywords(clean, category))
+            ),
+            "importance": _clamp(target.get("importance"), 0.0, 1.0, 0.6),
+            "confidence": _clamp(target.get("confidence"), 0.0, 1.0, 0.7),
+            "trust": _clamp(target.get("trust"), 0.0, 1.0, 0.7),
+            "source": "review-merge",
+            "source_event_id": (
+                int(source_event_id) if source_event_id is not None else None
+            ),
+            "source_session_id": source_session_id,
+            "trust_tier": "human_direct",
+            "pinned": bool(target.get("pinned")),
+            "valid_to": target.get("valid_to"),
+            "supersedes_id": target_id,
+        }
+        merge_reason = "merged in review"
+
+        def build_writes(new_fact_id: int | None) -> list[dict[str, Any]]:
+            return [
+                {
+                    "table": "facts",
+                    "action": "insert",
+                    "fact_id": new_fact_id,
+                    "text": clean,
+                    "supersedes_id": target_id,
+                    "source_event_id": proposal["source_event_id"],
+                },
+                {
+                    "table": "facts",
+                    "action": "supersede",
+                    "fact_id": target_id,
+                    "superseded_by": new_fact_id,
+                    "reason": merge_reason,
+                },
+                {
+                    "table": "fact_links",
+                    "action": "repoint",
+                    "from_fact_id": target_id,
+                    "to_fact_id": new_fact_id,
+                },
+                {
+                    "table": "fact_history",
+                    "action": "insert",
+                    "fact_id": new_fact_id,
+                    "action_name": "supersede",
+                },
+                {
+                    "table": "observations",
+                    "action": "resolve",
+                    "observation_id": numeric_observation_id,
+                    "status": "accepted",
+                    "resolved_fact_id": new_fact_id,
+                    "resolved_by": actor_name,
+                },
+                {
+                    "table": "conflict_resolutions",
+                    "action": "insert",
+                    "fact_id": new_fact_id,
+                    "conflicting_fact_id": target_id,
+                    "resolution": "accepted",
+                    "reason": merge_reason,
+                    "resolved_by": actor_name,
+                },
+            ]
+
+        if dry_run:
+            return {
+                "ok": True,
+                "status": "dry_run",
+                "dry_run": True,
+                "applied": False,
+                "actor": actor_name,
+                "observation_id": numeric_observation_id,
+                "target_fact_id": target_id,
+                "merged_fact": proposal,
+                "writes": build_writes(None),
+                "resolution_row": {
+                    "fact_id": None,
+                    "conflicting_fact_id": target_id,
+                    "resolution": "accepted",
+                    "reason": merge_reason,
+                    "resolved_by": actor_name,
+                },
+            }
+        if getattr(self, "_read_only", False):
+            raise ValueError("merge requires a writable store")
+
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                obs_row = self._conn.execute(
+                    "SELECT * FROM observations WHERE id = ?",
+                    (numeric_observation_id,),
+                ).fetchone()
+                if obs_row is None or str(obs_row["status"] or "") != "candidate":
+                    raise ValueError("observation changed before merge")
+                target_row = self._conn.execute(
+                    "SELECT * FROM facts WHERE id = ?", (target_id,)
+                ).fetchone()
+                if target_row is None or not fact_is_active(
+                    dict(target_row), now=now
+                ):
+                    raise ValueError("conflict target changed before merge")
+                if (
+                    str(target_row["peer_id"] or "local-user") != obs_peer
+                    or str(target_row["workspace_id"] or "hermes")
+                    != obs_workspace
+                    or str(target_row["scope_id"] or "") != obs_scope
+                ):
+                    raise ValueError(
+                        "conflict target moved out of the observation scope"
+                    )
+                cursor = self._conn.execute(
+                    """
+                    INSERT INTO facts (
+                        category, peer_id, workspace_id, scope_id, text, keywords,
+                        importance, confidence, trust, valid_from, valid_to,
+                        source_event_id, source, created_at, updated_at,
+                        occurred_at, learned_at,
+                        trust_tier, pinned, quarantine_reason, source_session_id,
+                        recorded_at, superseded_at, supersede_reason
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        category,
+                        obs_peer,
+                        obs_workspace,
+                        obs_scope,
+                        clean,
+                        proposal["keywords"],
+                        proposal["importance"],
+                        proposal["confidence"],
+                        proposal["trust"],
+                        now,
+                        proposal["valid_to"] or None,
+                        proposal["source_event_id"],
+                        proposal["source"],
+                        now,
+                        now,
+                        str(target_row["occurred_at"] or now),
+                        str(target_row["learned_at"] or now),
+                        proposal["trust_tier"],
+                        int(bool(proposal["pinned"])),
+                        None,
+                        source_session_id,
+                        now,
+                        None,
+                        merge_reason,
+                    ),
+                )
+                new_id = int(cursor.lastrowid)
+                outcome_row = self._conn.execute(
+                    "SELECT outcome_status, evidence_exit_code, "
+                    "evidence_summary, verified_by FROM fact_outcomes "
+                    "WHERE fact_id = ?",
+                    (target_id,),
+                ).fetchone()
+                if outcome_row is not None:
+                    self._upsert_fact_outcome_locked(
+                        new_id,
+                        outcome_status=str(outcome_row["outcome_status"] or ""),
+                        evidence_exit_code=outcome_row["evidence_exit_code"],
+                        evidence_summary=str(
+                            outcome_row["evidence_summary"] or ""
+                        ),
+                        verified_by=str(outcome_row["verified_by"] or ""),
+                        now=now,
+                    )
+                retired = self._conn.execute(
+                    "UPDATE facts SET valid_to = ?, superseded_by = ?, "
+                    "supersede_reason = ?, superseded_at = ?, updated_at = ? "
+                    "WHERE id = ? AND (valid_to IS NULL OR valid_to > ?)",
+                    (
+                        now,
+                        new_id,
+                        merge_reason,
+                        now,
+                        now,
+                        target_id,
+                        now,
+                    ),
+                )
+                if int(retired.rowcount or 0) != 1:
+                    raise ValueError("conflict target was superseded concurrently")
+                self._repoint_links_locked(
+                    target_id,
+                    new_id,
+                    retire_at=now,
+                    now=now,
+                )
+                self._conn.execute(
+                    """
+                    INSERT INTO fact_history (
+                        fact_id, action, old_text, new_text, created_at, metadata
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        new_id,
+                        "supersede",
+                        str(target_row["text"] or ""),
+                        clean,
+                        now,
+                        json.dumps(
+                            {
+                                "source": proposal["source"],
+                                "supersedes_id": target_id,
+                                "reason": merge_reason,
+                                "trust_tier": proposal["trust_tier"],
+                                "pinned": bool(proposal["pinned"]),
+                                "source_session_id": source_session_id,
+                                "merge": True,
+                                "observation_id": numeric_observation_id,
+                            },
+                            ensure_ascii=False,
+                        ),
+                    ),
+                )
+                resolved = self._conn.execute(
+                    "UPDATE observations SET status = 'accepted', "
+                    "resolved_fact_id = ?, resolved_at = ?, resolved_by = ?, "
+                    "resolution_reason = ?, updated_at = ? "
+                    "WHERE id = ? AND status = 'candidate'",
+                    (
+                        new_id,
+                        now,
+                        actor_name,
+                        merge_reason,
+                        now,
+                        numeric_observation_id,
+                    ),
+                )
+                if int(resolved.rowcount or 0) != 1:
+                    raise ValueError("observation was resolved concurrently")
+                self._conn.execute(
+                    """
+                    INSERT INTO conflict_resolutions (
+                        fact_id, conflicting_fact_id, resolution, reason,
+                        resolved_by, resolved_at, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        new_id,
+                        target_id,
+                        "accepted",
+                        merge_reason,
+                        actor_name,
+                        now,
+                        now,
+                    ),
+                )
+                self._conn.commit()
+            except ValueError:
+                self._conn.rollback()
+                raise
+            except Exception:
+                self._conn.rollback()
+                raise
+        return {
+            "ok": True,
+            "status": "merged",
+            "dry_run": False,
+            "applied": True,
+            "actor": actor_name,
+            "observation_id": numeric_observation_id,
+            "target_fact_id": target_id,
+            "fact_id": new_id,
+            "merged_fact": {**proposal, "fact_id": new_id},
+            "writes": build_writes(new_id),
+            "resolution_row": {
+                "fact_id": new_id,
+                "conflicting_fact_id": target_id,
+                "resolution": "accepted",
+                "reason": merge_reason,
+                "resolved_by": actor_name,
+            },
+        }
+
     def annotate_observation_conflict(
         self,
         observation_id: int,
@@ -9557,6 +9983,8 @@ class ReadOnlyStore:
     raise ``sqlite3.OperationalError``/``OSError`` for callers to report.
     """
 
+    _read_only = True
+
     def __init__(self, db_path: str | Path, *, timeout: float = 2.0) -> None:
         self.db_path = Path(db_path).expanduser()
         if not self.db_path.is_absolute():
@@ -9598,6 +10026,7 @@ class ReadOnlyStore:
     find_exact_active_facts = MemoryStore.find_exact_active_facts
     find_link_between = MemoryStore.find_link_between
     revalidate_observation_conflicts = MemoryStore.revalidate_observation_conflicts
+    merge_pending_observation = MemoryStore.merge_pending_observation
     _fts_search = MemoryStore._fts_search
     feedback_summary = MemoryStore.feedback_summary
     conflict_resolutions_for_fact = MemoryStore.conflict_resolutions_for_fact
