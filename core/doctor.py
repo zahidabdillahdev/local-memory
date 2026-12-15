@@ -49,6 +49,7 @@ MIN_RICH = "13.7"
 MIN_TEXTUAL = "0.86"
 MIN_TRANSFORMERS = "4.51.0"
 MIN_SENTENCE_TRANSFORMERS = "5.0.0"
+PROVENANCE_FIX_HINT = "hermes local-memory maintain --provenance --dry-run"
 
 OK = "ok"
 WARN = "warn"
@@ -1873,6 +1874,92 @@ def _db_checks(
     return checks
 
 
+def _provenance_check(db_path: Path) -> Check:
+    """Report dangling provenance references without repairing them.
+
+    Counts come from :meth:`MemoryStore.dangling_provenance_preview` through a
+    read-only store so doctor agrees with ``stats.health`` and never mutates
+    the database.  Cleanup stays explicit via ``maintain --provenance``.
+    """
+
+    if not db_path.is_file():
+        return Check(
+            id="database:provenance",
+            category="Database Health & Permissions",
+            name="Dangling provenance",
+            status=OK,
+            message="No database yet",
+            details={
+                "db_path": str(db_path),
+                "facts_source_events": 0,
+                "observations_resolved_facts": 0,
+                "observations_events": 0,
+                "total": 0,
+                "fix_hint": PROVENANCE_FIX_HINT,
+                "read_only": True,
+            },
+        )
+    try:
+        from .store import ReadOnlyStore
+    except ImportError:  # direct import from the plugin directory
+        from core.store import ReadOnlyStore
+    try:
+        with ReadOnlyStore(db_path, timeout=2.0) as store:
+            preview = store.dangling_provenance_preview()
+    except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
+        return Check(
+            id="database:provenance",
+            category="Database Health & Permissions",
+            name="Dangling provenance",
+            status=WARN,
+            message=f"Could not inspect dangling provenance: {exc}",
+            details={
+                "db_path": str(db_path),
+                "error": str(exc),
+                "fix_hint": PROVENANCE_FIX_HINT,
+                "read_only": True,
+            },
+        )
+    facts_source_events = int(preview.get("facts_source_events") or 0)
+    observations_resolved_facts = int(
+        preview.get("observations_resolved_facts") or 0
+    )
+    observations_events = int(preview.get("observations_events") or 0)
+    total = facts_source_events + observations_resolved_facts + observations_events
+    details: dict[str, Any] = {
+        "db_path": str(db_path),
+        "facts_source_events": facts_source_events,
+        "observations_resolved_facts": observations_resolved_facts,
+        "observations_events": observations_events,
+        "total": total,
+        "fix_hint": PROVENANCE_FIX_HINT,
+        "read_only": True,
+    }
+    if total:
+        return Check(
+            id="database:provenance",
+            category="Database Health & Permissions",
+            name="Dangling provenance",
+            status=WARN,
+            message=(
+                f"{facts_source_events} facts with missing source events, "
+                f"{observations_resolved_facts} observations with missing "
+                f"resolved facts, {observations_events} observations with "
+                "missing events"
+            ),
+            details=details,
+            repairable=True,
+        )
+    return Check(
+        id="database:provenance",
+        category="Database Health & Permissions",
+        name="Dangling provenance",
+        status=OK,
+        message="No dangling provenance references",
+        details=details,
+    )
+
+
 def _is_auto_backup(path: Path) -> bool:
     return path.name.startswith("local_memory-auto-") and path.suffix == ".db"
 
@@ -2171,6 +2258,7 @@ def collect_checks(
         )
     )
     checks.extend(_db_checks(database, config))
+    checks.append(_provenance_check(database))
     checks.append(_retention_check(database, config))
     checks.append(_events_retention_check(database, config))
     checks.append(_pipeline_check(database))
@@ -2467,6 +2555,17 @@ def next_steps(report: DoctorReport) -> list[str]:
             "Run 'hermes local-memory doctor --fix-orphans' to remove orphan "
             "event_chunks; normal doctor runs are read-only."
         )
+    if any(
+        check.id == "database:provenance"
+        and check.status == WARN
+        and int(check.details.get("total") or 0) > 0
+        for check in report.checks
+    ):
+        hints.append(
+            f"Run '{PROVENANCE_FIX_HINT}' to preview clearing dangling "
+            "provenance references, then re-run with --yes to apply; doctor "
+            "never repairs them."
+        )
     missing_packages = [
         check
         for check in report.checks
@@ -2479,7 +2578,9 @@ def next_steps(report: DoctorReport) -> list[str]:
             "python_dependencies (hermes plugins enable local-memory), then "
             "restart Hermes."
         )
-    if report.repairable:
+    # Only advertise doctor --fix when it actually has a repair action; e.g.
+    # dangling provenance is repairable via `maintain --provenance`, not --fix.
+    if build_repair_plan(report):
         hints.append(
             "Run 'hermes local-memory doctor --fix' to fix permissions, "
             "backfill legacy checksums, and remove orphaned v18/v19 side rows."

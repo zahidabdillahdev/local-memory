@@ -6,6 +6,15 @@ independent of the package version and is called out explicitly.
 
 ## [Unreleased]
 
+### Doctor provenance check
+
+- `hermes local-memory doctor --json` now includes a read-only
+  `database:provenance` check that agrees with `stats.health`: it returns
+  `warn` when facts reference a missing `source_event_id` or observations
+  reference missing resolved facts/events. The check reports all three counts
+  and a fix hint (`hermes local-memory maintain --provenance --dry-run`); doctor
+  never clears provenance references itself.
+
 ### Observation conflict safety
 
 - Added `hermes local-memory maintain --observations` (dry-run by default).
