@@ -173,6 +173,10 @@ hermes local-memory import ./local-memory.jsonl   # idempotent; conflicts stage
   working meanwhile.
 - `database:permissions` = `warn` → `chmod 600` the reported paths; backup
   directories should be `700`.
+- `database:provenance` = `warn` → facts or observations still reference a
+  purged event/fact. Preview cleanup with
+  `hermes local-memory maintain --provenance --dry-run`, then repeat with
+  `--yes`; doctor is read-only and never clears provenance refs itself.
 - `database:schema` = `fail` → the DB schema is newer/older than the plugin;
   update the plugin (`hermes plugins update local-memory`) rather than editing
   SQLite.
