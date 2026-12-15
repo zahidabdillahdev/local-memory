@@ -9,18 +9,19 @@ reports stale archival candidates without deleting them.
 from __future__ import annotations
 
 import logging
+import sqlite3
 from typing import Any
 
 try:
     from .consolidation import _age_days, _has_negation, _token_similarity
     from .embeddings import cosine
     from .scoping import normalize_scope_id
-    from .store import MemoryStore, fact_is_active, utc_now
+    from .store import MemoryStore, fact_is_active, query_terms, utc_now
 except ImportError:  # direct import from the plugin directory
     from core.consolidation import _age_days, _has_negation, _token_similarity
     from core.embeddings import cosine
     from core.scoping import normalize_scope_id
-    from core.store import MemoryStore, fact_is_active, utc_now
+    from core.store import MemoryStore, fact_is_active, query_terms, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -507,6 +508,7 @@ class Dreamer:
 # single fact-history audit row per run.
 
 _EVOLUTION_CANDIDATE_CAP = 48
+_EVOLUTION_FTS_OVERFETCH = 200
 _EVOLUTION_RELATIONS = ("related", "refines", "supports", "mitigates")
 
 
@@ -555,17 +557,97 @@ def _evolution_relation(fact: dict[str, Any], candidate: dict[str, Any]) -> str:
     return "related"
 
 
+def _evolution_relation_direction(
+    fact: dict[str, Any],
+    candidate: dict[str, Any],
+    relation: str,
+) -> tuple[int, int]:
+    """Return ``(source_id, target_id)`` for one evolution relation."""
+
+    fact_id = int(fact.get("id") or 0)
+    candidate_id = int(candidate.get("id") or 0)
+    if (
+        relation == "mitigates"
+        and str(candidate.get("category") or "") == "outcome"
+    ):
+        return candidate_id, fact_id
+    return fact_id, candidate_id
+
+
+def _evolution_fts_rows(
+    store: MemoryStore,
+    fact: dict[str, Any],
+    *,
+    limit: int,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Return FTS5-ranked candidate rows and whether FTS was available."""
+
+    terms = query_terms(str(fact.get("text") or ""), 16)
+    if not terms:
+        terms = query_terms(str(fact.get("keywords") or ""), 16)
+    peer_id = str(fact.get("peer_id") or "local-user")
+    workspace_id = str(fact.get("workspace_id") or "hermes")
+    scope_id = str(fact.get("scope_id") or "")
+    search = getattr(store, "_fts_search", None)
+    if callable(search):
+        if not terms:
+            return [], True
+        lock = getattr(store, "_lock", None)
+        try:
+            if lock is not None:
+                with lock:
+                    rows = search(
+                        terms,
+                        limit=max(1, int(limit)),
+                        category=None,
+                        peer_id=peer_id,
+                        workspace_id=workspace_id,
+                        scope_ids=[scope_id],
+                    )
+            else:
+                rows = search(
+                    terms,
+                    limit=max(1, int(limit)),
+                    category=None,
+                    peer_id=peer_id,
+                    workspace_id=workspace_id,
+                    scope_ids=[scope_id],
+                )
+            return [dict(row) for row in rows], True
+        except (sqlite3.Error, TypeError, ValueError, AttributeError):
+            pass
+        except Exception:
+            pass
+    # FTS unavailable: bounded fallback over active facts (max 5000).
+    try:
+        rows = store.list_active_facts(
+            peer_id=peer_id,
+            workspace_id=workspace_id,
+            scope_ids=[scope_id],
+            limit=5000,
+        )
+        return [dict(row) for row in rows], False
+    except Exception:
+        return [], False
+
+
 def _evolution_candidates(
     store: MemoryStore,
     fact: dict[str, Any],
     *,
     min_similarity: float,
+    lexical_min_similarity: float = 0.40,
     candidate_cap: int,
     embeddings: Any,
     embedder: Any,
     now: str = "",
 ) -> tuple[list[tuple[float, dict[str, Any]]], bool]:
-    """Return ``(candidates, semantic_used)`` above *min_similarity*."""
+    """Return ``(candidates, semantic_used)`` above the active threshold.
+
+    Semantic vectors use ``min_similarity``; when they are unavailable, FTS5
+    top candidates built from the source fact tokens are compared with the
+    lexical threshold instead of scanning only the oldest 200 active ids.
+    """
 
     fact_id = int(fact.get("id") or 0)
     peer_id = str(fact.get("peer_id") or "local-user")
@@ -592,25 +674,26 @@ def _evolution_candidates(
                     continue
             semantic_used = bool(scores)
     if not scores:
-        rows = store.list_active_facts(
-            peer_id=peer_id,
-            workspace_id=workspace_id,
-            scope_ids=[scope_id],
-            limit=200,
-            now=now,
+        fts_limit = min(
+            500, max(_EVOLUTION_FTS_OVERFETCH, int(candidate_cap) * 4)
         )
+        rows, _fts_available = _evolution_fts_rows(
+            store, fact, limit=fts_limit
+        )
+        fact_text = str(fact.get("text") or "")
         for row in rows:
             row_id = int(row.get("id") or 0)
             if not row_id or row_id == fact_id:
                 continue
             scores[row_id] = _token_similarity(
-                str(fact.get("text") or ""), str(row.get("text") or "")
+                fact_text, str(row.get("text") or "")
             )
         semantic_used = False
+    threshold = min_similarity if semantic_used else lexical_min_similarity
 
     candidates: list[tuple[float, dict[str, Any]]] = []
     for candidate_id, score in scores.items():
-        if candidate_id == fact_id or score < min_similarity:
+        if candidate_id == fact_id or score < threshold:
             continue
         try:
             candidate = store.get_fact(
@@ -628,6 +711,8 @@ def _evolution_candidates(
         if bool(candidate.get("pinned")) or candidate.get("quarantine_reason"):
             continue
         if str(candidate.get("peer_id") or "") != peer_id:
+            continue
+        if str(candidate.get("workspace_id") or "hermes") != workspace_id:
             continue
         candidates.append((min(1.0, max(0.0, float(score))), candidate))
     candidates.sort(key=lambda item: item[0], reverse=True)
@@ -654,8 +739,11 @@ def evolve_fact_links(
     if not bool(cfg.get("proactive_evolution_enabled", True)):
         return {"status": "disabled", "fact_id": numeric_fact_id, "links": []}
     max_links = _evolution_int(cfg, "proactive_evolution_max_links", 3, 0, 10)
-    min_similarity = _evolution_float(
+    semantic_min_similarity = _evolution_float(
         cfg, "proactive_evolution_min_similarity", 0.68, 0.0, 1.0
+    )
+    lexical_min_similarity = _evolution_float(
+        cfg, "proactive_evolution_lexical_min_similarity", 0.40, 0.0, 1.0
     )
     if max_links <= 0:
         return {"status": "disabled", "fact_id": numeric_fact_id, "links": []}
@@ -663,13 +751,18 @@ def evolve_fact_links(
     fact = store.get_fact(numeric_fact_id, now=now)
     if fact is None:
         return {"status": "not_found", "fact_id": numeric_fact_id, "links": []}
-    if not fact_is_active(fact, now=now) or bool(fact.get("pinned")):
+    if (
+        not fact_is_active(fact, now=now)
+        or bool(fact.get("pinned"))
+        or fact.get("quarantine_reason")
+    ):
         return {"status": "skipped", "fact_id": numeric_fact_id, "links": []}
 
     candidates, semantic_used = _evolution_candidates(
         store,
         fact,
-        min_similarity=min_similarity,
+        min_similarity=semantic_min_similarity,
+        lexical_min_similarity=lexical_min_similarity,
         candidate_cap=_EVOLUTION_CANDIDATE_CAP,
         embeddings=embeddings,
         embedder=embedder,
@@ -686,10 +779,9 @@ def evolve_fact_links(
         candidate_id = int(candidate.get("id") or 0)
         if candidate_id == numeric_fact_id:
             continue
-        if relation == "mitigates" and str(candidate.get("category") or "") == "outcome":
-            source, target = candidate_id, numeric_fact_id
-        else:
-            source, target = numeric_fact_id, candidate_id
+        source, target = _evolution_relation_direction(
+            fact, candidate, relation
+        )
         confidence = round(max(0.0, min(1.0, score)), 4)
         weight = confidence
         if _has_negation(str(fact.get("text") or "")) != _has_negation(
@@ -778,3 +870,217 @@ def evolve_fact_links(
         ),
         "summary_refresh_sessions": sorted(summary_sessions)[:2],
     }
+
+
+def backfill_fact_links(
+    store: MemoryStore,
+    *,
+    config: dict[str, Any] | None = None,
+    limit: int = 1000,
+    dry_run: bool = True,
+) -> dict[str, Any]:
+    """Deterministically backfill FTS-only evolution links for active facts.
+
+    The lexical path is used without loading embeddings. ``dry_run`` only
+    reads; applying skips any pair that already has an active link (in either
+    direction) so repeating the backfill never duplicates links and produces
+    no writes on the second run.
+    """
+
+    cfg = dict(config or {})
+    numeric_limit = max(1, min(int(limit), 5000))
+    report: dict[str, Any] = {
+        "ok": True,
+        "status": "ok",
+        "dry_run": bool(dry_run),
+        "limit": numeric_limit,
+        "facts_scanned": 0,
+        "facts_skipped": 0,
+        "facts_with_candidates": 0,
+        "facts_with_links": 0,
+        "candidates_scanned": 0,
+        "candidate_links": 0,
+        "links_eligible": 0,
+        "links_existing": 0,
+        "links_created": 0,
+        "links_would_create": 0,
+        "links": [],
+        "errors": [],
+    }
+    if not bool(cfg.get("proactive_evolution_enabled", True)):
+        report["status"] = "disabled"
+        return report
+    max_links = _evolution_int(cfg, "proactive_evolution_max_links", 3, 0, 10)
+    if max_links <= 0:
+        report["status"] = "disabled"
+        return report
+    semantic_min = _evolution_float(
+        cfg, "proactive_evolution_min_similarity", 0.68, 0.0, 1.0
+    )
+    lexical_min = _evolution_float(
+        cfg,
+        "proactive_evolution_lexical_min_similarity",
+        0.40,
+        0.0,
+        1.0,
+    )
+    report["lexical_min_similarity"] = lexical_min
+    report["semantic_min_similarity"] = semantic_min
+    report["max_links"] = max_links
+    now = utc_now()
+    try:
+        facts = store.list_active_facts(limit=numeric_limit, now=now)
+    except Exception as exc:
+        report["ok"] = False
+        report["status"] = "error"
+        report["errors"].append(str(exc))
+        return report
+    report["facts_scanned"] = len(facts)
+    seen_pairs: set[frozenset[int]] = set()
+    touched: set[int] = set()
+    for fact in facts:
+        if bool(fact.get("pinned")) or fact.get("quarantine_reason"):
+            report["facts_skipped"] += 1
+            continue
+        fact_id = int(fact.get("id") or 0)
+        try:
+            candidates, _semantic_used = _evolution_candidates(
+                store,
+                fact,
+                min_similarity=semantic_min,
+                lexical_min_similarity=lexical_min,
+                candidate_cap=_EVOLUTION_CANDIDATE_CAP,
+                embeddings=None,
+                embedder=None,
+                now=now,
+            )
+        except Exception as exc:
+            report["errors"].append({"fact_id": fact_id, "error": str(exc)})
+            continue
+        report["candidates_scanned"] += len(candidates)
+        if candidates:
+            report["facts_with_candidates"] += 1
+        fact_links: list[dict[str, Any]] = []
+        new_for_fact = 0
+        for score, candidate in candidates:
+            if new_for_fact >= max_links:
+                break
+            candidate_id = int(candidate.get("id") or 0)
+            if not candidate_id or candidate_id == fact_id:
+                continue
+            report["candidate_links"] += 1
+            pair = frozenset((fact_id, candidate_id))
+            if pair in seen_pairs:
+                report["links_existing"] += 1
+                continue
+            existing = None
+            finder = getattr(store, "find_link_between", None)
+            if callable(finder):
+                try:
+                    existing = finder(fact_id, candidate_id)
+                except Exception:
+                    existing = None
+            if existing is not None:
+                report["links_existing"] += 1
+                seen_pairs.add(pair)
+                continue
+            relation = _evolution_relation(fact, candidate)
+            if relation not in _EVOLUTION_RELATIONS:
+                relation = "related"
+            source, target = _evolution_relation_direction(
+                fact, candidate, relation
+            )
+            confidence = round(max(0.0, min(1.0, float(score))), 4)
+            weight = confidence
+            if _has_negation(str(fact.get("text") or "")) != _has_negation(
+                str(candidate.get("text") or "")
+            ):
+                weight = round(weight * 0.9, 4)
+            link_info: dict[str, Any] = {
+                "fact_id": fact_id,
+                "candidate_id": candidate_id,
+                "source": source,
+                "target": target,
+                "relation": relation,
+                "score": confidence,
+                "action": "would_create" if dry_run else "created",
+            }
+            if dry_run:
+                seen_pairs.add(pair)
+                report["links_would_create"] += 1
+                report["links_eligible"] += 1
+                fact_links.append(link_info)
+                new_for_fact += 1
+                continue
+            try:
+                result = store.add_link(
+                    source,
+                    target,
+                    relation=relation,
+                    weight=weight,
+                    confidence=confidence,
+                    origin="evolution",
+                    reason=(
+                        f"evolution backfill: similarity {confidence:.3f} "
+                        "(lexical)"
+                    ),
+                    peer_id=str(fact.get("peer_id") or "local-user"),
+                    workspace_id=str(fact.get("workspace_id") or "hermes"),
+                    scope_id=str(fact.get("scope_id") or ""),
+                )
+            except Exception as exc:
+                report["errors"].append(
+                    {
+                        "fact_id": fact_id,
+                        "candidate_id": candidate_id,
+                        "error": str(exc),
+                    }
+                )
+                continue
+            seen_pairs.add(pair)
+            link_info["link_id"] = int(result.get("id") or 0)
+            source_id = int(result.get("source_fact_id") or source)
+            target_id = int(result.get("target_fact_id") or target)
+            link_info["source"] = source_id
+            link_info["target"] = target_id
+            report["links_created"] += 1
+            report["links_would_create"] += 1
+            report["links_eligible"] += 1
+            fact_links.append(link_info)
+            new_for_fact += 1
+            touched.update((source_id, target_id))
+        if fact_links:
+            report["links"].extend(fact_links)
+            report["facts_with_links"] += 1
+            if not dry_run:
+                try:
+                    store.record_fact_history(
+                        fact_id,
+                        "evolve",
+                        metadata={
+                            "semantic": False,
+                            "backfill": True,
+                            "candidates_scanned": len(candidates),
+                            "links": fact_links,
+                        },
+                    )
+                except Exception as exc:
+                    report["errors"].append(
+                        {"fact_id": fact_id, "error": f"history: {exc}"}
+                    )
+    if touched and not dry_run:
+        max_degree = _evolution_int(cfg, "zettelkasten_max_degree", 8, 1, 64)
+        for node_id in sorted(touched):
+            try:
+                store.enforce_link_degree(
+                    node_id, max_degree=max_degree, min_weight=0.0
+                )
+            except Exception:
+                logger.debug(
+                    "local-memory: evolution backfill degree cap failed",
+                    exc_info=True,
+                )
+    if report["errors"]:
+        report["ok"] = False
+        report["status"] = "partial"
+    return report

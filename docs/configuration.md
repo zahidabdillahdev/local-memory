@@ -338,13 +338,18 @@ the active one. The schema remains unchanged.
 | `representation_max_facts` | `12` | Facts per profile |
 | `proactive_evolution_enabled` | `true` | Queue deterministic post-write fact evolution |
 | `proactive_evolution_max_links` | `3` | Maximum new/reinforced links per evolved fact |
-| `proactive_evolution_min_similarity` | `0.68` | Similarity floor for evolution candidates |
+| `proactive_evolution_min_similarity` | `0.68` | Vector similarity floor for evolution candidates when semantic recall is available |
+| `proactive_evolution_lexical_min_similarity` | `0.40` | Lexical similarity floor used when semantic vectors are unavailable (FTS5 candidates) |
 | `proactive_evolution_refresh_summary` | `true` | Refresh summaries when older cross-session facts are refined or mitigated |
 
 After a successful write, `proactive_evolution_enabled` queues a deterministic
 `evolve_fact` job. It links the new fact to a few same-owner, same-scope
-neighbours with typed relations (`refines`, `supports`, `mitigates`, `related`),
-respects the Zettelkasten degree cap, and records the run in `fact_history`.
+neighbours with typed relations (`refines`, `supports`, `mitigates`, `related`)
+using vector similarity when available and FTS5-ranked lexical candidates
+otherwise; it respects the Zettelkasten degree cap and records the run in
+`fact_history`. `hermes local-memory maintain --links-backfill --dry-run`
+previews the same lexical backfill across active facts, and `--yes` creates
+only missing links so repeated runs are idempotent.
 If an older cross-session fact is refined or mitigated, a bounded
 `refresh_summary` job rebuilds that session's extractive summary — no LLM or
 network call is involved.

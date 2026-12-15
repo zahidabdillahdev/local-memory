@@ -6,6 +6,21 @@ independent of the package version and is called out explicitly.
 
 ## [Unreleased]
 
+### FTS5 lexical evolution backfill
+
+- Lexical fact evolution now builds candidates from FTS5 top matches for the
+  source fact tokens (with an over-fetch window) instead of scanning only the
+  oldest 200 active ids, falling back to a bounded `list_active_facts(limit=5000)`
+  scan only when FTS is unavailable. Self, retired, pinned, quarantined,
+  cross-peer, and cross-workspace rows are filtered out.
+- Added `proactive_evolution_lexical_min_similarity` (default `0.40`), used
+  only when semantic vectors are unavailable; `proactive_evolution_min_similarity`
+  remains the vector floor.
+- Added `hermes local-memory maintain --links-backfill [--limit N] [--dry-run]
+  [--yes]`. Dry-run reports candidate and link counts without writing; `--yes`
+  creates only missing lexical links and skips existing pairs, so repeated runs
+  are idempotent. Ordinary reads and prefetch never write links.
+
 ### Doctor provenance check
 
 - `hermes local-memory doctor --json` now includes a read-only

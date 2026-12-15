@@ -320,6 +320,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "proactive_evolution_enabled": True,
     "proactive_evolution_max_links": 3,
     "proactive_evolution_min_similarity": 0.68,
+    "proactive_evolution_lexical_min_similarity": 0.40,
     "proactive_evolution_refresh_summary": True,
     # v1.3.0 bounded associative recall over fact_links.
     "associative_recall_enabled": True,
@@ -857,6 +858,7 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
     )
     for key, default, low, high in (
         ("proactive_evolution_min_similarity", 0.68, 0.0, 1.0),
+        ("proactive_evolution_lexical_min_similarity", 0.40, 0.0, 1.0),
         ("associative_weight", 0.12, 0.0, 1.0),
         ("associative_hop_decay", 0.5, 0.0, 1.0),
         ("associative_cross_session_bonus", 0.15, 0.0, 1.0),
