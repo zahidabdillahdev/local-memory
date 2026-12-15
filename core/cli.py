@@ -2677,10 +2677,17 @@ def _maintain(args: argparse.Namespace) -> int:
     do_events = bool(getattr(args, "events", False))
     do_provenance = bool(getattr(args, "provenance", False))
     do_observations = bool(getattr(args, "observations", False))
-    if not (do_jobs or do_events or do_provenance or do_observations):
+    do_links_backfill = bool(getattr(args, "links_backfill", False))
+    if not (
+        do_jobs
+        or do_events
+        or do_provenance
+        or do_observations
+        or do_links_backfill
+    ):
         print(
             "local-memory maintain: choose --jobs, --events, --provenance, "
-            "and/or --observations",
+            "--observations, and/or --links-backfill",
             file=sys.stderr,
         )
         return 2
@@ -2693,6 +2700,7 @@ def _maintain(args: argparse.Namespace) -> int:
     older_than_days = max(0, int(getattr(args, "older_than_days", 30)))
     keep = max(0, int(getattr(args, "keep", 1000)))
     max_events = max(0, int(getattr(args, "max_events", 0)))
+    link_limit = max(1, min(5000, int(getattr(args, "limit", 1000))))
     if not db_path.exists():
         return _storage_error(
             args,
@@ -2736,6 +2744,15 @@ def _maintain(args: argparse.Namespace) -> int:
 
             report["actions"]["observations"] = (
                 revalidate_observation_conflicts(store, apply=apply)
+            )
+        if do_links_backfill:
+            from .dream import backfill_fact_links
+
+            report["actions"]["links_backfill"] = backfill_fact_links(
+                store,
+                config=config,
+                limit=link_limit,
+                dry_run=dry_run,
             )
     except (sqlite3.Error, SchemaVersionError, OSError) as exc:
         return _storage_error(args, "local-memory maintain", exc)
@@ -2792,6 +2809,16 @@ def _maintain(args: argparse.Namespace) -> int:
             f"{counts.get('exact_duplicate', 0)} exact duplicates | "
             f"{counts.get('valid', 0)} valid | "
             f"{observations.get('cleared', 0)} cleared"
+        )
+    links_backfill = report["actions"].get("links_backfill")
+    if links_backfill is not None:
+        print(
+            "  links         "
+            f"{links_backfill.get('facts_scanned', 0)} facts scanned | "
+            f"{links_backfill.get('candidates_scanned', 0)} candidates | "
+            f"{links_backfill.get('links_eligible', 0)} eligible | "
+            f"{links_backfill.get('links_created', 0)} created | "
+            f"{links_backfill.get('links_existing', 0)} existing"
         )
     if dry_run:
         print("  dry run       no rows changed; re-run with --yes to apply")
@@ -4371,6 +4398,23 @@ def register_cli(subparser: Any) -> None:
         help=(
             "revalidate pending observation conflict annotations "
             "(clears stale targets only; never approves or rejects)"
+        ),
+    )
+    maintain.add_argument(
+        "--links-backfill",
+        action="store_true",
+        help=(
+            "backfill FTS-only lexical fact_links for active facts "
+            "(idempotent; dry-run unless --yes)"
+        ),
+    )
+    maintain.add_argument(
+        "--limit",
+        type=int,
+        default=1000,
+        help=(
+            "maximum active facts to scan for --links-backfill "
+            "(default: 1000)"
         ),
     )
     maintain.add_argument(

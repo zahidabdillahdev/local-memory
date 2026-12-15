@@ -290,7 +290,18 @@ CONFIG_SCHEMA = ProviderConfigSchema(
             label="Evolution similarity floor",
             kind=KIND_NUMBER,
             default="0.68",
-            description="Minimum lexical/vector similarity for a candidate link.",
+            description="Minimum vector similarity for a candidate link when semantic recall is available.",
+            group="Maintenance",
+        ),
+        ProviderField(
+            key="proactive_evolution_lexical_min_similarity",
+            label="Lexical evolution similarity floor",
+            kind=KIND_NUMBER,
+            default="0.40",
+            description=(
+                "Minimum lexical similarity for evolution candidates when "
+                "semantic vectors are unavailable."
+            ),
             group="Maintenance",
         ),
         ProviderField(

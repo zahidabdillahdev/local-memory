@@ -6703,6 +6703,22 @@ class MemoryStore:
             ).fetchone()
         return dict(row) if row is not None else None
 
+    def find_link_between(
+        self, left_fact_id: int, right_fact_id: int
+    ) -> dict[str, Any] | None:
+        """Return any active link between two facts, in either direction."""
+
+        left, right = int(left_fact_id), int(right_fact_id)
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM fact_links WHERE valid_to IS NULL AND ("
+                "(source_fact_id = ? AND target_fact_id = ?) OR "
+                "(source_fact_id = ? AND target_fact_id = ?)) "
+                "ORDER BY id LIMIT 1",
+                (left, right, right, left),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
     def add_link(
         self,
         source_fact_id: int,
@@ -9580,7 +9596,9 @@ class ReadOnlyStore:
     get_fact_any_state = MemoryStore.get_fact_any_state
     get_observation = MemoryStore.get_observation
     find_exact_active_facts = MemoryStore.find_exact_active_facts
+    find_link_between = MemoryStore.find_link_between
     revalidate_observation_conflicts = MemoryStore.revalidate_observation_conflicts
+    _fts_search = MemoryStore._fts_search
     feedback_summary = MemoryStore.feedback_summary
     conflict_resolutions_for_fact = MemoryStore.conflict_resolutions_for_fact
     dangling_provenance_preview = MemoryStore.dangling_provenance_preview

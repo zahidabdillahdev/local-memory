@@ -126,6 +126,7 @@ hermes local-memory stats --json      # DB/WAL sizes, schema, scopes, coverage
 hermes local-memory compact --dry-run # preview orphan/FTS/WAL maintenance
 hermes local-memory maintain --jobs --dry-run # explicit retention; add --yes to apply
 hermes local-memory maintain --observations --dry-run # revalidate observation conflicts; --yes clears stale targets only
+hermes local-memory maintain --links-backfill --dry-run # preview FTS-only evolution links; --yes creates missing links only
 hermes local-memory compact --vacuum  # compact storage + optional VACUUM
 hermes local-memory session list --json       # archived sessions + row counts
 hermes local-memory session purge <id> --json # dry-run; add --yes to delete
