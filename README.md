@@ -317,11 +317,11 @@ using the real widgets and rendering paths.
 | `doctor [--json] [--fix] [--fix-orphans]` | Read-only diagnostics for runtime, release metadata, foreign keys, embedding backend, and database health. `--fix` repairs permissions/checksums/side rows; `--fix-orphans` explicitly removes orphan `event_chunks`. |
 | `stats [--json]` | Storage/schema sizes, memory breakdown, scopes, embedding coverage, feedback, top-recalled facts, and read-only health invariants. |
 | `compact [--dry-run] [--vacuum] [--json]` | Remove orphan embeddings, optimize FTS5, checkpoint WAL, `PRAGMA optimize`, optional `VACUUM`. |
-| `maintain [--jobs] [--events] [--provenance] [--dry-run] [--yes] [--json]` | Preview (default) or apply explicit retention/cleanup: prune finished jobs, prune old/overflow events with summaries preserved, and clear provenance refs whose target row was purged. |
+| `maintain [--jobs] [--events] [--provenance] [--observations] [--dry-run] [--yes] [--json]` | Preview (default) or apply explicit retention/cleanup: prune finished jobs, prune old/overflow events with summaries preserved, clear provenance refs whose target row was purged, and revalidate pending observation conflict annotations (clearing only stale targets). |
 | `session list\|show\|purge` | List/inspect archived sessions. `purge` is a read-only dry run by default; `--yes` performs the hard delete, `--include-facts` also removes facts sourced from or referenced by the session, and `--json` reports counts for every affected table. |
 | `trace <query> [--json]` | Per-channel score breakdown, gate decisions, fallback/embedding status. |
 | `preview [query] [--scope SCOPE] [--budget CHARS] [--session ID] [--historical] [--json] [--raw]` | Read-only, terminal-width-aware preview of the exact next-turn prefetch block plus per-section budget bars, historical-gate, active/retired, exclusion and omission diagnostics. Empty query previews the baseline profile + pinned rules. `--raw` prints the verbatim block exactly as sent to the LLM. |
-| `quality [--json]` | Recall quality metrics, feedback counts, fallback rate, conflicts. |
+| `quality [--json]` | Recall quality metrics, feedback counts, fallback rate, fact-level open conflicts, and pending observation conflicts. |
 | `review [--json]` | Read-only Review Center queue: pending observations/lessons, conflict pairs, harmful feedback, and stale facts. |
 | `backup [--force] [--list] [--verify [FILE]] [--restore FILE] [--to PATH\|--replace] [--dry-run] [--yes]` | Create, list, verify, or restore a checksum-verified SQLite backup. Restore is a dry run by default; `--replace` needs `--yes` and a verified pre-restore safety backup. |
 | `search <query> [--json]` | Hybrid search with scopes, temporal filters, and evidence metadata. |

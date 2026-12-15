@@ -2192,6 +2192,15 @@ class MemoryStore:
             return None
         return self._decorate_outcomes([dict(row)])[0]
 
+    def get_fact_any_state(self, fact_id: int) -> dict[str, Any] | None:
+        """Return one fact row regardless of active/retired state."""
+
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM facts WHERE id = ?", (int(fact_id),)
+            ).fetchone()
+        return dict(row) if row is not None else None
+
     def fact_ids_for_scope(
         self,
         *,
@@ -2428,6 +2437,42 @@ class MemoryStore:
                 (str(session_id or ""), str(turn_id or ""), str(role or "user")),
             ).fetchone()
         return int(row["id"]) if row is not None else None
+
+    def find_exact_active_facts(
+        self,
+        text: Any,
+        *,
+        peer_id: str = "local-user",
+        workspace_id: str = "hermes",
+        scope_id: str = "",
+        now: str = "",
+    ) -> list[int]:
+        """Return active fact ids whose normalized text matches exactly.
+
+        Matching is scoped to the same peer/workspace/scope boundary as
+        :meth:`add_fact` so a global observation never matches a project fact.
+        """
+
+        clean = normalize_text(text)
+        if not clean:
+            return []
+        current = str(now or utc_now())
+        sql = (
+            "SELECT f.id FROM facts f WHERE f.text = ? AND "
+            f"{_active_fact_sql('f')} AND f.superseded_by IS NULL "
+            "AND f.peer_id = ? AND f.workspace_id = ? AND f.scope_id = ? "
+            "ORDER BY f.pinned DESC, f.id DESC"
+        )
+        params = (
+            clean,
+            current,
+            str(peer_id or "local-user"),
+            str(workspace_id or "hermes"),
+            str(scope_id or ""),
+        )
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+        return [int(row["id"]) for row in rows]
 
     def find_similar_fact(
         self,
@@ -4148,8 +4193,12 @@ class MemoryStore:
         scope_ids: Sequence[str] | None = None,
         all_scopes: bool = True,
     ) -> dict[str, Any]:
+        now = utc_now()
         quality_scope_sql, quality_scope_params = _scope_predicate(
             "scope_id", scope_ids=scope_ids, all_scopes=all_scopes
+        )
+        fact_scope_sql, fact_scope_params = _scope_predicate(
+            "f.scope_id", scope_ids=scope_ids, all_scopes=all_scopes
         )
         rows = self.recent_recall_metrics(since=since, limit=max_rows)
         total = len(rows)
@@ -4188,17 +4237,18 @@ class MemoryStore:
         cutoff = str(since or "")
         with self._lock:
             stale_sql = (
-                "SELECT COUNT(*) AS n FROM facts WHERE valid_to IS NULL "
-                "AND recall_count = 0 AND importance < 0.35"
+                "SELECT COUNT(*) AS n FROM facts f WHERE "
+                f"{_active_fact_sql('f')} AND f.superseded_by IS NULL "
+                "AND f.recall_count = 0 AND f.importance < 0.35"
             )
-            stale_params: list[Any] = []
+            stale_params: list[Any] = [now]
             if cutoff:
-                stale_sql += " AND created_at < ?"
+                stale_sql += " AND f.created_at < ?"
                 stale_params.append(cutoff)
-            stale_sql += quality_scope_sql
-            stale_params.extend(quality_scope_params)
+            stale_sql += fact_scope_sql
+            stale_params.extend(fact_scope_params)
             stale = int(self._conn.execute(stale_sql, tuple(stale_params)).fetchone()["n"])
-            conflicts = int(
+            pending_obs_conflicts = int(
                 self._conn.execute(
                     "SELECT COUNT(*) AS n FROM observations WHERE status = 'candidate' "
                     "AND conflicts_with IS NOT NULL"
@@ -4206,6 +4256,17 @@ class MemoryStore:
                     tuple(quality_scope_params),
                 ).fetchone()["n"]
             )
+            active_fact_rows = self._conn.execute(
+                "SELECT f.id, f.text, f.category, f.scope_id FROM facts f WHERE "
+                f"{_active_fact_sql('f')} AND f.superseded_by IS NULL"
+                + fact_scope_sql,
+                (now, *fact_scope_params),
+            ).fetchall()
+            coexist_rows = self._conn.execute(
+                "SELECT fact_id, conflicting_fact_id FROM conflict_resolutions "
+                "WHERE resolution = 'coexist' AND fact_id IS NOT NULL "
+                "AND conflicting_fact_id IS NOT NULL"
+            ).fetchall()
             pending_lessons = int(
                 self._conn.execute(
                     "SELECT COUNT(*) AS n FROM session_learnings "
@@ -4228,19 +4289,53 @@ class MemoryStore:
                     "SELECT COUNT(DISTINCT feedback.fact_id) AS n "
                     "FROM retrieval_feedback feedback JOIN facts f "
                     "ON f.id = feedback.fact_id "
-                    "WHERE feedback.signal = 'stale' AND f.valid_to IS NULL"
+                    "WHERE feedback.signal = 'stale' AND "
+                    f"{_active_fact_sql('f')} AND f.superseded_by IS NULL"
                     + quality_scope_sql.replace("scope_id", "f.scope_id"),
-                    tuple(quality_scope_params),
+                    (now, *quality_scope_params),
                 ).fetchone()["n"]
             )
         feedback_counts = {
             str(row["signal"] or "").lower(): int(row["facts"])
             for row in signal_rows
         }
+        open_fact_conflicts = 0
+        open_conflicts_truncated = False
+        if len(active_fact_rows) >= 2:
+            try:
+                from .conflict import audit_fact_conflicts
+            except ImportError:  # direct import from the plugin directory
+                from core.conflict import audit_fact_conflicts
+            facts_for_audit = [dict(row) for row in active_fact_rows]
+            total_pairs = len(facts_for_audit) * (len(facts_for_audit) - 1) // 2
+            audit = audit_fact_conflicts(
+                facts_for_audit,
+                max_pairs=max(1, min(total_pairs, 500_000)),
+            )
+            open_conflicts_truncated = bool(audit.get("truncated"))
+            resolved_pairs = {
+                frozenset((int(row["fact_id"]), int(row["conflicting_fact_id"])))
+                for row in coexist_rows
+            }
+            for group in audit.get("groups") or []:
+                if str(group.get("kind") or "") not in {"conflict", "duplicate"}:
+                    continue
+                for pair in group.get("pairs") or []:
+                    left = int((pair.get("left") or {}).get("id") or 0)
+                    right = int((pair.get("right") or {}).get("id") or 0)
+                    if (
+                        left
+                        and right
+                        and frozenset((left, right)) in resolved_pairs
+                    ):
+                        continue
+                    open_fact_conflicts += 1
         return {
             **result,
             "stale_active_facts": stale,
-            "open_conflicts": conflicts,
+            "open_conflicts": open_fact_conflicts,
+            "open_conflicts_truncated": open_conflicts_truncated,
+            "pending_observation_conflicts": pending_obs_conflicts,
             "pending_session_learnings": pending_lessons,
             "helpful_count": feedback_counts.get("helpful", 0),
             "harmful_count": feedback_counts.get("harmful", 0),
@@ -5808,6 +5903,19 @@ class MemoryStore:
             row = self._conn.execute(sql, tuple(params)).fetchone()
         return int(row["n"]) if row is not None else 0
 
+    def list_conflicting_observations(
+        self, *, status: str = "candidate"
+    ) -> list[dict[str, Any]]:
+        """Return every observation carrying a conflict annotation."""
+
+        sql = (
+            "SELECT * FROM observations WHERE conflicts_with IS NOT NULL "
+            "AND status = ? ORDER BY id"
+        )
+        with self._lock:
+            rows = self._conn.execute(sql, (str(status or "candidate"),)).fetchall()
+        return [dict(row) for row in rows]
+
     def candidate_observation_exists(
         self,
         text: str,
@@ -5863,9 +5971,26 @@ class MemoryStore:
         now = utc_now()
         with self._lock, self._conn:
             observation = self._conn.execute(
-                "SELECT conflicts_with FROM observations WHERE id = ?",
+                "SELECT status, conflicts_with FROM observations WHERE id = ?",
                 (int(observation_id),),
             ).fetchone()
+            terminal = {"accepted", "rejected", "resolved"}
+            if (
+                observation is not None
+                and str(observation["status"] or "") in terminal
+                and status in terminal
+            ):
+                # One resolution row per approval: a stale UI row or repeated
+                # resolve must not write a second audit row for the same
+                # observation.
+                return {
+                    "status": str(observation["status"] or status),
+                    "id": int(observation_id),
+                    "resolved_at": None,
+                    "resolved_by": str(resolved_by or "") or None,
+                    "resolution_reason": str(resolution_reason or "") or None,
+                    "idempotent": True,
+                }
             self._conn.execute(
                 "UPDATE observations SET status = ?, resolved_fact_id = ?, "
                 "resolved_at = ?, resolved_by = ?, resolution_reason = ?, "
@@ -5946,6 +6071,17 @@ class MemoryStore:
             "id": int(observation_id),
             "conflicts_with": int(conflicts_with) if conflicts_with is not None else None,
         }
+
+    def revalidate_observation_conflicts(
+        self, *, apply: bool = False
+    ) -> dict[str, Any]:
+        """Classify pending observation conflict annotations (read-only by default)."""
+
+        try:
+            from .extraction import revalidate_observation_conflicts
+        except ImportError:  # direct import from the plugin directory
+            from core.extraction import revalidate_observation_conflicts
+        return revalidate_observation_conflicts(self, apply=apply)
 
     def observation_stats(self) -> dict[str, int]:
         with self._lock:
@@ -9435,10 +9571,16 @@ class ReadOnlyStore:
     _decorate_outcomes = MemoryStore._decorate_outcomes
     list_active_facts = MemoryStore.list_active_facts
     list_observations = MemoryStore.list_observations
+    list_conflicting_observations = MemoryStore.list_conflicting_observations
     list_session_learnings = MemoryStore.list_session_learnings
     count_active_facts = MemoryStore.count_active_facts
     count_observations = MemoryStore.count_observations
     count_session_learnings = MemoryStore.count_session_learnings
+    get_fact = MemoryStore.get_fact
+    get_fact_any_state = MemoryStore.get_fact_any_state
+    get_observation = MemoryStore.get_observation
+    find_exact_active_facts = MemoryStore.find_exact_active_facts
+    revalidate_observation_conflicts = MemoryStore.revalidate_observation_conflicts
     feedback_summary = MemoryStore.feedback_summary
     conflict_resolutions_for_fact = MemoryStore.conflict_resolutions_for_fact
     dangling_provenance_preview = MemoryStore.dangling_provenance_preview
@@ -9509,3 +9651,15 @@ class ReadOnlyStore:
             "errors": [],
             "warnings": [],
         }
+
+
+def revalidate_observation_conflicts(
+    store: Any, *, apply: bool = False
+) -> dict[str, Any]:
+    """Module-level alias for :func:`core.extraction.revalidate_observation_conflicts`."""
+
+    try:
+        from .extraction import revalidate_observation_conflicts as _impl
+    except ImportError:  # direct import from the plugin directory
+        from core.extraction import revalidate_observation_conflicts as _impl
+    return _impl(store, apply=apply)
