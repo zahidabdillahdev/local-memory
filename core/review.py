@@ -15,11 +15,17 @@ from typing import Any, Sequence
 try:
     from .conflict import audit_fact_conflicts
     from .dream import STALE_AGE_DAYS, STALE_MIN_IMPORTANCE
-    from .extraction import approve_observation
+    from .extraction import (
+        approve_observation,
+        revalidate_observation_conflicts,  # noqa: F401
+    )
 except ImportError:  # direct import from the plugin directory
     from core.conflict import audit_fact_conflicts
     from core.dream import STALE_AGE_DAYS, STALE_MIN_IMPORTANCE
-    from core.extraction import approve_observation
+    from core.extraction import (
+        approve_observation,
+        revalidate_observation_conflicts,  # noqa: F401
+    )
 
 _KIND_ORDER = {"conflict": 0, "pending": 1, "feedback": 2, "stale": 3}
 _SUBKIND_ORDER = {"duplicate": 0, "conflict": 1, "review": 2}

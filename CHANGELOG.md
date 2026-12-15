@@ -6,6 +6,22 @@ independent of the package version and is called out explicitly.
 
 ## [Unreleased]
 
+### Observation conflict safety
+
+- Added `hermes local-memory maintain --observations` (dry-run by default).
+  It revalidates pending observation conflict annotations and reports stale
+  targets, exact duplicates, and valid targets. `--yes` clears stale
+  annotations only; it never approves or rejects observations.
+- Approving a stale-annotated observation now re-runs the normal duplicate and
+  conflict resolution instead of inserting unchecked. Exact duplicates
+  reinforce the existing active fact and resolve the observation without a
+  second fact; new text creates exactly one fact. Conflict approvals continue
+  to write exactly one `conflict_resolutions` row with the review actor.
+- `quality --json` now splits `open_conflicts` (unresolved fact-level conflict
+  and duplicate pairs, excluding resolved `coexist` pairs) from
+  `pending_observation_conflicts` (candidate observations with conflict
+  annotations).
+
 ### Active-fact consistency
 
 - Status, stats, scope counts, embedding coverage, `top_recalled`, duplicate

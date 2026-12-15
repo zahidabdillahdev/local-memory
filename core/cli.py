@@ -622,6 +622,7 @@ def _quality(args: argparse.Namespace) -> int:
                 f"p50={result['latency_ms_p50']}ms p95={result['latency_ms_p95']}ms "
                 f"stale={result['stale_active_facts']} "
                 f"conflicts={result['open_conflicts']} "
+                f"obs_conflicts={result.get('pending_observation_conflicts', 0)} "
                 f"lesson_candidates={result['pending_session_learnings']} "
                 f"feedback_helpful={result['helpful_count']} "
                 f"feedback_harmful={result['harmful_count']} "
@@ -2675,9 +2676,11 @@ def _maintain(args: argparse.Namespace) -> int:
     do_jobs = bool(getattr(args, "jobs", False))
     do_events = bool(getattr(args, "events", False))
     do_provenance = bool(getattr(args, "provenance", False))
-    if not (do_jobs or do_events or do_provenance):
+    do_observations = bool(getattr(args, "observations", False))
+    if not (do_jobs or do_events or do_provenance or do_observations):
         print(
-            "local-memory maintain: choose --jobs, --events, and/or --provenance",
+            "local-memory maintain: choose --jobs, --events, --provenance, "
+            "and/or --observations",
             file=sys.stderr,
         )
         return 2
@@ -2728,6 +2731,12 @@ def _maintain(args: argparse.Namespace) -> int:
             report["actions"]["provenance"] = (
                 store.cleanup_dangling_provenance(dry_run=dry_run)
             )
+        if do_observations:
+            from .extraction import revalidate_observation_conflicts
+
+            report["actions"]["observations"] = (
+                revalidate_observation_conflicts(store, apply=apply)
+            )
     except (sqlite3.Error, SchemaVersionError, OSError) as exc:
         return _storage_error(args, "local-memory maintain", exc)
     finally:
@@ -2772,6 +2781,17 @@ def _maintain(args: argparse.Namespace) -> int:
             f" | {provenance['facts_cleared']} facts cleared"
             f" | {provenance['observations_cleared']} observations cleared"
             f" | {provenance['observations_events_cleared']} observation events cleared"
+        )
+    observations = report["actions"].get("observations")
+    if observations is not None:
+        counts = observations.get("counts") or {}
+        print(
+            "  observations  "
+            f"{counts.get('conflict_annotations', 0)} annotated | "
+            f"{counts.get('stale_annotation', 0)} stale | "
+            f"{counts.get('exact_duplicate', 0)} exact duplicates | "
+            f"{counts.get('valid', 0)} valid | "
+            f"{observations.get('cleared', 0)} cleared"
         )
     if dry_run:
         print("  dry run       no rows changed; re-run with --yes to apply")
@@ -4344,6 +4364,14 @@ def register_cli(subparser: Any) -> None:
         "--provenance",
         action="store_true",
         help="clear provenance refs whose target fact/event was purged",
+    )
+    maintain.add_argument(
+        "--observations",
+        action="store_true",
+        help=(
+            "revalidate pending observation conflict annotations "
+            "(clears stale targets only; never approves or rejects)"
+        ),
     )
     maintain.add_argument(
         "--older-than-days",

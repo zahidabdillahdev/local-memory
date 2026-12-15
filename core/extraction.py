@@ -18,7 +18,9 @@ except ImportError:  # direct import from the plugin directory
     from core.guard import guard_should_quarantine
 
 try:
+    from .fact_semantics import fact_is_active, utc_now
     from .store import (
+        EXPIRY_REASON,
         looks_like_secret,
         normalize_temporal_time,
         normalize_text,
@@ -26,7 +28,9 @@ try:
         redacted_text_has_content,
     )
 except ImportError:  # direct import from the plugin directory
+    from core.fact_semantics import fact_is_active, utc_now
     from core.store import (
+        EXPIRY_REASON,
         looks_like_secret,
         normalize_temporal_time,
         normalize_text,
@@ -385,8 +389,45 @@ class ObservationResolver:
             }
 
         category = category_for_type(str(observation.get("type") or "general"))
+        now = utc_now()
         force_supersedes: int | None = None
         supersede_reason = ""
+        stale_conflict_target: int | None = None
+
+        def reinforce_existing(fact_id: int) -> Any:
+            reinforce = getattr(self._store, "reinforce_fact", None)
+            if callable(reinforce):
+                return reinforce(
+                    fact_id,
+                    importance_bump=0.01,
+                    trust_bump=0.02,
+                    confidence_bump=0.01,
+                    peer_id=peer_id,
+                    workspace_id=workspace_id,
+                )
+            return None
+
+        def clear_annotation(reason: str) -> None:
+            if not observation_id:
+                return
+            annotate = getattr(
+                self._store, "annotate_observation_conflict", None
+            )
+            if callable(annotate):
+                annotate(observation_id, None, reason=reason)
+
+        def resolve_once(status: str, resolved_fact_id: int | None) -> None:
+            if not observation_id:
+                return
+            self._store.resolve_observation(
+                observation_id,
+                status,
+                resolved_fact_id=resolved_fact_id,
+                resolved_by=resolved_by,
+                resolution_reason=resolution_reason,
+            )
+            if stale_conflict_target is not None:
+                clear_annotation("stale conflict target")
 
         annotated_conflict = observation.get("conflicts_with")
         if annotated_conflict not in (None, "", 0, "0"):
@@ -397,10 +438,44 @@ class ObservationResolver:
                     "conflicts_with": int(annotated_conflict),
                     "reason": str(observation.get("conflict_reason") or "needs review"),
                 }
-            force_supersedes = int(annotated_conflict)
-            supersede_reason = str(
-                observation.get("conflict_reason") or "approved conflict"
+            target_state, _target_fact = _conflict_target_state(
+                self._store, observation, now
             )
+            if target_state == "active":
+                force_supersedes = int(annotated_conflict)
+                supersede_reason = str(
+                    observation.get("conflict_reason") or "approved conflict"
+                )
+            else:
+                # A stale conflict annotation must not turn approval into an
+                # unchecked insert: drop the retired target and run the normal
+                # duplicate and conflict resolution below.
+                stale_conflict_target = int(annotated_conflict)
+
+        duplicate_ids = (
+            _exact_duplicate_ids(self._store, text, observation, now)
+            if approve_conflict
+            else []
+        )
+        if duplicate_ids:
+            existing_id = int(duplicate_ids[0])
+            reinforce_existing(existing_id)
+            if force_supersedes is not None and existing_id == force_supersedes:
+                # The approved "update" merely repeats the active target. Keep
+                # it active and avoid writing a misleading self-pair row.
+                clear_annotation("duplicate approved target")
+            resolve_once("resolved", existing_id)
+            result_duplicate = {
+                "status": "duplicate",
+                "fact_id": existing_id,
+                "text": text,
+                "duplicate": True,
+            }
+            if stale_conflict_target is not None:
+                result_duplicate["stale_annotation_cleared"] = (
+                    stale_conflict_target
+                )
+            return result_duplicate
 
         decision: dict[str, Any] | None = None
         if force_supersedes is None and self._conflict_handler is not None:
@@ -411,24 +486,8 @@ class ObservationResolver:
             if action == "duplicate":
                 existing_id = int(decision.get("fact_id") or 0)
                 if existing_id:
-                    reinforce = getattr(self._store, "reinforce_fact", None)
-                    if callable(reinforce):
-                        reinforce(
-                            existing_id,
-                            importance_bump=0.01,
-                            trust_bump=0.02,
-                            confidence_bump=0.01,
-                            peer_id=peer_id,
-                            workspace_id=workspace_id,
-                        )
-                    if observation_id:
-                        self._store.resolve_observation(
-                            observation_id,
-                            "resolved",
-                            resolved_fact_id=existing_id,
-                            resolved_by=resolved_by,
-                            resolution_reason=resolution_reason,
-                        )
+                    reinforce_existing(existing_id)
+                    resolve_once("resolved", existing_id)
                     return {
                         "status": "duplicate",
                         "fact_id": existing_id,
@@ -458,6 +517,17 @@ class ObservationResolver:
                 supersede_reason = str(
                     decision.get("reason") or "conflict resolution"
                 )
+                if stale_conflict_target is not None and force_supersedes is not None:
+                    annotate = getattr(
+                        self._store, "annotate_observation_conflict", None
+                    )
+                    if callable(annotate) and observation_id:
+                        annotate(
+                            observation_id,
+                            int(force_supersedes),
+                            reason=supersede_reason,
+                        )
+                    stale_conflict_target = None
 
         # Legacy duplicate path remains for callers that have not opted into
         # conflict-aware resolution.
@@ -468,14 +538,8 @@ class ObservationResolver:
                 else None
             )
             if existing_id is not None:
-                if observation_id:
-                    self._store.resolve_observation(
-                        observation_id,
-                        "resolved",
-                        resolved_fact_id=int(existing_id),
-                        resolved_by=resolved_by,
-                        resolution_reason=resolution_reason,
-                    )
+                reinforce_existing(int(existing_id))
+                resolve_once("resolved", int(existing_id))
                 return {
                     "status": "duplicate",
                     "fact_id": int(existing_id),
@@ -490,14 +554,8 @@ class ObservationResolver:
                 scope_id=scope_id,
             )
             if existing is not None:
-                if observation_id:
-                    self._store.resolve_observation(
-                        observation_id,
-                        "resolved",
-                        resolved_fact_id=int(existing["id"]),
-                        resolved_by=resolved_by,
-                        resolution_reason=resolution_reason,
-                    )
+                reinforce_existing(int(existing["id"]))
+                resolve_once("resolved", int(existing["id"]))
                 return {
                     "status": "duplicate",
                     "fact_id": int(existing["id"]),
@@ -513,6 +571,8 @@ class ObservationResolver:
             if active is None:
                 # The annotated target was already retired/removed.  Do not
                 # fail the approval; fall back to a normal coexist write.
+                if stale_conflict_target is None:
+                    stale_conflict_target = int(force_supersedes)
                 force_supersedes = None
                 supersede_reason = ""
 
@@ -541,24 +601,11 @@ class ObservationResolver:
                 allow_pinned_override=bool(human_approved),
             )
         except ValueError as exc:
-            if observation_id:
-                self._store.resolve_observation(
-                    observation_id,
-                    "rejected",
-                    resolved_by=resolved_by,
-                    resolution_reason=resolution_reason,
-                )
+            resolve_once("rejected", None)
             return {"status": "rejected", "reason": str(exc)}
 
         fact_id = int(result.get("id") or 0)
-        if observation_id:
-            self._store.resolve_observation(
-                observation_id,
-                "accepted",
-                resolved_fact_id=fact_id,
-                resolved_by=resolved_by,
-                resolution_reason=resolution_reason,
-            )
+        resolve_once("accepted", fact_id)
         if fact_id and self._embed_fact is not None:
             self._embed_fact(fact_id, result.get("text") or text)
         return {
@@ -584,7 +631,18 @@ def approve_observation(
     writes one conflict-resolution row with the right ``resolved_by`` value.
     """
 
-    resolver = ObservationResolver(store)
+    annotated = observation.get("conflicts_with") not in (None, "", 0, "0")
+    resolver = ObservationResolver(
+        store,
+        conflict_handler=(
+            _default_conflict_handler(
+                store,
+                str(observation.get("workspace_id") or "hermes"),
+            )
+            if annotated
+            else None
+        ),
+    )
     event_id = (
         source_event_id
         if source_event_id is not None
@@ -601,3 +659,301 @@ def approve_observation(
         resolved_by=str(actor or ""),
         resolution_reason=str(reason or ""),
     )
+
+
+def _conflict_target_state(
+    store: Any, observation: dict[str, Any], now: str
+) -> tuple[str, dict[str, Any] | None]:
+    """Return ``(state, fact_row)`` for an observation's conflict target.
+
+    ``state`` is ``active``, ``retired``, ``missing``, or
+    ``active_out_of_scope`` (the row is active but not resolvable from the
+    observation's peer/workspace/scope boundary).
+    """
+
+    raw_target = observation.get("conflicts_with")
+    if raw_target in (None, "", 0, "0"):
+        return "missing", None
+    target_id = int(raw_target)
+    fact: dict[str, Any] | None = None
+    getter = getattr(store, "get_fact_any_state", None)
+    if callable(getter):
+        try:
+            fact = getter(target_id)
+        except Exception:
+            fact = None
+    if fact is None:
+        fallback = getattr(store, "get_fact", None)
+        if callable(fallback):
+            try:
+                fact = fallback(target_id)
+            except Exception:
+                fact = None
+    if fact is None:
+        return "missing", None
+    if not fact_is_active(fact, now=now):
+        return "retired", fact
+    active_getter = getattr(store, "get_fact", None)
+    if callable(active_getter):
+        workspace_id = str(observation.get("workspace_id") or "hermes")
+        scope_id = str(observation.get("scope_id") or "")
+        try:
+            active = active_getter(
+                target_id,
+                workspace_id=workspace_id,
+                scope_ids=[scope_id],
+            )
+        except TypeError:
+            try:
+                active = active_getter(target_id)
+            except Exception:
+                active = fact
+        except Exception:
+            active = fact
+        peer_id = str(observation.get("peer_id") or "local-user")
+        if active is None or str(active.get("peer_id") or "local-user") != peer_id:
+            return "active_out_of_scope", fact
+    return "active", fact
+
+
+def _retired_reason(fact: dict[str, Any] | None) -> str:
+    if fact is None:
+        return "missing"
+    if fact.get("superseded_by") not in (None, "", 0, "0"):
+        return "superseded"
+    if str(fact.get("supersede_reason") or "") == EXPIRY_REASON:
+        return "expired"
+    return "retired"
+
+
+def _exact_duplicate_ids(
+    store: Any,
+    text: str,
+    observation: dict[str, Any],
+    now: str,
+) -> list[int]:
+    """Return active fact ids whose normalized text equals *text* in boundary."""
+
+    finder = getattr(store, "find_exact_active_facts", None)
+    if callable(finder):
+        try:
+            found = finder(
+                text,
+                peer_id=str(observation.get("peer_id") or "local-user"),
+                workspace_id=str(observation.get("workspace_id") or "hermes"),
+                scope_id=str(observation.get("scope_id") or ""),
+                now=now,
+            )
+        except TypeError:
+            found = finder(
+                text,
+                peer_id=str(observation.get("peer_id") or "local-user"),
+                workspace_id=str(observation.get("workspace_id") or "hermes"),
+                scope_id=str(observation.get("scope_id") or ""),
+            )
+        return [int(item) for item in found or []]
+    return []
+
+
+def _default_conflict_handler(
+    store: Any, workspace_id: str
+) -> Callable[[str, str, str, str], dict[str, Any] | None] | None:
+    """Return the normal-write conflict handler for approval paths."""
+
+    try:
+        from .conflict import ConflictDetector
+    except ImportError:  # direct import from the plugin directory
+        from core.conflict import ConflictDetector
+
+    try:
+        detector = ConflictDetector(store)
+    except Exception:
+        return None
+
+    def handler(
+        text: str, category: str, scope_id: str, peer_id: str
+    ) -> dict[str, Any] | None:
+        try:
+            decision = detector.detect(
+                text,
+                category=category,
+                peer_id=peer_id,
+                workspace_id=workspace_id,
+                scope_id=scope_id,
+            )
+        except Exception:
+            return None
+        return decision.as_dict() if decision is not None else None
+
+    return handler
+
+
+def revalidate_observation_conflicts(
+    store: Any,
+    *,
+    apply: bool = False,
+) -> dict[str, Any]:
+    """Classify pending observation conflict annotations; optionally clear stale ones.
+
+    Dry-run (``apply=False``) is read-only. ``apply=True`` clears only stale
+    annotations through ``annotate_observation_conflict(id, None,
+    reason="stale conflict target")`` and never approves, rejects, or edits
+    facts. Counts are intentionally independent: an observation whose target is
+    retired can also be an exact duplicate of another active fact.
+    """
+
+    now = utc_now()
+    lister = getattr(store, "list_conflicting_observations", None)
+    if callable(lister):
+        annotated = [dict(row) for row in lister(status="candidate")]
+    else:
+        annotated = [
+            dict(row)
+            for row in store.list_observations(status="candidate", limit=200)
+            if row.get("conflicts_with") not in (None, "", 0, "0")
+        ]
+    counter = getattr(store, "count_observations", None)
+    if callable(counter):
+        try:
+            candidate_count = int(counter(status="candidate"))
+        except Exception:
+            candidate_count = len(annotated)
+    else:
+        candidate_count = len(annotated)
+    records: list[dict[str, Any]] = []
+    stale_ids: list[int] = []
+    duplicate_ids: list[int] = []
+    valid_ids: list[int] = []
+    primary_exact = 0
+    overlap = 0
+    missing_targets = 0
+    retired_targets = 0
+    for observation in sorted(
+        annotated, key=lambda row: int(row.get("id") or 0)
+    ):
+        observation_id = int(observation.get("id") or 0)
+        target_id = int(observation.get("conflicts_with") or 0)
+        target_state, target_fact = _conflict_target_state(store, observation, now)
+        if target_state == "missing":
+            missing_targets += 1
+        elif target_state in {"retired", "active_out_of_scope"}:
+            retired_targets += 1
+        text = normalize_text(observation.get("text") or "")
+        duplicate_fact_ids = _exact_duplicate_ids(store, text, observation, now)
+        exact_duplicate = bool(duplicate_fact_ids)
+        stale_annotation = target_state != "active"
+        valid = (not stale_annotation) and (not exact_duplicate)
+        if stale_annotation:
+            classification = "stale_annotation"
+            stale_ids.append(observation_id)
+            if exact_duplicate:
+                overlap += 1
+        elif exact_duplicate:
+            classification = "exact_duplicate"
+            primary_exact += 1
+        else:
+            classification = "valid"
+            valid_ids.append(observation_id)
+        if exact_duplicate:
+            duplicate_ids.append(observation_id)
+        records.append(
+            {
+                "id": observation_id,
+                "observation_id": observation_id,
+                "status": str(observation.get("status") or ""),
+                "text": str(observation.get("text") or ""),
+                "type": str(observation.get("type") or ""),
+                "peer_id": str(observation.get("peer_id") or ""),
+                "workspace_id": str(observation.get("workspace_id") or ""),
+                "scope_id": str(observation.get("scope_id") or ""),
+                "conflicts_with": target_id,
+                "conflict_reason": str(observation.get("conflict_reason") or ""),
+                "target_status": target_state,
+                "target_retired_reason": (
+                    _retired_reason(target_fact)
+                    if target_state != "active"
+                    else ""
+                ),
+                "target_text": str((target_fact or {}).get("text") or "")[:200],
+                "classification": classification,
+                "stale_annotation": stale_annotation,
+                "exact_duplicate": exact_duplicate,
+                "valid": valid,
+                "duplicate_fact_id": (
+                    int(duplicate_fact_ids[0]) if duplicate_fact_ids else None
+                ),
+            }
+        )
+    cleared_ids: list[int] = []
+    errors: list[dict[str, Any]] = []
+    if apply:
+        annotate = getattr(store, "annotate_observation_conflict", None)
+        if not callable(annotate):
+            raise ValueError(
+                "apply=True requires a writable store with "
+                "annotate_observation_conflict"
+            )
+        for record in records:
+            if not record["stale_annotation"]:
+                continue
+            try:
+                annotate(
+                    int(record["id"]),
+                    None,
+                    reason="stale conflict target",
+                )
+                record["cleared"] = True
+                cleared_ids.append(int(record["id"]))
+            except Exception as exc:  # pragma: no cover - defensive DB guard
+                record["cleared"] = False
+                errors.append(
+                    {"id": int(record["id"]), "error": str(exc)}
+                )
+    counts = {
+        "candidates_scanned": candidate_count,
+        "conflict_annotations": len(records),
+        "stale_annotation": len(stale_ids),
+        "exact_duplicate": len(duplicate_ids),
+        "valid": len(valid_ids),
+        "stale_also_exact_duplicate": overlap,
+        "exclusive": {
+            "stale_annotation": len(stale_ids),
+            "exact_duplicate": primary_exact,
+            "valid": len(valid_ids),
+        },
+        "stale_targets_missing": missing_targets,
+        "stale_targets_retired": retired_targets,
+        "cleared": len(cleared_ids),
+    }
+    return {
+        "ok": not errors,
+        "read_only": not apply,
+        "dry_run": not apply,
+        "apply": bool(apply),
+        "applied": bool(apply),
+        "candidate_observations": candidate_count,
+        "candidates_scanned": candidate_count,
+        "annotated_observations": len(records),
+        "conflict_annotations": len(records),
+        "stale_annotations": len(stale_ids),
+        "exact_duplicates": len(duplicate_ids),
+        "valid": len(valid_ids),
+        "stale_annotation": len(stale_ids),
+        "exact_duplicate": len(duplicate_ids),
+        "counts": counts,
+        "stale_annotation_ids": stale_ids,
+        "exact_duplicate_ids": duplicate_ids,
+        "valid_ids": valid_ids,
+        "stale_targets_missing": missing_targets,
+        "stale_targets_retired": retired_targets,
+        "stale_annotation_items": [
+            record for record in records if record["stale_annotation"]
+        ],
+        "exact_duplicate_items": [
+            record for record in records if record["exact_duplicate"]
+        ],
+        "observations": records,
+        "cleared": len(cleared_ids),
+        "cleared_ids": cleared_ids,
+        "errors": errors,
+    }
