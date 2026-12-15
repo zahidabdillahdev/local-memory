@@ -2312,13 +2312,22 @@ def _stats_overview(args: argparse.Namespace) -> int:
         ))
     print("Retrieval & embeddings")
     coverage_detail = retrieval.get("embedding_coverage_detail") or {}
-    coverage_target = (
-        "active facts + summaries" if retrieval.get("active_embedding_model") else "active facts"
-    )
-    print(
-        f"  embeddings    {retrieval['embeddings']} "
-        f"({retrieval['embedding_coverage'] * 100:.1f}% of {coverage_target})"
-    )
+    coverage_status = str(retrieval.get("coverage_status") or "")
+    if coverage_status == "semantic_off":
+        print(
+            f"  embeddings    {retrieval['embeddings']} stored "
+            "(semantic off; coverage 0.0%)"
+        )
+    else:
+        coverage_target = (
+            "active facts + summaries"
+            if retrieval.get("active_embedding_model")
+            else "active facts"
+        )
+        print(
+            f"  embeddings    {retrieval['embeddings']} "
+            f"({retrieval['embedding_coverage'] * 100:.1f}% of {coverage_target})"
+        )
     models = retrieval.get("embeddings_by_model") or []
     if models:
         active_model = str(retrieval.get("active_embedding_model") or "")
@@ -2337,6 +2346,12 @@ def _stats_overview(args: argparse.Namespace) -> int:
         print(
             f"  stale vectors {stale_vectors}; "
             "`compact --prune-stale-embeddings` is allowed only at 100% coverage"
+        )
+    inactive_vectors = int(retrieval.get("inactive_vectors") or 0)
+    if coverage_status == "semantic_off" and inactive_vectors:
+        print(
+            f"  inactive vec  {inactive_vectors} stored for inactive models "
+            "(not counted as coverage)"
         )
     if coverage_detail and int(coverage_detail.get("eligible_total") or 0):
         print(

@@ -943,14 +943,30 @@ def _embedding_coverage_check(
     """Report model-aware vector coverage as a warning, never a hard failure."""
 
     coverage = details.get("coverage")
-    if status == "fts_only":
+    coverage_status = (
+        str(coverage.get("coverage_status") or "")
+        if isinstance(coverage, dict)
+        else ""
+    )
+    if status == "fts_only" or coverage_status == "semantic_off":
+        mode_message = (
+            "Semantic recall is off (FTS5-only mode); embedding coverage is "
+            "0.0% and is not evaluated"
+            if status == "fts_only"
+            else "Embedding model is not configured (semantic off); embedding "
+            "coverage is 0.0% and is not evaluated"
+        )
         return Check(
             id="embedding:coverage",
             category="Embedding Provider",
             name="Embedding coverage",
             status=OK,
-            message="Semantic recall is disabled; no vectors are expected",
-            details={"embedding_status": status, "coverage": coverage},
+            message=mode_message,
+            details={
+                "embedding_status": status,
+                "coverage_status": "semantic_off",
+                "coverage": coverage,
+            },
             repairable=False,
         )
     if not isinstance(coverage, dict) or not coverage.get("available"):
