@@ -385,7 +385,11 @@ hermes local-memory maintain --events --older-than-days 90 --max-events 50000 --
 
 The same command previews or applies `--jobs` retention (finished job rows only,
 newest `--keep` preserved) and `--provenance` cleanup (nulls provenance refs
-whose fact/event was purged). Nothing is deleted unless `--yes` is passed.
+whose fact/event was purged), revalidates observation conflicts with
+`--observations`, backfills FTS-only evolution links with `--links-backfill`,
+and runs the strictly read-only version/schema claim audit with
+`--drift-audit` (which has no apply path). Nothing is deleted unless `--yes`
+is passed.
 Background overhead is bounded too: WAL connections cap the `-wal` sidecar
 with a 500-page autocheckpoint and a 2 MiB `journal_size_limit`, the
 maintenance job runs a passive checkpoint, and the job worker backs off from
@@ -434,7 +438,8 @@ hermes local-memory improve --session <id> --budget 5
 hermes local-memory resolve <lesson-id> --decision approve --by user \
   --reason "confirmed durable preference"
 hermes local-memory trace "preferred editor" --json
-hermes local-memory quality --since 7d --json
+hermes local-memory quality --since 7d --json   # legacy + current_mode metrics
+hermes local-memory maintain --drift-audit --json  # read-only stale version claims
 hermes local-memory health
 hermes local-memory doctor
 hermes local-memory doctor --fix --dry-run

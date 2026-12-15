@@ -6,6 +6,21 @@ independent of the package version and is called out explicitly.
 
 ## [Unreleased]
 
+### Current-mode reporting and version drift audit
+
+- `quality --json` now includes a `current_mode` section: runtime
+  `embedding_status`, current-mode sample count, p50/p95 latency, cold/warm
+  sample counts, observed mode counts, and a clearly labeled
+  `historical_fallback_rate` (the legacy `embedding_fallback_rate` is
+  preserved). Existing quality keys are unchanged.
+- `local_memory_search` now describes the runtime accurately: “FTS5 lexical
+  search, plus semantic recall when enabled.”
+- Added read-only `hermes local-memory maintain --drift-audit --json` to scan
+  active facts and pending observations for version/schema claims (`vX.Y.Z`,
+  `schema vN`, Indonesian `versi`/`skema` forms), grouped by token with ids,
+  categories, and claims. It writes nothing and exposes no apply path; `--yes`
+  does not change its read-only behavior.
+
 ### Safe review merge and read-only operator tools
 
 - Added `hermes local-memory review --merge ITEM_ID --text-file PATH`

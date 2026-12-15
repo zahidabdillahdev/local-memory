@@ -122,6 +122,45 @@ def _safe_sql_identifier(value: Any, *, kind: str = "identifier") -> str:
     return text
 
 
+_DRIFT_VERSION_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9_.])v(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)"
+    r"(?![0-9A-Za-z_])"
+)
+_DRIFT_VERSION_WORD_RE = re.compile(
+    r"(?i)\b(?:versi|version|rilis|release)\s+[`'\"]?v?"
+    r"(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)[`'\"]?"
+)
+_DRIFT_SCHEMA_RE = re.compile(
+    r"(?i)\b(?:schema|skema)\b[^.;\n]{0,80}?[`'\"]?v(\d{1,3})[`'\"]?"
+)
+
+
+def _extract_drift_tokens(text: Any) -> list[tuple[str, str]]:
+    """Return deterministic ``(token, kind)`` version/schema mentions."""
+
+    raw = str(text or "")
+    found: dict[str, tuple[int, str]] = {}
+    for match in _DRIFT_VERSION_RE.finditer(raw):
+        token = "v" + match.group(1).lower()
+        found.setdefault(token, (match.start(), "version"))
+    for match in _DRIFT_VERSION_WORD_RE.finditer(raw):
+        token = "v" + match.group(1).lower()
+        found.setdefault(token, (match.start(), "version"))
+    for match in _DRIFT_SCHEMA_RE.finditer(raw):
+        try:
+            number = int(match.group(1))
+        except (TypeError, ValueError):
+            continue
+        token = f"schema v{number}"
+        found.setdefault(token, (match.start(), "schema"))
+    return [
+        (token, kind)
+        for token, (_, kind) in sorted(
+            found.items(), key=lambda item: (item[1][0], item[0])
+        )
+    ]
+
+
 def _execute_script(conn: sqlite3.Connection, script: str) -> None:
     """Execute a script one complete statement at a time.
 
@@ -4192,6 +4231,7 @@ class MemoryStore:
         max_rows: int = 500,
         scope_ids: Sequence[str] | None = None,
         all_scopes: bool = True,
+        embedding_status: str = "",
     ) -> dict[str, Any]:
         now = utc_now()
         quality_scope_sql, quality_scope_params = _scope_predicate(
@@ -4202,15 +4242,20 @@ class MemoryStore:
         )
         rows = self.recent_recall_metrics(since=since, limit=max_rows)
         total = len(rows)
+
+        def pct_of(values: list[float], p: float) -> float:
+            if not values:
+                return 0.0
+            ordered = sorted(values)
+            index = (len(ordered) - 1) * p / 100.0
+            low = int(index)
+            high = min(low + 1, len(ordered) - 1)
+            return ordered[low] + (ordered[high] - ordered[low]) * (
+                index - low
+            )
+
         if total:
-            latencies = sorted(float(row.get("latency_ms") or 0.0) for row in rows)
-            def pct(p: float) -> float:
-                index = (len(latencies) - 1) * p / 100.0
-                low = int(index)
-                high = min(low + 1, len(latencies) - 1)
-                return latencies[low] + (latencies[high] - latencies[low]) * (
-                    index - low
-                )
+            latencies = [float(row.get("latency_ms") or 0.0) for row in rows]
             empty = sum(1 for row in rows if int(row.get("injected") or 0) == 0)
             lexical = sum(1 for row in rows if str(row.get("mode") or "") == "lexical")
             candidates = sum(int(row.get("candidates") or 0) for row in rows)
@@ -4221,8 +4266,8 @@ class MemoryStore:
                 "empty_rate": round(empty / total, 4),
                 "gate_drop_rate": round(dropped / max(1, candidates), 4),
                 "embedding_fallback_rate": round(lexical / total, 4),
-                "latency_ms_p50": round(pct(50), 1),
-                "latency_ms_p95": round(pct(95), 1),
+                "latency_ms_p50": round(pct_of(latencies, 50), 1),
+                "latency_ms_p95": round(pct_of(latencies, 95), 1),
             }
         else:
             result = {
@@ -4330,8 +4375,58 @@ class MemoryStore:
                     ):
                         continue
                     open_fact_conflicts += 1
+        raw_status = str(embedding_status or "").strip().lower()
+        if raw_status == "fts_only":
+            current_mode_name, sample_mode = "fts_only", "lexical"
+        elif raw_status == "ready":
+            current_mode_name, sample_mode = "hybrid", "hybrid"
+        elif raw_status in {
+            "missing_api_key",
+            "missing_dependencies",
+            "incomplete_model_cache",
+            "dimension_mismatch",
+            "endpoint_error",
+        }:
+            current_mode_name, sample_mode = "lexical_fallback", "lexical"
+        else:
+            current_mode_name, sample_mode = "unknown", ""
+        current_rows = [
+            row
+            for row in rows
+            if sample_mode and str(row.get("mode") or "") == sample_mode
+        ]
+        current_latencies = [
+            float(row.get("latency_ms") or 0.0) for row in current_rows
+        ]
+        observed_modes: dict[str, int] = {}
+        for row in rows:
+            mode_name = str(row.get("mode") or "")
+            observed_modes[mode_name] = observed_modes.get(mode_name, 0) + 1
+        current_mode = {
+            "embedding_status": raw_status,
+            "mode": current_mode_name,
+            "sample_mode": sample_mode,
+            "sample_count": len(current_rows),
+            "latency_ms_p50": round(pct_of(current_latencies, 50), 1),
+            "latency_ms_p95": round(pct_of(current_latencies, 95), 1),
+            "cold_samples": sum(
+                1 for row in current_rows if int(row.get("cold") or 0) != 0
+            ),
+            "warm_samples": sum(
+                1 for row in current_rows if int(row.get("cold") or 0) == 0
+            ),
+            "observed_mode_counts": observed_modes,
+            "historical_fallback_rate": result["embedding_fallback_rate"],
+            "historical_fallback_rate_label": "historical",
+            "historical_fallback_rate_note": (
+                "historical lexical share across retained recall_metrics "
+                "rows in this window; includes earlier modes and is not a "
+                "current-mode fallback rate"
+            ),
+        }
         return {
             **result,
+            "current_mode": current_mode,
             "stale_active_facts": stale,
             "open_conflicts": open_fact_conflicts,
             "open_conflicts_truncated": open_conflicts_truncated,
@@ -4345,6 +4440,140 @@ class MemoryStore:
             "scope_filter": (
                 None if all_scopes and scope_ids is None else list(scope_ids or [])
             ),
+        }
+
+    def drift_audit(
+        self,
+        *,
+        plugin_version: str = "",
+        schema_version: int | None = None,
+    ) -> dict[str, Any]:
+        """Read-only scan for version/schema claims in active facts and pending observations."""
+
+        now = utc_now()
+        schema_ref = int(
+            SCHEMA_VERSION if schema_version is None else schema_version
+        )
+        with self._lock:
+            fact_rows = [
+                dict(row)
+                for row in self._conn.execute(
+                    "SELECT f.id, f.category, f.scope_id, f.source, "
+                    "f.created_at, f.text, f.keywords FROM facts f WHERE "
+                    f"{_active_fact_sql('f')} AND f.superseded_by IS NULL "
+                    "ORDER BY f.id",
+                    (now,),
+                ).fetchall()
+            ]
+            observation_rows = [
+                dict(row)
+                for row in self._conn.execute(
+                    "SELECT id, status, type, scope_id, created_at, text "
+                    "FROM observations WHERE status IN ('candidate', 'pending') "
+                    "ORDER BY id"
+                ).fetchall()
+            ]
+
+        def build_section(rows: list[dict[str, Any]]) -> dict[str, Any]:
+            claims: list[dict[str, Any]] = []
+            group_map: dict[str, dict[str, Any]] = {}
+            for row in rows:
+                text = str(row.get("text") or "")
+                keywords = str(row.get("keywords") or "")
+                token_source = f"{text}\n{keywords}" if keywords else text
+                tokens = _extract_drift_tokens(token_source)
+                if not tokens:
+                    continue
+                row_id = int(row.get("id") or 0)
+                category = str(
+                    row.get("category") or row.get("type") or ""
+                )
+                claim = {
+                    "id": row_id,
+                    "observation_id": row_id if "status" in row else None,
+                    "category": category,
+                    "type": str(row.get("type") or ""),
+                    "status": str(row.get("status") or ""),
+                    "scope_id": str(row.get("scope_id") or ""),
+                    "source": str(row.get("source") or ""),
+                    "created_at": str(row.get("created_at") or ""),
+                    "tokens": [token for token, _ in tokens],
+                    "claim": text,
+                }
+                claims.append(claim)
+                for token, kind in tokens:
+                    item = group_map.setdefault(
+                        token,
+                        {
+                            "token": token,
+                            "kind": kind,
+                            "count": 0,
+                            "ids": [],
+                            "categories": set(),
+                            "category_counts": {},
+                            "claims": [],
+                        },
+                    )
+                    item["count"] += 1
+                    item["ids"].append(row_id)
+                    item["categories"].add(category)
+                    item["category_counts"][category] = (
+                        int(item["category_counts"].get(category, 0)) + 1
+                    )
+                    item["claims"].append(
+                        {
+                            "id": row_id,
+                            "category": category,
+                            "type": str(row.get("type") or ""),
+                            "status": str(row.get("status") or ""),
+                            "claim": text,
+                        }
+                    )
+            groups: list[dict[str, Any]] = []
+            for item in group_map.values():
+                item["ids"] = sorted(set(item["ids"]))
+                item["categories"] = sorted(item["categories"])
+                item["claims"].sort(key=lambda entry: entry["id"])
+                groups.append(item)
+            groups.sort(
+                key=lambda entry: (
+                    0 if entry["kind"] == "version" else 1,
+                    entry["token"],
+                )
+            )
+            claims.sort(key=lambda entry: entry["id"])
+            return {
+                "scanned": len(rows),
+                "matched": len(claims),
+                "ids": sorted({entry["id"] for entry in claims}),
+                "claims": claims,
+                "groups": groups,
+                "token_count": len(groups),
+            }
+
+        active_section = build_section(fact_rows)
+        pending_section = build_section(observation_rows)
+        return {
+            "read_only": True,
+            "applied": False,
+            "writes": 0,
+            "reference": {
+                "plugin_version": str(plugin_version or ""),
+                "schema_version": schema_ref,
+            },
+            "active_facts": active_section,
+            "pending_observations": {
+                "statuses": ["candidate", "pending"],
+                **pending_section,
+            },
+            "scanned": active_section["scanned"],
+            "matched": active_section["matched"],
+            "ids": active_section["ids"],
+            "claims": active_section["claims"],
+            "groups": active_section["groups"],
+            "pending_ids": pending_section["ids"],
+            "pending_claims": pending_section["claims"],
+            "pending_groups": pending_section["groups"],
         }
 
     def recent_recall_metrics(
@@ -10027,6 +10256,7 @@ class ReadOnlyStore:
     find_link_between = MemoryStore.find_link_between
     revalidate_observation_conflicts = MemoryStore.revalidate_observation_conflicts
     merge_pending_observation = MemoryStore.merge_pending_observation
+    drift_audit = MemoryStore.drift_audit
     _fts_search = MemoryStore._fts_search
     feedback_summary = MemoryStore.feedback_summary
     conflict_resolutions_for_fact = MemoryStore.conflict_resolutions_for_fact
