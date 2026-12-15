@@ -24,6 +24,7 @@
   <a href="#choose-your-mode-in-10-seconds">Modes</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#pipeline">Pipeline</a> ·
+  <a href="#bounded-recall-and-maintenance">Bounded Recall</a> ·
   <a href="#cli--tui-reference">CLI &amp; TUI</a> ·
   <a href="#removing-a-session">Session Removal</a> ·
   <a href="#privacy-security--disclosure">Security</a>
@@ -209,9 +210,11 @@ flowchart LR
     J --> K[Budgeted context injection]
 ```
 
-The plugin owns no daemon and no background service. Hooks call it in-process;
-all durable state is one SQLite file with WAL and `0600` permissions. Optional
-embeddings are external HTTP calls only when you configure them.
+The plugin owns no separate daemon or external scheduler. Hooks call it
+in-process, and bounded maintenance jobs (dream, consolidation, evolution,
+summaries, and retention) run on an in-process job worker started by the
+provider. All durable state is one SQLite file with WAL and `0600` permissions.
+Optional embeddings are external HTTP calls only when you configure them.
 
 ### Pipeline
 
@@ -297,6 +300,68 @@ writes stay isolated by default. Promote a useful scoped fact with
 `hermes local-memory promote-scope <fact-id> --to global` (or `project:<slug>`);
 provenance stays in `fact_history`.
 
+## Bounded Recall and Maintenance
+
+### Related links on explicit search
+
+Explicit search can attach a bounded set of linked facts without changing the
+default payload. Pass `related_limit` (0–5; default 0) to the
+`local_memory_search` tool or `--related N` to `hermes local-memory search`.
+Each hit may include up to N `related` entries with `direction`
+(`outgoing`/`incoming`), `relation`, the neighbor's `id`, and a short `text`
+snippet. Links stay within same-owner, same-scope visibility and respect active
+link and temporal filters. The default `0` omits the field entirely, values are
+clamped to 0–5, and automatic prefetch never injects related links.
+
+### Count-or-time maintenance triggers
+
+The provider runs two maintenance jobs through its in-process job worker:
+`dream` (offline Zettelkasten link synthesis) and `consolidate` (Dream-lite
+merge, contradiction, and representation maintenance). At provider
+initialization, a count-or-time trigger wakes each job without duplicating an
+already queued one:
+
+| Key | Default | Trigger |
+|---|---:|---|
+| `dream_trigger_pending_facts` | `25` | New active facts since the last successful dream run |
+| `dream_interval_hours` | `24` | Time fallback when the count trigger does not fire |
+| `consolidation_trigger_pending_observations` | `50` | New candidate observations since the last successful consolidation run |
+| `consolidation_interval_hours` | `24` | Time fallback when the count trigger does not fire |
+
+Reaching the count threshold queues the job immediately. With a positive
+threshold, the interval path stays idle when nothing new is pending; set the
+threshold to `0` to restore interval-only scheduling. A failed consolidation
+retries on the next interval even when nothing new is pending. Background runs
+record `trigger_reason` (`count` or `interval`) in the job payload and stage
+details, and `hermes local-memory status --json` and `health --json` expose the
+latest value under `pipeline_runs.by_kind.<kind>.last_trigger_reason`.
+
+### Bounded dream recall and observability
+
+Each fact processed by `dream` recalls same-owner, same-scope peers through
+FTS5 lexical recall, capped per fact by `dream_candidate_limit` (default
+`200`). A value of `0`, an unavailable FTS5 index, or a fact with no searchable
+terms falls back to the deterministic full active-peer scan. Existing
+active-status, scope/owner isolation, pinned, negation, similarity, link-weight,
+degree-cap, conflict, and duplicate guards still apply on both paths, and no
+schema migration is required.
+
+```bash
+hermes local-memory dream --dry-run
+hermes local-memory dream --dry-run --json
+```
+
+`dream` defaults to a read-only dry run that reports proposed links, conflicts,
+duplicates, and stale candidates without writing to the database (no links,
+Pending rows, cursor, or stage row). `--apply` commits the plan and advances
+the cursor; `--full` scans all active facts instead of only facts after the
+cursor. The human and `--json` outputs include `candidates_scanned` (peer
+candidates evaluated) and the boolean `full_scan`; applied and background runs
+persist the same metrics in `StageReport` details and
+`pipeline_runs.details`.
+
+Full option tables live in [docs/configuration.md](docs/configuration.md).
+
 ## Inspectable by Design
 
 The TUI and trace output are generated headlessly from a seeded demo database
@@ -318,13 +383,15 @@ using the real widgets and rendering paths.
 | `stats [--json]` | Storage/schema sizes, memory breakdown, scopes, embedding coverage, feedback, top-recalled facts, and read-only health invariants. |
 | `compact [--dry-run] [--vacuum] [--json]` | Remove orphan embeddings, optimize FTS5, checkpoint WAL, `PRAGMA optimize`, optional `VACUUM`. |
 | `maintain [--jobs] [--events] [--provenance] [--observations] [--links-backfill] [--limit N] [--drift-audit] [--dry-run] [--yes] [--json]` | Preview (default) or apply explicit retention/cleanup: prune finished jobs, prune old/overflow events with summaries preserved, clear provenance refs whose target row was purged, revalidate pending observation conflict annotations (clearing only stale targets), backfill FTS-only evolution links idempotently, and run the read-only version/schema drift audit. |
+| `dream [--dry-run\|--apply] [--full] [--json]` | Deterministic offline Zettelkasten pass: propose/apply links, queue conflict and duplicate audits, and report stale candidates. The default dry run is read-only; results and applied stage details report `candidates_scanned` and `full_scan`. |
+| `consolidate [--dry-run]` | Run Dream-lite consolidation: merge near-duplicates, queue contradiction audits, optionally decay, and refresh the peer representation. |
 | `session list\|show\|purge` | List/inspect archived sessions. `purge` is a read-only dry run by default; `--yes` performs the hard delete, `--include-facts` also removes facts sourced from or referenced by the session, and `--json` reports counts for every affected table. |
 | `trace <query> [--json]` | Per-channel score breakdown, gate decisions, fallback/embedding status. |
 | `preview [query] [--scope SCOPE] [--budget CHARS] [--session ID] [--historical] [--json] [--raw]` | Read-only, terminal-width-aware preview of the exact next-turn prefetch block plus per-section budget bars, historical-gate, active/retired, exclusion and omission diagnostics. Empty query previews the baseline profile + pinned rules. `--raw` prints the verbatim block exactly as sent to the LLM. |
 | `quality [--json]` | Recall quality metrics, current-mode sample/latency/cold-warm metrics, historical fallback rate, feedback counts, fact-level open conflicts, and pending observation conflicts. |
 | `review [--json]` | Read-only Review Center queue: pending observations/lessons, conflict pairs, harmful feedback, and stale facts. `--merge ITEM_ID --text-file PATH` previews (default) or, with `--yes`, atomically merges a pending observation into one new fact that supersedes its target; actor `cli-review`. |
 | `backup [--force] [--list] [--verify [FILE]] [--restore FILE] [--to PATH\|--replace] [--dry-run] [--yes]` | Create, list, verify, or restore a checksum-verified SQLite backup. Restore is a dry run by default; `--replace` needs `--yes` and a verified pre-restore safety backup. |
-| `search <query> [--json]` | FTS5 lexical search, plus semantic recall when enabled, with scopes, temporal filters, and evidence metadata. |
+| `search <query> [--related N] [--json]` | FTS5 lexical search, plus semantic recall when enabled, with scopes, temporal filters, and evidence metadata. `--related N` attaches 0–5 bounded linked facts per hit (opt-in; default 0). |
 | `export [--format jsonl\|markdown] [--output PATH] [--redact-secrets] [--redact-pii]` | Deterministic 0600 export for Git/dotfiles sync. `--redact-pii` masks personal identifiers in export output and logs only, never in the database. |
 | `import PATH [--dry-run] [--conflict-policy POLICY]` | Idempotent JSONL import with explicit conflict policy (`skip`, `stage`, `overwrite`; default `stage`). |
 | `tui` | 7-tab terminal UI: Review, Facts, Sessions, Pending, Health, Trash, Context Preview. |
