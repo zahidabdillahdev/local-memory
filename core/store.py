@@ -577,6 +577,19 @@ def _link_temporal_predicate(
     return (" AND " + " AND ".join(clauses)) if clauses else "", params
 
 
+_RELATED_SNIPPET_CHARS = 160
+
+
+def _related_snippet(text: Any, *, limit: int = _RELATED_SNIPPET_CHARS) -> str:
+    """Collapse whitespace and trim a related-fact snippet for tool output."""
+
+    clean = " ".join(str(text or "").split())
+    limit = max(16, int(limit))
+    if len(clean) <= limit:
+        return clean
+    return clean[: limit - 3].rstrip() + "..."
+
+
 def normalize_temporal_time(value: Any, *, date_end: bool = False) -> str:
     """Normalize RFC3339/ISO-8601 or YYYY-MM-DD to a UTC second string."""
 
@@ -6841,6 +6854,81 @@ class MemoryStore:
             row = self._conn.execute(sql, tuple(params)).fetchone()
         return int(row["n"]) if row is not None else 0
 
+    def count_active_facts_after(
+        self,
+        fact_id: int = 0,
+        *,
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
+    ) -> int:
+        """Count active facts above the dream watermark (indexed id range).
+
+        ``fact_id`` is the id watermark of the last successful dream pass
+        (:meth:`dream_cursor`). Fact ids are monotonic, so ``id > watermark``
+        is exactly the window a new dream run could process, and the predicate
+        uses the primary-key index instead of scanning ``created_at``.
+        """
+
+        sql = "SELECT COUNT(*) AS n FROM facts f WHERE f.id > ?"
+        params: list[Any] = [max(0, int(fact_id))]
+        visibility_sql, visibility_params = _fact_visibility_predicate("f")
+        sql += visibility_sql
+        params.extend(visibility_params)
+        if peer_id:
+            sql += " AND f.peer_id = ?"
+            params.append(str(peer_id))
+        if workspace_id:
+            sql += " AND f.workspace_id = ?"
+            params.append(str(workspace_id))
+        scope_sql, scope_params = _scope_predicate(
+            "f.scope_id",
+            scope_id=scope_id,
+            scope_ids=scope_ids,
+            all_scopes=all_scopes,
+        )
+        sql += scope_sql
+        params.extend(scope_params)
+        with self._lock:
+            row = self._conn.execute(sql, tuple(params)).fetchone()
+        return int(row["n"]) if row is not None else 0
+
+    def count_pending_observations_since(
+        self,
+        since: str = "",
+        *,
+        peer_id: str = "",
+        workspace_id: str = "",
+    ) -> int:
+        """Count candidate observations newer than ``since`` (indexed range).
+
+        ``since`` is the start of the last successful consolidation run; an
+        empty or unparseable value counts every pending observation. The
+        ``(status, created_at)`` index keeps this a range scan.
+        """
+
+        sql = "SELECT COUNT(*) AS n FROM observations WHERE status = 'candidate'"
+        params: list[Any] = []
+        if since:
+            try:
+                cutoff = normalize_temporal_time(since)
+            except ValueError:
+                cutoff = ""
+            if cutoff:
+                sql += " AND created_at > ?"
+                params.append(cutoff)
+        if peer_id:
+            sql += " AND peer_id = ?"
+            params.append(str(peer_id))
+        if workspace_id:
+            sql += " AND workspace_id = ?"
+            params.append(str(workspace_id))
+        with self._lock:
+            row = self._conn.execute(sql, tuple(params)).fetchone()
+        return int(row["n"]) if row is not None else 0
+
     def list_trashed_facts(
         self,
         *,
@@ -7712,6 +7800,167 @@ class MemoryStore:
             result.append(item)
         return result
 
+    def related_links_for_facts(
+        self,
+        fact_ids: Sequence[int],
+        *,
+        limit_per_fact: int = 3,
+        include_inactive: bool = False,
+        as_of: str = "",
+        belief_as_of: str = "",
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
+        snippet_chars: int = _RELATED_SNIPPET_CHARS,
+    ) -> dict[int, list[dict[str, Any]]]:
+        """Return compact active-link neighbours for several facts in one pass.
+
+        Batched counterpart of :meth:`get_fact_links` used to render ``related``
+        entries on search hits without one query per hit. It applies the same
+        active-link temporal semantics, owner equality, scope filter, and fact
+        visibility rules, and returns at most ``limit_per_fact`` links per fact
+        (max 5), de-duplicated by neighbour id and ordered by link weight. Each
+        entry carries ``direction`` (``outgoing``/``incoming`` from the hit's
+        perspective), ``relation``, the neighbour ``id``, and a short ``text``
+        snippet.
+        """
+
+        ids: list[int] = []
+        seen_ids: set[int] = set()
+        for raw in fact_ids:
+            try:
+                value = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if value <= 0 or value in seen_ids:
+                continue
+            seen_ids.add(value)
+            ids.append(value)
+        if not ids:
+            return {}
+        try:
+            cap = max(1, min(5, int(limit_per_fact)))
+        except (TypeError, ValueError):
+            cap = 3
+        as_of = normalize_temporal_time(as_of, date_end=True) if as_of else ""
+        belief_as_of = (
+            normalize_temporal_time(belief_as_of, date_end=True)
+            if belief_as_of
+            else ""
+        )
+        placeholders = ",".join("?" for _ in ids)
+        sql = (
+            "SELECT l.* FROM fact_links l "
+            f"WHERE (l.source_fact_id IN ({placeholders}) "
+            f"OR l.target_fact_id IN ({placeholders}))"
+        )
+        params: list[Any] = [*ids, *ids]
+        link_sql, link_params = _link_temporal_predicate(
+            "l",
+            include_inactive=include_inactive,
+            as_of=as_of,
+            belief_as_of=belief_as_of,
+        )
+        sql += link_sql
+        params.extend(link_params)
+        if peer_id:
+            sql += " AND l.peer_id = ?"
+            params.append(str(peer_id))
+        if workspace_id:
+            sql += " AND l.workspace_id = ?"
+            params.append(str(workspace_id))
+        scope_sql, scope_params = _scope_predicate(
+            "l.scope_id",
+            scope_id=scope_id,
+            scope_ids=scope_ids,
+            all_scopes=all_scopes,
+        )
+        sql += scope_sql
+        params.extend(scope_params)
+        sql += " ORDER BY l.weight DESC, l.id DESC LIMIT ?"
+        row_limit = max(100, min(2000, len(ids) * (cap * 4 + 4)))
+        params.append(row_limit)
+        with self._lock:
+            links = self._conn.execute(sql, tuple(params)).fetchall()
+            if not links:
+                return {}
+            endpoint_ids = {
+                int(row["source_fact_id"]) for row in links
+            } | {int(row["target_fact_id"]) for row in links}
+            endpoint_placeholders = ",".join("?" for _ in endpoint_ids)
+            endpoint_rows = {
+                int(row["id"]): dict(row)
+                for row in self._conn.execute(
+                    f"SELECT id, peer_id, workspace_id, scope_id FROM facts "
+                    f"WHERE id IN ({endpoint_placeholders})",
+                    tuple(endpoint_ids),
+                ).fetchall()
+            }
+            visibility_sql, visibility_params = _fact_visibility_predicate(
+                "facts",
+                as_of=as_of,
+                belief_as_of=belief_as_of,
+            )
+            neighbor_rows = self._conn.execute(
+                f"SELECT facts.id, facts.text FROM facts WHERE "
+                f"facts.id IN ({endpoint_placeholders}){visibility_sql} "
+                f"AND facts.superseded_by IS NULL",
+                tuple(endpoint_ids) + tuple(visibility_params),
+            ).fetchall()
+            neighbors = {
+                int(row["id"]): str(row["text"] or "")
+                for row in neighbor_rows
+            }
+        owners: dict[int, tuple[str, str, str]] = {
+            int(fid): (
+                str(row["peer_id"] or "local-user"),
+                str(row["workspace_id"] or "hermes"),
+                str(row["scope_id"] or ""),
+            )
+            for fid, row in endpoint_rows.items()
+        }
+        result: dict[int, list[dict[str, Any]]] = {}
+        for row in links:
+            source = int(row["source_fact_id"])
+            target = int(row["target_fact_id"])
+            if source == target:
+                continue
+            source_owner = owners.get(source)
+            target_owner = owners.get(target)
+            if source_owner is None or target_owner is None:
+                continue
+            link_owner = (
+                str(row["peer_id"] or "local-user"),
+                str(row["workspace_id"] or "hermes"),
+                str(row["scope_id"] or ""),
+            )
+            if link_owner != source_owner or link_owner != target_owner:
+                continue
+            for owner_id, neighbor_id in ((source, target), (target, source)):
+                if owner_id not in seen_ids or neighbor_id not in neighbors:
+                    continue
+                bucket = result.setdefault(owner_id, [])
+                if len(bucket) >= cap:
+                    continue
+                if any(item["id"] == neighbor_id for item in bucket):
+                    continue
+                bucket.append(
+                    {
+                        "direction": (
+                            "outgoing" if owner_id == source else "incoming"
+                        ),
+                        "relation": str(row["relation"] or ""),
+                        "id": neighbor_id,
+                        "text": _related_snippet(
+                            neighbors.get(neighbor_id),
+                            limit=snippet_chars,
+                        ),
+                    }
+                )
+        return result
+
     def active_link_degree(self, fact_id: int) -> int:
         with self._lock:
             return int(
@@ -8171,6 +8420,7 @@ class MemoryStore:
                 {
                     "last_status": "",
                     "last_reason": "",
+                    "last_trigger_reason": "",
                     "last_at": "",
                     "completed": 0,
                     "skipped": 0,
@@ -8182,6 +8432,11 @@ class MemoryStore:
                 item["last_status"] = str(run.get("status") or "")
                 item["last_reason"] = str(run.get("reason") or "")
                 item["last_at"] = str(run.get("created_at") or "")
+                details = run.get("details")
+                if isinstance(details, dict):
+                    item["last_trigger_reason"] = str(
+                        details.get("trigger_reason") or ""
+                    )
             status = str(run.get("status") or "")
             if status in item:
                 item[status] += 1

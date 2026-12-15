@@ -356,6 +356,31 @@ If an older cross-session fact is refined or mitigated, a bounded
 `refresh_summary` job rebuilds that session's extractive summary — no LLM or
 network call is involved.
 
+### Maintenance triggers
+
+The background `dream` and `consolidate` jobs are woken by a count-or-time
+trigger evaluated when the provider initializes. A pending-job check runs
+first, so an already queued job is never duplicated.
+
+| Key | Default | Description |
+|---|---:|---|
+| `dream_interval_hours` | `24` | Dream cadence when the count trigger does not fire |
+| `dream_trigger_pending_facts` | `25` | Enqueue dream early once this many active facts are new since the last successful dream run; `0` disables the count trigger |
+| `consolidation_interval_hours` | `24` | Consolidation cadence when the count trigger does not fire |
+| `consolidation_trigger_pending_observations` | `50` | Enqueue consolidation early once this many candidate observations are new since the last successful consolidation run; `0` disables the count trigger |
+
+The count is computed from the last successful run: dream compares active
+facts against its id cursor (the indexed primary-key watermark of the last
+pass), and consolidation compares candidate observations against the last
+successful run's start time. When a count trigger is enabled, the interval
+path stays idle if nothing new is pending, so an idle profile does not wake
+either job. Setting a threshold to `0` restores the interval-only schedule
+(the pre-1.3 behavior) without the idle skip. A previously failed
+consolidation run is retried on the next interval even with nothing new
+pending. `hermes local-memory status --json` and
+`hermes local-memory health --json` expose the latest reason under
+`pipeline_runs.by_kind.<kind>.last_trigger_reason` (`count` or `interval`).
+
 ## Capture, retention, and backups
 
 | Key | Default | Description |

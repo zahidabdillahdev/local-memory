@@ -311,6 +311,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Phase 2B: deterministic Dream-lite.
     "consolidation_enabled": True,
     "consolidation_interval_hours": 24,
+    "consolidation_trigger_pending_observations": 50,
     # v1.18 Zettelkasten links and offline dreaming.
     "zettelkasten_expand": True,
     "zettelkasten_max_neighbors": 2,
@@ -332,6 +333,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "associative_max_edges": 200,
     "dream_enabled": True,
     "dream_interval_hours": 24,
+    "dream_trigger_pending_facts": 25,
     "dream_max_facts_per_run": 200,
     "consolidation_merge_similarity": 0.84,
     "consolidation_contradiction_similarity": 0.72,
@@ -809,6 +811,22 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
         )
     except (TypeError, ValueError):
         result["consolidation_interval_hours"] = 24.0
+    try:
+        result["consolidation_trigger_pending_observations"] = max(
+            0,
+            min(
+                10000,
+                int(
+                    float(
+                        config.get(
+                            "consolidation_trigger_pending_observations", 50
+                        )
+                    )
+                ),
+            ),
+        )
+    except (TypeError, ValueError):
+        result["consolidation_trigger_pending_observations"] = 50
     for key, default in (
         ("consolidation_merge_similarity", 0.84),
         ("consolidation_contradiction_similarity", 0.72),
@@ -897,6 +915,16 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
         )
     except (TypeError, ValueError):
         result["dream_max_facts_per_run"] = 200
+    try:
+        result["dream_trigger_pending_facts"] = max(
+            0,
+            min(
+                10000,
+                int(float(config.get("dream_trigger_pending_facts", 25))),
+            ),
+        )
+    except (TypeError, ValueError):
+        result["dream_trigger_pending_facts"] = 25
     result["representation_enabled"] = _coerce_bool(
         config.get("representation_enabled"), True
     )

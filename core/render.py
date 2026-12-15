@@ -374,6 +374,16 @@ def print_search(
                 f"{row.get('category', 'general')} "
                 f"score={_score(row)}: {row.get('text', '')}"
             )
+            for link in row.get("related") or []:
+                arrow = (
+                    "->"
+                    if str(link.get("direction") or "") == "outgoing"
+                    else "<-"
+                )
+                lines.append(
+                    f"      {arrow} [{link.get('id')}] "
+                    f"{link.get('relation')}: {link.get('text', '')}"
+                )
             if verbose:
                 lines.append(
                     f"      source={row.get('source')} "
@@ -391,11 +401,26 @@ def print_search(
     table.add_column("Fact", overflow="fold", ratio=1)
     table.add_column("Score", justify="right", no_wrap=True)
     for row in rows:
+        fact_text = (
+            _temporal_badge(row)
+            + _outcome_badge(row)
+            + str(row.get("text", ""))
+        )
+        for link in row.get("related") or []:
+            arrow = (
+                "↳"
+                if str(link.get("direction") or "") == "outgoing"
+                else "↰"
+            )
+            fact_text += (
+                f"\n{arrow} [{link.get('id')}] {link.get('relation')}: "
+                f"{link.get('text', '')}"
+            )
         table.add_row(
             str(row.get("id", "")),
             str(row.get("category", "general")),
             str(row.get("scope_id") or "Global"),
-            Text(_temporal_badge(row) + _outcome_badge(row) + str(row.get("text", ""))),
+            Text(fact_text),
             _score(row),
         )
     console = _console(file)

@@ -801,6 +801,61 @@ class LocalMemoryProvider(MemoryProvider):
         except Exception as exc:
             logger.warning("local-memory: embedding backfill failed: %s", exc)
 
+    def _maintenance_trigger_reason(
+        self,
+        *,
+        pending: int,
+        threshold: int,
+        interval_hours: float,
+        last_run_at: str,
+        force_interval: bool = False,
+    ) -> str:
+        """Return ``"count"``, ``"interval"``, or ``""`` for a maintenance job.
+
+        Count-or-time semantics: crossing the pending threshold wakes the job
+        immediately; otherwise the configured interval decides, but a
+        threshold-enabled job stays idle when there is nothing new to process.
+        A threshold of 0 keeps the legacy interval-only schedule (no idle
+        skip). ``force_interval`` retries a previously failed run even when
+        nothing new is pending.
+        """
+
+        try:
+            pending = max(0, int(pending))
+        except (TypeError, ValueError):
+            pending = 0
+        try:
+            threshold = max(0, int(threshold))
+        except (TypeError, ValueError):
+            threshold = 0
+
+        if threshold > 0 and pending >= threshold:
+            return "count"
+
+        interval_elapsed = False
+        if not last_run_at:
+            interval_elapsed = True
+        else:
+            try:
+                value = datetime.fromisoformat(
+                    str(last_run_at).replace("Z", "+00:00")
+                )
+                if value.tzinfo is None:
+                    value = value.replace(tzinfo=timezone.utc)
+                age_hours = (
+                    datetime.now(timezone.utc) - value
+                ).total_seconds() / 3600.0
+                interval_elapsed = age_hours >= max(
+                    0.0, float(interval_hours)
+                )
+            except (TypeError, ValueError, OverflowError):
+                interval_elapsed = True
+        if not interval_elapsed:
+            return ""
+        if threshold > 0 and pending <= 0 and not force_interval:
+            return ""
+        return "interval"
+
     def _maybe_enqueue_consolidation(self) -> None:
         if not self._store or not self._config.get("consolidation_enabled", True):
             return
@@ -809,21 +864,50 @@ class LocalMemoryProvider(MemoryProvider):
         last = self._store.latest_consolidation_run(
             peer_id=self._peer_id, workspace_id=self._workspace_id
         )
-        if last is not None and str(last.get("status") or "") != "failed":
-            stamp = str(last.get("started_at") or last.get("finished_at") or "")
-            try:
-                value = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-                if value.tzinfo is None:
-                    value = value.replace(tzinfo=timezone.utc)
-                age_hours = (
-                    datetime.now(timezone.utc) - value
-                ).total_seconds() / 3600.0
-                if age_hours < float(
-                    self._config.get("consolidation_interval_hours", 24)
-                ):
-                    return
-            except (TypeError, ValueError, OverflowError):
-                pass
+        last_status = str((last or {}).get("status") or "")
+        last_run_at = ""
+        if last is not None and last_status != "failed":
+            last_run_at = str(
+                last.get("started_at") or last.get("finished_at") or ""
+            )
+        try:
+            pending = self._store.count_pending_observations_since(
+                last_run_at,
+                peer_id=self._peer_id,
+                workspace_id=self._workspace_id,
+            )
+        except Exception:
+            logger.debug(
+                "local-memory: pending observation count failed",
+                exc_info=True,
+            )
+            pending = 0
+        try:
+            threshold = max(
+                0,
+                int(
+                    self._config.get(
+                        "consolidation_trigger_pending_observations", 50
+                    )
+                ),
+            )
+        except (TypeError, ValueError):
+            threshold = 50
+        try:
+            interval_hours = float(
+                self._config.get("consolidation_interval_hours", 24)
+            )
+        except (TypeError, ValueError):
+            interval_hours = 24.0
+        reason = self._maintenance_trigger_reason(
+            pending=pending,
+            threshold=threshold,
+            interval_hours=interval_hours,
+            last_run_at=last_run_at,
+            force_interval=last_status == "failed",
+        )
+        if not reason:
+            return
         try:
             self._store.enqueue_job(
                 "consolidate",
@@ -831,6 +915,8 @@ class LocalMemoryProvider(MemoryProvider):
                     "peer_id": self._peer_id,
                     "workspace_id": self._workspace_id,
                     "scope_id": self._event_scope(),
+                    "trigger_reason": reason,
+                    "trigger_pending": pending,
                 },
             )
         except Exception as exc:
@@ -841,21 +927,42 @@ class LocalMemoryProvider(MemoryProvider):
             return
         if self._store.has_pending_job("dream"):
             return
-        last = self._store.get_meta("dream_last_run_at", "")
-        if last:
-            try:
-                value = datetime.fromisoformat(last.replace("Z", "+00:00"))
-                if value.tzinfo is None:
-                    value = value.replace(tzinfo=timezone.utc)
-                age_hours = (
-                    datetime.now(timezone.utc) - value
-                ).total_seconds() / 3600.0
-                if age_hours < float(
-                    self._config.get("dream_interval_hours", 24)
-                ):
-                    return
-            except (TypeError, ValueError, OverflowError):
-                pass
+        last_run_at = self._store.get_meta("dream_last_run_at", "")
+        scope = normalize_scope_id(self._event_scope())
+        try:
+            pending = self._store.count_active_facts_after(
+                self._store.dream_cursor(),
+                peer_id=self._peer_id,
+                workspace_id=self._workspace_id,
+                scope_ids=[scope],
+            )
+        except Exception:
+            logger.debug(
+                "local-memory: pending dream fact count failed",
+                exc_info=True,
+            )
+            pending = 0
+        try:
+            threshold = max(
+                0,
+                int(self._config.get("dream_trigger_pending_facts", 25)),
+            )
+        except (TypeError, ValueError):
+            threshold = 25
+        try:
+            interval_hours = float(
+                self._config.get("dream_interval_hours", 24)
+            )
+        except (TypeError, ValueError):
+            interval_hours = 24.0
+        reason = self._maintenance_trigger_reason(
+            pending=pending,
+            threshold=threshold,
+            interval_hours=interval_hours,
+            last_run_at=last_run_at,
+        )
+        if not reason:
+            return
         try:
             self._store.enqueue_job(
                 "dream",
@@ -863,6 +970,8 @@ class LocalMemoryProvider(MemoryProvider):
                     "peer_id": self._peer_id,
                     "workspace_id": self._workspace_id,
                     "scope_id": self._event_scope(),
+                    "trigger_reason": reason,
+                    "trigger_pending": pending,
                 },
             )
         except Exception as exc:
@@ -894,7 +1003,9 @@ class LocalMemoryProvider(MemoryProvider):
         record_stage(
             store,
             stage_from_dream(
-                result, (time.perf_counter() - started) * 1000.0
+                result,
+                (time.perf_counter() - started) * 1000.0,
+                trigger_reason=str(payload.get("trigger_reason") or ""),
             ),
         )
         logger.info(
@@ -1033,7 +1144,9 @@ class LocalMemoryProvider(MemoryProvider):
         record_stage(
             store,
             stage_from_consolidation(
-                result, (time.perf_counter() - started) * 1000.0
+                result,
+                (time.perf_counter() - started) * 1000.0,
+                trigger_reason=str(payload.get("trigger_reason") or ""),
             ),
         )
         logger.info(
@@ -1368,6 +1481,45 @@ class LocalMemoryProvider(MemoryProvider):
                 if added >= max_neighbors:
                     return expanded
         return expanded
+
+    def _related_links_for_rows(
+        self,
+        rows: list[dict[str, Any]],
+        *,
+        limit: int,
+        read_scope: dict[str, Any],
+        as_of: str = "",
+        belief_as_of: str = "",
+    ) -> dict[int, list[dict[str, Any]]]:
+        """Batched active-link neighbours for explicit search results.
+
+        ``related_limit`` is opt-in and only used by explicit search calls;
+        automatic prefetch never renders related links.
+        """
+
+        if self._store is None:
+            return {}
+        fact_ids: list[int] = []
+        for row in rows:
+            try:
+                fact_ids.append(int(row.get("id") or 0))
+            except (TypeError, ValueError):
+                continue
+        try:
+            return self._store.related_links_for_facts(
+                fact_ids,
+                limit_per_fact=max(1, min(5, int(limit))),
+                peer_id=self._peer_id,
+                workspace_id=self._workspace_id,
+                **read_scope,
+                as_of=as_of,
+                belief_as_of=belief_as_of,
+            )
+        except Exception:
+            logger.debug(
+                "local-memory: related link lookup failed", exc_info=True
+            )
+            return {}
 
     def _write_scope(
         self,
@@ -4234,6 +4386,17 @@ class LocalMemoryProvider(MemoryProvider):
                             "description": "Include superseded facts for past-state questions.",
                             "default": False,
                         },
+                        "related_limit": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 5,
+                            "default": 0,
+                            "description": (
+                                "Attach up to N related fact links per result "
+                                "(0 disables; max 5). Related entries carry "
+                                "direction, relation, fact id, and a short snippet."
+                            ),
+                        },
                         "as_of": {
                             "type": "string",
                             "description": (
@@ -5168,6 +5331,11 @@ class LocalMemoryProvider(MemoryProvider):
         except (TypeError, ValueError):
             limit = 5
         limit = max(1, min(20, limit))
+        try:
+            related_limit = int(args.get("related_limit", 0) or 0)
+        except (TypeError, ValueError):
+            related_limit = 0
+        related_limit = max(0, min(5, related_limit))
         category = args.get("category") or None
         read_scope = self._read_scope_kwargs(
             all_scopes=bool(args.get("all_scopes", False)),
@@ -5273,6 +5441,16 @@ class LocalMemoryProvider(MemoryProvider):
                 passed=len(rows),
                 rows=rows,
             )
+        if related_limit and rows:
+            related = self._related_links_for_rows(
+                rows,
+                limit=related_limit,
+                read_scope=read_scope,
+                as_of=as_of,
+                belief_as_of=belief_as_of,
+            )
+            for row in rows:
+                row["related"] = related.get(int(row.get("id") or 0), [])
         return _json(
             {
                 "ok": True,

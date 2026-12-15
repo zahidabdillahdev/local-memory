@@ -1434,6 +1434,32 @@ def _search(args: argparse.Namespace) -> int:
                 as_of=as_of,
                 belief_as_of=belief_as_of,
             )
+        related_limit = 0
+        try:
+            related_limit = max(
+                0, min(5, int(getattr(args, "related", 0) or 0))
+            )
+        except (TypeError, ValueError):
+            related_limit = 0
+        if related_limit and rows:
+            try:
+                related = store.related_links_for_facts(
+                    [int(row.get("id") or 0) for row in rows],
+                    limit_per_fact=related_limit,
+                    peer_id=args.peer,
+                    workspace_id=workspace,
+                    **scope,
+                    as_of=as_of,
+                    belief_as_of=belief_as_of,
+                )
+            except (sqlite3.Error, ValueError) as exc:
+                print(
+                    f"local-memory search: related links unavailable: {exc}",
+                    file=sys.stderr,
+                )
+                related = {}
+            for row in rows:
+                row["related"] = related.get(int(row.get("id") or 0), [])
         mode = "hybrid" if vector_scores else "lexical"
         if getattr(args, "json", False):
             print_json({"mode": mode, "count": len(rows), "results": rows})
@@ -4229,6 +4255,13 @@ def register_cli(subparser: Any) -> None:
         "--historical",
         action="store_true",
         help="include superseded facts for past-state questions",
+    )
+    search.add_argument(
+        "--related",
+        type=int,
+        default=0,
+        metavar="N",
+        help="attach up to N related fact links per hit (0-5)",
     )
     _add_temporal_args(search)
     _add_scope_args(search)

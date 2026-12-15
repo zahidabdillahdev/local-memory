@@ -19,6 +19,7 @@ class StageReport:
     stage: str
     status: str
     reason: str = ""
+    trigger_reason: str = ""
     items_in: int = 0
     items_out: int = 0
     llm_calls: int = 0
@@ -41,6 +42,7 @@ class StageReport:
             "stage": self.stage,
             "status": self.status,
             "reason": self.reason,
+            "trigger_reason": self.trigger_reason,
             "items_in": int(self.items_in),
             "items_out": int(self.items_out),
             "llm_calls": int(self.llm_calls),
@@ -59,6 +61,9 @@ class StageReport:
 def record_stage(store: Any, report: StageReport) -> StageReport:
     """Persist one report and return it with the new pipeline-run id."""
 
+    details = dict(report.details or {})
+    if report.trigger_reason:
+        details.setdefault("trigger_reason", report.trigger_reason)
     report.run_id = store.record_pipeline_run(
         kind=report.kind,
         stage=report.stage,
@@ -74,18 +79,24 @@ def record_stage(store: Any, report: StageReport) -> StageReport:
         scope_id=report.scope_id,
         workspace_id=report.workspace_id,
         peer_id=report.peer_id,
-        details=report.details,
+        details=details,
     )
     return report
 
 
-def stage_from_consolidation(result: dict[str, Any], duration_ms: float) -> StageReport:
+def stage_from_consolidation(
+    result: dict[str, Any],
+    duration_ms: float,
+    *,
+    trigger_reason: str = "",
+) -> StageReport:
     status = "dry_run" if result.get("dry_run") else "completed"
     return StageReport(
         kind="consolidate",
         stage="consolidate",
         status=status,
         reason="",
+        trigger_reason=str(trigger_reason or ""),
         items_in=int(result.get("facts_scanned") or 0),
         items_out=(
             int(result.get("merged") or 0)
@@ -109,13 +120,19 @@ def stage_from_consolidation(result: dict[str, Any], duration_ms: float) -> Stag
     )
 
 
-def stage_from_dream(result: dict[str, Any], duration_ms: float) -> StageReport:
+def stage_from_dream(
+    result: dict[str, Any],
+    duration_ms: float,
+    *,
+    trigger_reason: str = "",
+) -> StageReport:
     status = "dry_run" if result.get("mode") == "dry_run" else "completed"
     return StageReport(
         kind="dream",
         stage="dream",
         status=status,
         reason="",
+        trigger_reason=str(trigger_reason or ""),
         items_in=int(result.get("facts_scanned") or 0),
         items_out=(
             int(result.get("links_created") or 0)

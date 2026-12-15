@@ -258,11 +258,35 @@ CONFIG_SCHEMA = ProviderConfigSchema(
             group="Maintenance",
         ),
         ProviderField(
+            key="consolidation_trigger_pending_observations",
+            label="Consolidate after N pending observations",
+            kind=KIND_NUMBER,
+            default="50",
+            description=(
+                "Wake consolidation early once this many candidate observations "
+                "are new since the last successful consolidation run; 0 keeps "
+                "the interval-only schedule."
+            ),
+            group="Maintenance",
+        ),
+        ProviderField(
             key="dream_enabled",
             label="Dreaming",
             kind=KIND_BOOL,
             default="true",
             description="Offline Zettelkasten link synthesis.",
+            group="Maintenance",
+        ),
+        ProviderField(
+            key="dream_trigger_pending_facts",
+            label="Dream after N new facts",
+            kind=KIND_NUMBER,
+            default="25",
+            description=(
+                "Wake the dream job early once this many active facts are new "
+                "since the last successful dream run; 0 keeps the interval-only "
+                "schedule."
+            ),
             group="Maintenance",
         ),
         ProviderField(
