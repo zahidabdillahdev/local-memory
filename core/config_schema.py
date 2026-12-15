@@ -290,6 +290,17 @@ CONFIG_SCHEMA = ProviderConfigSchema(
             group="Maintenance",
         ),
         ProviderField(
+            key="dream_candidate_limit",
+            label="Dream candidate recall limit",
+            kind=KIND_NUMBER,
+            default="200",
+            description=(
+                "Maximum FTS5 peer candidates recalled per fact during a "
+                "dream pass; 0 falls back to the full active-fact scan."
+            ),
+            group="Maintenance",
+        ),
+        ProviderField(
             key="proactive_evolution_enabled",
             label="Proactive fact evolution",
             kind=KIND_BOOL,

@@ -90,6 +90,7 @@ _LAZY_IMPORTS: dict[str, str] = {
     "preview_local_memory": "preview",
     "preview_session_purge": "sessions",
     "print_doctor": "render",
+    "print_dream": "render",
     "print_facts": "render",
     "print_health": "render",
     "print_json": "render",
@@ -1009,7 +1010,7 @@ def _consolidate(args: argparse.Namespace) -> int:
 def _dream(args: argparse.Namespace) -> int:
     from .dream import Dreamer
     from .embeddings import EmbeddingIndex
-    from .render import print_json
+    from .render import print_dream, print_json
     from .stages import record_stage, stage_from_dream
     from .store import MemoryStore
     home = _home()
@@ -1030,13 +1031,19 @@ def _dream(args: argparse.Namespace) -> int:
             mode=mode,
             full=bool(getattr(args, "full", False)),
         )
-        record_stage(
-            store,
-            stage_from_dream(
-                result, (time.perf_counter() - started) * 1000.0
-            ),
-        )
-        print_json(result)
+        if mode == "apply":
+            record_stage(
+                store,
+                stage_from_dream(
+                    result, (time.perf_counter() - started) * 1000.0
+                ),
+            )
+        if getattr(args, "json", False):
+            print_json(result)
+        else:
+            print_dream(
+                result, verbose=bool(getattr(args, "verbose", False))
+            )
         return 0
     finally:
         if index is not None:
@@ -4169,6 +4176,7 @@ def register_cli(subparser: Any) -> None:
         help="exact scope: Global (empty), git:<repo>, or dir:<folder>",
     )
     _add_workspace_arg(dream)
+    _add_output_args(dream)
     dream.set_defaults(func=_dream)
 
     link = subs.add_parser("link", help="Create a Zettelkasten fact link")

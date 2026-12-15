@@ -335,6 +335,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "dream_interval_hours": 24,
     "dream_trigger_pending_facts": 25,
     "dream_max_facts_per_run": 200,
+    "dream_candidate_limit": 200,
     "consolidation_merge_similarity": 0.84,
     "consolidation_contradiction_similarity": 0.72,
     "consolidation_contradiction_min_token_overlap": 0.5,
@@ -915,6 +916,12 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
         )
     except (TypeError, ValueError):
         result["dream_max_facts_per_run"] = 200
+    try:
+        result["dream_candidate_limit"] = max(
+            0, min(5000, int(float(config.get("dream_candidate_limit", 200))))
+        )
+    except (TypeError, ValueError, OverflowError):
+        result["dream_candidate_limit"] = 200
     try:
         result["dream_trigger_pending_facts"] = max(
             0,

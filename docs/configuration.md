@@ -366,8 +366,20 @@ first, so an already queued job is never duplicated.
 |---|---:|---|
 | `dream_interval_hours` | `24` | Dream cadence when the count trigger does not fire |
 | `dream_trigger_pending_facts` | `25` | Enqueue dream early once this many active facts are new since the last successful dream run; `0` disables the count trigger |
+| `dream_candidate_limit` | `200` | Maximum FTS5 lexical peer candidates recalled per fact in a dream pass; `0` falls back to the full active-fact peer scan |
 | `consolidation_interval_hours` | `24` | Consolidation cadence when the count trigger does not fire |
 | `consolidation_trigger_pending_observations` | `50` | Enqueue consolidation early once this many candidate observations are new since the last successful consolidation run; `0` disables the count trigger |
+
+By default each fact processed by `dream` recalls at most
+`dream_candidate_limit` same-owner, same-scope peers through the FTS5 index
+before the existing link, contradiction, duplicate, pinned, negation, and
+degree guards are applied. Setting the limit to `0` restores the full
+active-fact peer scan. An unavailable FTS5 index (or a fact with no searchable
+terms) falls back to that full scan for the affected fact. The dream result,
+`pipeline_runs.details` from applied runs, and
+`hermes local-memory dream --dry-run` (human and `--json` output) expose
+`candidates_scanned` and `full_scan` so the two paths can be compared directly;
+dry runs remain read-only and do not persist a stage row.
 
 The count is computed from the last successful run: dream compares active
 facts against its id cursor (the indexed primary-key watermark of the last

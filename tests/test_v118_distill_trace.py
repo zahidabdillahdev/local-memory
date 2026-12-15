@@ -294,7 +294,7 @@ class StageAndConflictTests(unittest.TestCase):
             store.close()
             code, _, err = run_cli(home, "consolidate", "--dry-run")
             self.assertEqual(code, 0, err)
-            code, _, err = run_cli(home, "dream")
+            code, _, err = run_cli(home, "dream", "--apply", "--scope", "")
             self.assertEqual(code, 0, err)
             reopened = MemoryStore(home / "local_memory.db")
             try:
@@ -302,7 +302,7 @@ class StageAndConflictTests(unittest.TestCase):
                 self.assertIn("consolidate", summary)
                 self.assertIn("dream", summary)
                 self.assertEqual(summary["consolidate"]["last_status"], "dry_run")
-                self.assertEqual(summary["dream"]["last_status"], "dry_run")
+                self.assertEqual(summary["dream"]["last_status"], "completed")
             finally:
                 reopened.close()
 

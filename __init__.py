@@ -1010,7 +1010,7 @@ class LocalMemoryProvider(MemoryProvider):
         )
         logger.info(
             "local-memory: dream run=%s facts=%s links=%s reinforced=%s "
-            "pruned=%s conflicts=%s stale=%s",
+            "pruned=%s conflicts=%s stale=%s candidates=%s full_scan=%s",
             result.get("run_id"),
             result.get("facts_scanned"),
             result.get("links_created"),
@@ -1018,6 +1018,8 @@ class LocalMemoryProvider(MemoryProvider):
             result.get("links_pruned"),
             result.get("conflicts_queued"),
             result.get("stale_candidates"),
+            result.get("candidates_scanned"),
+            bool(result.get("full_scan")),
         )
 
     def _enqueue_fact_evolution(

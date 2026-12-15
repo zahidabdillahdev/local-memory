@@ -34,6 +34,8 @@ CONTRADICTION_OVERLAP = 0.50
 DUPLICATE_SIMILARITY = 0.74
 STALE_AGE_DAYS = 180
 STALE_MIN_IMPORTANCE = 0.35
+DREAM_CANDIDATE_LIMIT_DEFAULT = 200
+DREAM_CANDIDATE_LIMIT_MAX = 5000
 
 
 def _as_int(value: Any, default: int = 0) -> int:
@@ -118,6 +120,69 @@ class Dreamer:
             )
         return fact_id, peer_id, "related"
 
+    def _candidate_limit(self) -> int:
+        raw = self._config.get(
+            "dream_candidate_limit", DREAM_CANDIDATE_LIMIT_DEFAULT
+        )
+        try:
+            value = int(float(raw))
+        except (TypeError, ValueError, OverflowError):
+            value = DREAM_CANDIDATE_LIMIT_DEFAULT
+        return max(0, min(DREAM_CANDIDATE_LIMIT_MAX, value))
+
+    def _candidate_peers(
+        self,
+        fact: dict[str, Any],
+        active: list[dict[str, Any]],
+        active_by_id: dict[int, dict[str, Any]],
+        *,
+        candidate_limit: int,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Return the peer pool for one fact and whether it came from a full scan.
+
+        ``dream_candidate_limit`` bounds FTS5 lexical recall.  ``0``, a fact
+        with no searchable terms, or an unavailable FTS index falls back to the
+        historical all-active peer scan so guards and audit coverage stay
+        deterministic.
+        """
+
+        fact_id = _as_int(fact.get("id"))
+
+        def full_pool() -> list[dict[str, Any]]:
+            return [
+                peer
+                for peer in active
+                if _as_int(peer.get("id")) != fact_id
+                and not bool(peer.get("pinned"))
+            ]
+
+        if candidate_limit <= 0:
+            return full_pool(), True
+        terms = query_terms(str(fact.get("text") or ""), 16)
+        if not terms:
+            terms = query_terms(str(fact.get("keywords") or ""), 16)
+        if not terms:
+            return full_pool(), True
+        rows, fts_available = _evolution_fts_rows(
+            self._store, fact, limit=max(1, candidate_limit + 1)
+        )
+        if not fts_available:
+            return full_pool(), True
+        peers: list[dict[str, Any]] = []
+        seen: set[int] = set()
+        for row in rows:
+            peer_id = _as_int(row.get("id"))
+            if not peer_id or peer_id == fact_id or peer_id in seen:
+                continue
+            peer = active_by_id.get(peer_id)
+            if peer is None or bool(peer.get("pinned")):
+                continue
+            seen.add(peer_id)
+            peers.append(peer)
+            if len(peers) >= candidate_limit:
+                break
+        return peers, False
+
     def _pending_exists(
         self,
         text: str,
@@ -190,6 +255,7 @@ class Dreamer:
         max_facts = max(10, _as_int(self._config.get("dream_max_facts_per_run", 200), 200))
         max_degree = max(1, _as_int(self._config.get("zettelkasten_max_degree", 8), 8))
         min_weight = self._number("zettelkasten_min_weight", 0.55)
+        candidate_limit = self._candidate_limit()
         vectors = self._vectors()
         active = self._store.list_active_facts(
             peer_id=peer_id,
@@ -214,6 +280,8 @@ class Dreamer:
             "cursor_before": cursor_before,
             "cursor_after": cursor_before,
             "facts_scanned": len(candidates),
+            "candidates_scanned": 0,
+            "full_scan": candidate_limit <= 0,
             "links_created": 0,
             "links_reinforced": 0,
             "links_pruned": 0,
@@ -239,6 +307,11 @@ class Dreamer:
 
         seen_links: set[tuple[int, int, str]] = set()
         queued_pairs: set[tuple[int, int]] = set()
+        active_by_id = {
+            _as_int(fact.get("id")): fact
+            for fact in active
+            if _as_int(fact.get("id"))
+        }
         try:
             for fact in candidates:
                 fact_id = _as_int(fact.get("id"))
@@ -246,12 +319,15 @@ class Dreamer:
                     continue
                 if bool(fact.get("pinned")):
                     continue
-                peers = [
-                    peer
-                    for peer in active
-                    if _as_int(peer.get("id")) != fact_id
-                    and not bool(peer.get("pinned"))
-                ]
+                peers, full_scan = self._candidate_peers(
+                    fact,
+                    active,
+                    active_by_id,
+                    candidate_limit=candidate_limit,
+                )
+                if full_scan:
+                    plan["full_scan"] = True
+                plan["candidates_scanned"] += len(peers)
                 scored: list[tuple[float, dict[str, Any]]] = []
                 for peer in peers:
                     if _has_negation(str(fact.get("text") or "")) != _has_negation(
@@ -343,7 +419,7 @@ class Dreamer:
                         plan["links_pruned"] += len(degree.get("retired") or [])
 
                 # Pass B: conservative contradiction audit.
-                for older in active:
+                for older in peers:
                     older_id = _as_int(older.get("id"))
                     if older_id >= fact_id or older_id == fact_id:
                         continue
@@ -389,7 +465,7 @@ class Dreamer:
                         plan["conflicts_queued"] += 1
 
                 # Pass C: near-duplicate reporting and conservative queuing.
-                for older in active:
+                for older in peers:
                     older_id = _as_int(older.get("id"))
                     if older_id >= fact_id or older_id == fact_id:
                         continue

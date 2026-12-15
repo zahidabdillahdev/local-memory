@@ -607,6 +607,112 @@ def print_doctor(
         console.print(f"[bold yellow]Next step:[/] {hint}")
 
 
+def print_dream(
+    plan: dict[str, Any],
+    *,
+    verbose: bool = False,
+    file: TextIO | None = None,
+) -> None:
+    """Render a deterministic dream dry-run/apply plan for humans."""
+
+    _load_rich()
+    mode = str(plan.get("mode") or "dry_run").replace("_", " ")
+    links = list(plan.get("links") or [])
+    conflicts = list(plan.get("conflicts") or [])
+    duplicates = list(plan.get("duplicates") or [])
+    stale = list(plan.get("stale") or [])
+    summary = [
+        ("scope", str(plan.get("scope_id") or "Global")),
+        (
+            "peer",
+            f"{plan.get('peer_id') or 'local-user'} / "
+            f"{plan.get('workspace_id') or 'hermes'}",
+        ),
+        (
+            "cursor",
+            f"{plan.get('cursor_before', 0)} -> {plan.get('cursor_after', 0)}",
+        ),
+        ("facts_scanned", str(int(plan.get("facts_scanned") or 0))),
+        (
+            "candidates_scanned",
+            str(int(plan.get("candidates_scanned") or 0)),
+        ),
+        (
+            "full_scan",
+            "true" if bool(plan.get("full_scan")) else "false",
+        ),
+        (
+            "links",
+            f"{int(plan.get('links_created') or 0)} created, "
+            f"{int(plan.get('links_reinforced') or 0)} reinforced, "
+            f"{int(plan.get('links_pruned') or 0)} pruned",
+        ),
+        (
+            "conflicts",
+            f"{int(plan.get('conflicts_queued') or 0)} queued",
+        ),
+        ("duplicates", f"{len(duplicates)} reported"),
+        ("stale", str(int(plan.get("stale_candidates") or 0))),
+    ]
+    limit = 100 if verbose else 10
+    details: list[str] = []
+    for link in links[:limit]:
+        details.append(
+            f"  link #{link.get('source')} -> #{link.get('target')} "
+            f"{link.get('relation')} "
+            f"score={float(link.get('score') or 0):.4f} "
+            f"({link.get('action')})"
+        )
+    if len(links) > limit:
+        details.append(f"  ... {len(links) - limit} more links")
+    for item in conflicts[:limit]:
+        details.append(
+            f"  conflict #{item.get('fact_id')} vs "
+            f"#{item.get('conflicts_with')} "
+            f"score={float(item.get('score') or 0):.4f}"
+        )
+    if len(conflicts) > limit:
+        details.append(f"  ... {len(conflicts) - limit} more conflicts")
+    for item in duplicates[:limit]:
+        details.append(
+            f"  duplicate #{item.get('fact_id')} of "
+            f"#{item.get('duplicate_of')} "
+            f"score={float(item.get('score') or 0):.4f} "
+            f"({item.get('action')})"
+        )
+    if len(duplicates) > limit:
+        details.append(f"  ... {len(duplicates) - limit} more duplicates")
+    if verbose:
+        for item in stale[:limit]:
+            details.append(
+                f"  stale #{item.get('fact_id')} "
+                f"age={float(item.get('age_days') or 0):.1f}d "
+                f"{item.get('text', '')}"
+            )
+        if len(stale) > limit:
+            details.append(f"  ... {len(stale) - limit} more stale candidates")
+
+    title = f"local-memory dream ({mode})"
+    if not RICH_AVAILABLE:
+        lines = [title]
+        lines.extend(f"  {key:<20}{value}" for key, value in summary)
+        lines.extend(details)
+        _plain(lines, file)
+        return
+
+    table = Table.grid(padding=(0, 2))
+    table.add_column(style="bold cyan", no_wrap=True)
+    table.add_column()
+    for key, value in summary:
+        table.add_row(key, value)
+    console = _console(file)
+    console.print(
+        Panel(table, title=title, border_style="cyan", expand=False)
+    )
+    for line in details:
+        console.print(Text(line))
+
+
 def print_pending(
     rows: Sequence[dict[str, Any]],
     *,

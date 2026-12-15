@@ -649,10 +649,12 @@ class DreamCLIV118Tests(unittest.TestCase):
             )
         finally:
             store.close()
-        code, plan = self._run("dream", "--full", "--scope", SCOPE_A)
+        code, plan = self._run("dream", "--full", "--scope", SCOPE_A, "--json")
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(plan)["mode"], "dry_run")
-        code, applied = self._run("dream", "--apply", "--full", "--scope", SCOPE_A)
+        code, applied = self._run(
+            "dream", "--apply", "--full", "--scope", SCOPE_A, "--json"
+        )
         self.assertEqual(code, 0)
         self.assertGreaterEqual(json.loads(applied)["links_created"], 1)
         code, links = self._run("links", str(first["id"]), "--json")

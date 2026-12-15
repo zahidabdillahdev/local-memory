@@ -147,6 +147,10 @@ def stage_from_dream(
         workspace_id=str(result.get("workspace_id") or "hermes"),
         peer_id=str(result.get("peer_id") or "local-user"),
         details={
+            "candidates_scanned": int(
+                result.get("candidates_scanned") or 0
+            ),
+            "full_scan": bool(result.get("full_scan")),
             "links_created": int(result.get("links_created") or 0),
             "links_reinforced": int(result.get("links_reinforced") or 0),
             "links_pruned": int(result.get("links_pruned") or 0),
