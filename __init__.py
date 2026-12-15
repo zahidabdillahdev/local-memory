@@ -4195,7 +4195,8 @@ class LocalMemoryProvider(MemoryProvider):
             {
                 "name": "local_memory_search",
                 "description": (
-                    "Search distilled ACTIVE facts with hybrid FTS5 + semantic recall. "
+                    "Search distilled ACTIVE facts with FTS5 lexical search, plus "
+                    "semantic recall when enabled. "
                     "Use for preferences, projects, decisions, and constraints. For "
                     "high-level session summaries call local_memory_search_sessions; "
                     "for raw verbatim past wording call local_memory_search_events."

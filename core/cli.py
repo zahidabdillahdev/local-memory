@@ -587,13 +587,6 @@ def _quality(args: argparse.Namespace) -> int:
         scope_ids = (
             [normalize_scope_id(raw_scope)] if raw_scope is not None else None
         )
-        result = store.quality_report(
-            since=cutoff,
-            max_rows=int(config.get("recall_metrics_max_rows", 500)),
-            scope_ids=scope_ids,
-            all_scopes=scope_ids is None,
-        )
-        result["pipeline_runs"] = store.pipeline_summary(limit=20)["by_kind"]
         try:
             from .doctor import _embedding_status
         except ImportError:
@@ -601,6 +594,14 @@ def _quality(args: argparse.Namespace) -> int:
         embedding_status, embedding_details = _embedding_status(
             config, db_path=store.db_path
         )
+        result = store.quality_report(
+            since=cutoff,
+            max_rows=int(config.get("recall_metrics_max_rows", 500)),
+            scope_ids=scope_ids,
+            all_scopes=scope_ids is None,
+            embedding_status=embedding_status,
+        )
+        result["pipeline_runs"] = store.pipeline_summary(limit=20)["by_kind"]
         result["embedding_status"] = embedding_status
         result["fallback_reason"] = (
             "" if embedding_status == "ready"
@@ -629,6 +630,17 @@ def _quality(args: argparse.Namespace) -> int:
                 f"feedback_stale={result['flagged_stale_count']} "
                 f"embedding={result['embedding_status']} "
                 f"fallback={result['fallback_reason'] or '-'}"
+            )
+            current = result.get("current_mode") or {}
+            print(
+                f"current_mode={current.get('mode', 'unknown')} "
+                f"samples={current.get('sample_count', 0)} "
+                f"p50={current.get('latency_ms_p50', 0)}ms "
+                f"p95={current.get('latency_ms_p95', 0)}ms "
+                f"cold={current.get('cold_samples', 0)} "
+                f"warm={current.get('warm_samples', 0)} "
+                f"historical_fallback_rate="
+                f"{current.get('historical_fallback_rate', 0)}"
             )
         return 0
     finally:
@@ -2802,7 +2814,7 @@ def _maintain(args: argparse.Namespace) -> int:
 
     from .render import print_json
     from .sessions import SessionRecall
-    from .store import MemoryStore, SchemaVersionError
+    from .store import MemoryStore, ReadOnlyStore, SchemaVersionError
     home = _home()
     config = _config(home)
     db_path = Path(_db_path(home, config))
@@ -2811,23 +2823,29 @@ def _maintain(args: argparse.Namespace) -> int:
     do_provenance = bool(getattr(args, "provenance", False))
     do_observations = bool(getattr(args, "observations", False))
     do_links_backfill = bool(getattr(args, "links_backfill", False))
-    if not (
+    do_drift_audit = bool(getattr(args, "drift_audit", False))
+    mutating = bool(
         do_jobs
         or do_events
         or do_provenance
         or do_observations
         or do_links_backfill
+    )
+    if not (
+        mutating or do_drift_audit
     ):
         print(
             "local-memory maintain: choose --jobs, --events, --provenance, "
-            "--observations, and/or --links-backfill",
+            "--observations, --links-backfill, and/or --drift-audit",
             file=sys.stderr,
         )
         return 2
     # ``--dry-run`` is explicit and wins over ``--yes``: a caller that asked
     # for a preview must never have rows deleted, even with contradictory flags.
-    apply = bool(getattr(args, "yes", False)) and not bool(
-        getattr(args, "dry_run", False)
+    apply = (
+        bool(getattr(args, "yes", False))
+        and not bool(getattr(args, "dry_run", False))
+        and mutating
     )
     dry_run = not apply
     older_than_days = max(0, int(getattr(args, "older_than_days", 30)))
@@ -2841,16 +2859,25 @@ def _maintain(args: argparse.Namespace) -> int:
             FileNotFoundError(f"database not found: {db_path}"),
         )
     try:
-        store = MemoryStore(db_path)
+        store = MemoryStore(db_path) if mutating else ReadOnlyStore(db_path)
     except (sqlite3.Error, SchemaVersionError, OSError) as exc:
         return _storage_error(args, "local-memory maintain", exc)
     report: dict[str, Any] = {
         "ok": True,
         "dry_run": dry_run,
+        "read_only": not apply,
         "older_than_days": older_than_days,
         "actions": {},
     }
     try:
+        if do_drift_audit:
+            try:
+                from .doctor import EXPECTED_PLUGIN_VERSION
+            except ImportError:
+                from core.doctor import EXPECTED_PLUGIN_VERSION
+            report["actions"]["drift_audit"] = store.drift_audit(
+                plugin_version=EXPECTED_PLUGIN_VERSION
+            )
         if do_jobs:
             report["actions"]["jobs"] = store.prune_jobs(
                 older_than_days=older_than_days,
@@ -2894,7 +2921,32 @@ def _maintain(args: argparse.Namespace) -> int:
     if getattr(args, "json", False):
         print_json(report)
         return 0
-    print(f"local-memory maintain ({'dry-run' if dry_run else 'applied'})")
+    if not mutating and do_drift_audit:
+        print("local-memory maintain (read-only drift audit)")
+    else:
+        print(f"local-memory maintain ({'dry-run' if dry_run else 'applied'})")
+    drift = report["actions"].get("drift_audit")
+    if drift is not None:
+        active = drift.get("active_facts") or {}
+        pending = drift.get("pending_observations") or {}
+        print(
+            "  drift audit   "
+            f"{active.get('scanned', 0)} active facts scanned | "
+            f"{active.get('matched', 0)} matched | "
+            f"{active.get('token_count', 0)} token groups"
+        )
+        print(
+            "  drift pending "
+            f"{pending.get('scanned', 0)} observations scanned | "
+            f"{pending.get('matched', 0)} matched | "
+            f"{pending.get('token_count', 0)} token groups"
+        )
+        tokens = ", ".join(
+            f"{group.get('token')}({group.get('count')})"
+            for group in active.get("groups") or []
+        )
+        if tokens:
+            print(f"  drift tokens  {tokens}")
     jobs = report["actions"].get("jobs")
     if jobs is not None:
         print(
@@ -2953,8 +3005,10 @@ def _maintain(args: argparse.Namespace) -> int:
             f"{links_backfill.get('links_created', 0)} created | "
             f"{links_backfill.get('links_existing', 0)} existing"
         )
-    if dry_run:
+    if dry_run and mutating:
         print("  dry run       no rows changed; re-run with --yes to apply")
+    elif not mutating and do_drift_audit:
+        print("  read-only     no rows changed; audit has no apply path")
     return 0
 
 
@@ -3770,7 +3824,7 @@ def _add_output_args(parser: argparse.ArgumentParser) -> None:
 
 LOCAL_MEMORY_DESCRIPTION = (
     "Local-first persistent memory plugin for Hermes Agent backed by a single "
-    "SQLite file with hybrid FTS5, BYOK embeddings, knowledge graph, "
+    "SQLite file with FTS5 lexical search, optional BYOK embeddings, knowledge graph, "
     "bi-temporal recall, and a zero-LLM hot path."
 )
 
@@ -4567,6 +4621,14 @@ def register_cli(subparser: Any) -> None:
         help=(
             "backfill FTS-only lexical fact_links for active facts "
             "(idempotent; dry-run unless --yes)"
+        ),
+    )
+    maintain.add_argument(
+        "--drift-audit",
+        action="store_true",
+        help=(
+            "read-only scan of active facts and pending observations for "
+            "version/schema claims (never writes; no apply path)"
         ),
     )
     maintain.add_argument(
