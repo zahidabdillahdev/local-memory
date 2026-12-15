@@ -1674,14 +1674,21 @@ def embedding_index_coverage(
     and retired ones) plus session summaries.  Counting all embedding rows
     (including orphans and vectors for a previous model) hides the exact drift
     that a model swap creates, so the two totals are kept separate.
+
+    Semantic-off mode (``model == ""``) always reports ``coverage`` 0.0 and
+    ``coverage_status == "semantic_off"``: stored vectors belong to inactive
+    models and are reported separately as ``inactive_vectors``.  They remain in
+    the database until an explicit prune.
     """
 
     active_model = str(model or "")
     current = str(now or utc_now())
+    semantic_off = not active_model
     result: dict[str, Any] = {
         "available": False,
         "model": active_model,
         "provider": str(provider or ""),
+        "coverage_status": "semantic_off" if semantic_off else "unavailable",
         "facts_total": 0,
         "fact_vectors": 0,
         "summaries_total": 0,
@@ -1695,7 +1702,9 @@ def embedding_index_coverage(
         "models": [],
         "stale_models": [],
         "active_vectors": 0,
+        "inactive_vectors": 0,
         "stale_vectors": 0,
+        "total_vectors": 0,
     }
 
     def table_exists(name: str) -> bool:
@@ -1724,40 +1733,55 @@ def embedding_index_coverage(
             f"SELECT COUNT(*) FROM facts f WHERE {active_fact_sql('f')}",
             (current,),
         )
-        result["fact_vectors"] = scalar(
-            "SELECT COUNT(DISTINCT e.owner_id) FROM embeddings e "
-            "JOIN facts f ON CAST(f.id AS TEXT) = e.owner_id "
-            "WHERE e.owner_type = 'fact' AND e.model = ? "
-            f"AND {active_fact_sql('f')}",
-            (active_model, current),
-        )
+        if not semantic_off:
+            result["fact_vectors"] = scalar(
+                "SELECT COUNT(DISTINCT e.owner_id) FROM embeddings e "
+                "JOIN facts f ON CAST(f.id AS TEXT) = e.owner_id "
+                "WHERE e.owner_type = 'fact' AND e.model = ? "
+                f"AND {active_fact_sql('f')}",
+                (active_model, current),
+            )
     if table_exists("session_summaries"):
         result["summaries_total"] = scalar(
             "SELECT COUNT(*) FROM session_summaries"
         )
-        result["summary_vectors"] = scalar(
-            "SELECT COUNT(DISTINCT e.owner_id) FROM embeddings e "
-            "JOIN session_summaries s ON s.session_id = e.owner_id "
-            "WHERE e.owner_type = 'summary' AND e.model = ?",
-            (active_model,),
-        )
+        if not semantic_off:
+            result["summary_vectors"] = scalar(
+                "SELECT COUNT(DISTINCT e.owner_id) FROM embeddings e "
+                "JOIN session_summaries s ON s.session_id = e.owner_id "
+                "WHERE e.owner_type = 'summary' AND e.model = ?",
+                (active_model,),
+            )
 
     eligible = int(result["facts_total"]) + int(result["summaries_total"])
     embedded = int(result["fact_vectors"]) + int(result["summary_vectors"])
     result["eligible_total"] = eligible
     result["embedded_total"] = embedded
-    result["coverage"] = round(embedded / eligible, 4) if eligible else 0.0
-    result["fact_coverage"] = (
-        round(result["fact_vectors"] / result["facts_total"], 4)
-        if result["facts_total"]
-        else 0.0
-    )
-    result["summary_coverage"] = (
-        round(result["summary_vectors"] / result["summaries_total"], 4)
-        if result["summaries_total"]
-        else 0.0
-    )
-    result["complete"] = eligible == 0 or embedded >= eligible
+    if semantic_off:
+        result["coverage"] = 0.0
+        result["fact_coverage"] = 0.0
+        result["summary_coverage"] = 0.0
+        result["complete"] = False
+        result["coverage_status"] = "semantic_off"
+    else:
+        result["coverage"] = round(embedded / eligible, 4) if eligible else 0.0
+        result["fact_coverage"] = (
+            round(result["fact_vectors"] / result["facts_total"], 4)
+            if result["facts_total"]
+            else 0.0
+        )
+        result["summary_coverage"] = (
+            round(result["summary_vectors"] / result["summaries_total"], 4)
+            if result["summaries_total"]
+            else 0.0
+        )
+        result["complete"] = eligible == 0 or embedded >= eligible
+        if eligible == 0:
+            result["coverage_status"] = "empty"
+        elif result["complete"]:
+            result["coverage_status"] = "complete"
+        else:
+            result["coverage_status"] = "partial"
 
     by_model: dict[str, dict[str, int]] = {}
     try:
@@ -1787,16 +1811,21 @@ def embedding_index_coverage(
     for item in models:
         item["active"] = bool(active_model) and item["model"] == active_model
     result["models"] = models
+    result["total_vectors"] = sum(int(item["total"]) for item in models)
     result["active_vectors"] = sum(
         int(item["total"]) for item in models if item["active"]
+    )
+    result["inactive_vectors"] = sum(
+        int(item["total"]) for item in models if not item["active"]
     )
     if active_model:
         result["stale_models"] = [
             item for item in models if item["model"] != active_model
         ]
-        result["stale_vectors"] = sum(
-            int(item["total"]) for item in result["stale_models"]
-        )
+        result["stale_vectors"] = result["inactive_vectors"]
+    else:
+        result["stale_models"] = []
+        result["stale_vectors"] = 0
     return result
 
 
@@ -1813,12 +1842,15 @@ def chunk_embedding_coverage(
     """
 
     active_model = str(model or "")
+    semantic_off = not active_model
     result: dict[str, Any] = {
         "available": False,
         "model": active_model,
+        "coverage_status": "semantic_off" if semantic_off else "unavailable",
         "total": 0,
         "current_vectors": 0,
         "missing": 0,
+        "inactive_vectors": 0,
         "stale_vectors": 0,
         "coverage": 0.0,
         "complete": False,
@@ -1846,29 +1878,38 @@ def chunk_embedding_coverage(
     result["missing"] = scalar(
         "SELECT COUNT(*) FROM event_chunks WHERE embedding IS NULL"
     )
-    if active_model:
+    total = int(result["total"])
+    non_null = max(0, total - int(result["missing"]))
+    if not semantic_off:
         result["current_vectors"] = scalar(
             "SELECT COUNT(*) FROM event_chunks "
             "WHERE embedding IS NOT NULL AND embedding_model = ?",
             (active_model,),
         )
-    else:
-        result["current_vectors"] = scalar(
-            "SELECT COUNT(*) FROM event_chunks WHERE embedding IS NOT NULL"
+        result["inactive_vectors"] = max(
+            0, non_null - int(result["current_vectors"])
         )
-    result["stale_vectors"] = max(
-        0,
-        int(result["total"])
-        - int(result["current_vectors"])
-        - int(result["missing"]),
-    )
-    total = int(result["total"])
-    result["coverage"] = (
-        round(int(result["current_vectors"]) / total, 4) if total else 0.0
-    )
-    result["complete"] = bool(
-        total == 0 or (result["missing"] == 0 and result["stale_vectors"] == 0)
-    )
+        result["stale_vectors"] = result["inactive_vectors"]
+        result["coverage"] = (
+            round(int(result["current_vectors"]) / total, 4) if total else 0.0
+        )
+        result["complete"] = bool(
+            total == 0
+            or (result["missing"] == 0 and result["stale_vectors"] == 0)
+        )
+        if total == 0:
+            result["coverage_status"] = "empty"
+        elif result["complete"]:
+            result["coverage_status"] = "complete"
+        else:
+            result["coverage_status"] = "partial"
+    else:
+        result["current_vectors"] = 0
+        result["inactive_vectors"] = non_null
+        result["stale_vectors"] = 0
+        result["coverage"] = 0.0
+        result["complete"] = False
+        result["coverage_status"] = "semantic_off"
     try:
         rows = connection.execute(
             "SELECT COALESCE(embedding_model, ''), embedding_dim, COUNT(*) "

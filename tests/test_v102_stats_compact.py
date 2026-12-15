@@ -129,7 +129,15 @@ class StatsCommandTests(unittest.TestCase):
             self.assertEqual(memory["session_summaries"], 1)
             retrieval = data["retrieval"]
             self.assertEqual(retrieval["embeddings"], 4)
-            self.assertEqual(retrieval["embedding_coverage"], 0.8)
+            # Semantic recall is off by default: stale vectors stay visible
+            # but are not counted as coverage.
+            self.assertEqual(retrieval["embedding_coverage"], 0.0)
+            self.assertEqual(retrieval["coverage_status"], "semantic_off")
+            self.assertEqual(retrieval["inactive_vectors"], 4)
+            self.assertEqual(
+                retrieval["embedding_coverage_detail"]["coverage_status"],
+                "semantic_off",
+            )
             self.assertEqual(retrieval["feedback"]["helpful"], 1)
             self.assertEqual(retrieval["feedback"]["harmful"], 1)
             self.assertEqual(retrieval["feedback"]["stale"], 1)
@@ -146,6 +154,7 @@ class StatsCommandTests(unittest.TestCase):
             code, out, err = run_cli(home, "stats")
             self.assertEqual(code, 0, err)
             self.assertIn("facts         5 active / 6 total / 1 deprecated", out)
+            self.assertIn("semantic off; coverage 0.0%", out)
             self.assertIn("blue-green", out)
 
     def test_stats_does_not_import_heavy_modules(self) -> None:

@@ -17,6 +17,20 @@ independent of the package version and is called out explicitly.
 - Future-valid facts are now eligible for embedding backfill and evolution
   links; active-fact counts from `status`, `stats`, and scope rows agree.
 
+### Honest embedding coverage
+
+- Embedding coverage now measures coverage by the active embedding model only.
+  When semantic recall is off (`embedding_model` empty), `stats`, `compact`,
+  and chunk coverage report `embedding_coverage` `0.0` with
+  `coverage_status: "semantic_off"` instead of counting old vectors as
+  coverage.
+- Stored vectors from inactive models are reported separately as
+  `inactive_vectors` (and `inactive_embedding_vectors` in compact/doctor
+  summaries). `stale_vectors` remains meaningful only when an active model is
+  configured, and no vector is deleted by reporting.
+- `doctor` now describes semantic-off as an FTS5-only mode rather than healthy
+  coverage.
+
 ### Doctor update notice and unified copy
 
 - `hermes local-memory doctor` now performs a lightweight, cached check of the

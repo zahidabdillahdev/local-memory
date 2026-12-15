@@ -1141,6 +1141,7 @@ def _embedding_prune_summary(
     eligible = bool(active_model and eligible_total and complete and stale_vectors)
     return {
         "active_embedding_model": active_model,
+        "coverage_status": str(coverage.get("coverage_status") or ""),
         "embedding_coverage": float(coverage.get("coverage") or 0.0),
         "embedding_coverage_complete": complete,
         "embedding_coverage_facts": float(coverage.get("fact_coverage") or 0.0),
@@ -1150,6 +1151,9 @@ def _embedding_prune_summary(
         "embedding_eligible_total": eligible_total,
         "embedding_embedded_total": int(coverage.get("embedded_total") or 0),
         "embedding_models": coverage.get("models", []),
+        "inactive_embedding_vectors": int(
+            coverage.get("inactive_vectors") or 0
+        ),
         "stale_embedding_vectors": stale_vectors,
         "stale_embedding_prune_eligible": eligible,
         "stale_embedding_prune_reason": reason,
@@ -4723,11 +4727,7 @@ class MemoryStore:
             provider=embedding_provider,
             now=now,
         )
-        coverage = (
-            float(coverage_detail["coverage"])
-            if embedding_model
-            else ((embeddings / facts_active) if facts_active else 0.0)
-        )
+        coverage = float(coverage_detail["coverage"])
         return {
             "db": {
                 "path": str(db_path),
@@ -4752,11 +4752,13 @@ class MemoryStore:
             "retrieval": {
                 "embeddings": embeddings,
                 "embedding_coverage": round(coverage, 4),
+                "coverage_status": coverage_detail.get("coverage_status", ""),
                 "embedding_coverage_detail": coverage_detail,
                 "chunk_embedding_coverage": chunk_embedding_coverage(
                     self._conn, embedding_model
                 ),
                 "embeddings_by_model": coverage_detail.get("models", []),
+                "inactive_vectors": coverage_detail.get("inactive_vectors", 0),
                 "stale_embedding_vectors": coverage_detail.get("stale_vectors", 0),
                 "active_embedding_model": embedding_model,
                 "feedback": {**feedback, "total": sum(feedback.values())},
@@ -4865,9 +4867,11 @@ class MemoryStore:
             "stale_embedding_prune_eligible": False,
             "stale_embedding_prune_reason": "",
             "active_embedding_model": str(embedding_model or ""),
+            "coverage_status": "",
             "embedding_coverage": 0.0,
             "embedding_coverage_complete": False,
             "embedding_models": [],
+            "inactive_embedding_vectors": 0,
             "fts_optimized": 0,
             "fts_rebuild_recommended": False,
             "vacuumed": False,
