@@ -1,0 +1,325 @@
+import json
+import sqlite3
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from test_v119_scopes import ScopeContext, _load_provider_module, _provider
+
+from core.maintenance import inspect_backup
+from core.sessions import SessionRecall
+from core.store import SCHEMA_VERSION, MemoryStore, PinnedFactError
+
+
+class IsolatedScopeBoundaryTests(unittest.TestCase):
+    def test_isolated_session_cannot_widen_or_mutate_outside_scope(self) -> None:
+        module = _load_provider_module()
+        with tempfile.TemporaryDirectory(prefix="lm-security-scope-") as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            try:
+                global_row = store.add_fact(
+                    "zebrafish global preference",
+                    category="user_pref",
+                    scope_id="",
+                )
+                project_row = store.add_fact(
+                    "zebrafish project fact",
+                    category="project",
+                    scope_id="git:alpha-12345678",
+                )
+                own_row = store.add_fact(
+                    "zebrafish agent fact",
+                    category="general",
+                    scope_id="agent:Researcher",
+                )
+                other_row = store.add_fact(
+                    "zebrafish sibling project fact",
+                    category="project",
+                    scope_id="git:beta-12345678",
+                )
+                provider = _provider(module, store)
+                provider._configure_session_scopes(
+                    {
+                        "platform": "subagent",
+                        "agent_context": "subagent",
+                        "session_title": "Researcher",
+                    },
+                    ScopeContext("git:alpha-12345678", None, "git"),
+                    "",
+                    "sess-1",
+                )
+                allowed_ids = {
+                    int(global_row["id"]),
+                    int(project_row["id"]),
+                    int(own_row["id"]),
+                }
+                for tool in (
+                    lambda: provider._tool_search(
+                        {"query": "zebrafish", "all_scopes": True}
+                    ),
+                    lambda: provider._tool_list({"all_scopes": True}),
+                ):
+                    payload = json.loads(tool())
+                    ids = {int(row["id"]) for row in payload["results"]}
+                    self.assertTrue(ids.issubset(allowed_ids), ids)
+                    self.assertNotIn(int(other_row["id"]), ids)
+                outside_search = json.loads(
+                    provider._tool_search(
+                        {"query": "zebrafish", "scope_id": "git:beta-12345678"}
+                    )
+                )
+                self.assertEqual(outside_search["count"], 0)
+                self.assertEqual(
+                    provider._read_scope_kwargs(all_scopes=True)["scope_ids"],
+                    ["", "git:alpha-12345678", "agent:Researcher"],
+                )
+                with self.assertRaises(ValueError):
+                    provider._write_scope(
+                        "project", explicit_scope="git:beta-12345678"
+                    )
+
+                update_outside = json.loads(
+                    provider._tool_update(
+                        {"fact_id": own_row["id"], "text": "changed", "scope_id": "git:beta-12345678"}
+                    )
+                )
+                self.assertEqual(update_outside["error_code"], "SCOPE_ISOLATED")
+                update_sibling = json.loads(
+                    provider._tool_update(
+                        {"fact_id": other_row["id"], "text": "changed"}
+                    )
+                )
+                self.assertEqual(update_sibling["ok"], False)
+                forget_global = json.loads(
+                    provider._tool_forget({"fact_id": global_row["id"]})
+                )
+                self.assertEqual(forget_global["ok"], False)
+                self.assertIsNotNone(store.get_fact(int(global_row["id"])))
+                inspect_sibling = json.loads(
+                    provider._tool_inspect_fact({"fact_id": other_row["id"]})
+                )
+                self.assertIn("error", inspect_sibling)
+                self.assertNotIn("fact", inspect_sibling)
+                inspect_own = json.loads(
+                    provider._tool_inspect_fact({"fact_id": own_row["id"]})
+                )
+                self.assertEqual(inspect_own["ok"], True)
+            finally:
+                store.close()
+
+
+class HandlerScopeAndPeerTests(unittest.TestCase):
+    def test_lineage_and_observation_handlers_respect_owner_filters(self) -> None:
+        module = _load_provider_module()
+        with tempfile.TemporaryDirectory(prefix="lm-security-handlers-") as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            try:
+                visible = store.add_fact(
+                    "visible lineage fact",
+                    scope_id="git:alpha-12345678",
+                )
+                hidden = store.add_fact(
+                    "hidden lineage fact",
+                    scope_id="git:beta-12345678",
+                )
+                other_peer = store.add_fact(
+                    "other peer fact",
+                    peer_id="other-peer",
+                    scope_id="git:alpha-12345678",
+                )
+                provider = _provider(module, store)
+                read_scope = {"scope_ids": ["", "git:alpha-12345678"]}
+                lineage = store.fact_lineage(
+                    int(hidden["id"]),
+                    peer_id="local-user",
+                    workspace_id="hermes",
+                    **read_scope,
+                )
+                self.assertIsNone(lineage["fact"])
+                peer_lineage = store.fact_lineage(
+                    int(other_peer["id"]),
+                    peer_id="local-user",
+                    workspace_id="hermes",
+                    **read_scope,
+                )
+                self.assertIsNone(peer_lineage["fact"])
+                visible_lineage = store.fact_lineage(
+                    int(visible["id"]),
+                    peer_id="local-user",
+                    workspace_id="hermes",
+                    **read_scope,
+                )
+                self.assertEqual(int(visible_lineage["fact"]["id"]), int(visible["id"]))
+
+                hidden_obs = store.add_observation(
+                    "sess-other",
+                    "candidate outside scope",
+                    scope_id="git:beta-12345678",
+                )
+                other_peer_obs = store.add_observation(
+                    "sess-peer",
+                    "candidate other peer",
+                    peer_id="other-peer",
+                    scope_id="git:alpha-12345678",
+                )
+                visible_obs = store.add_observation(
+                    "sess-visible",
+                    "candidate inside scope",
+                    scope_id="git:alpha-12345678",
+                )
+                pending = json.loads(
+                    provider._tool_pending({})
+                )
+                pending_ids = {int(row["id"]) for row in pending["results"]}
+                self.assertIn(int(visible_obs["id"]), pending_ids)
+                self.assertNotIn(int(hidden_obs["id"]), pending_ids)
+                self.assertNotIn(int(other_peer_obs["id"]), pending_ids)
+                reject_outside = json.loads(
+                    provider._tool_reject({"id": int(hidden_obs["id"])})
+                )
+                self.assertIn("error", reject_outside)
+                self.assertEqual(
+                    store.get_observation(int(hidden_obs["id"]))["status"],
+                    "candidate",
+                )
+                provider._resolver = object()
+                self.assertEqual(
+                    provider._approve_one(
+                        int(hidden_obs["id"]), read_scope
+                    )["status"],
+                    "not_found",
+                )
+                blocked = json.loads(
+                    provider.handle_tool_call(
+                        "local_memory_approve",
+                        {"id": int(hidden_obs["id"])},
+                    )
+                )
+                self.assertIn("not available", blocked["error"])
+            finally:
+                store.close()
+
+
+class SessionPurgeScopeTests(unittest.TestCase):
+    def test_purge_session_rejects_outside_scope_and_preserves_rows(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-security-purge-") as tmp:
+            db_path = Path(tmp) / "memory.db"
+            store = MemoryStore(db_path)
+            try:
+                store.archive_turn(
+                    "sess-outside",
+                    "outside scope transcript",
+                    "outside scope reply",
+                    scope_id="git:beta-12345678",
+                )
+                recall = SessionRecall(db_path)
+                try:
+                    with self.assertRaises(ValueError):
+                        recall.purge_session(
+                            "sess-outside",
+                            peer_id="local-user",
+                            workspace_id="hermes",
+                            scope_ids=["", "git:alpha-12345678"],
+                        )
+                    result = recall.purge_session(
+                        "sess-outside",
+                        peer_id="local-user",
+                        workspace_id="hermes",
+                        scope_ids=["", "git:beta-12345678"],
+                    )
+                    self.assertTrue(result["session_found"])
+                    self.assertEqual(result["events_deleted"], 2)
+                finally:
+                    recall.close()
+            finally:
+                store.close()
+
+
+class BackupSchemaTests(unittest.TestCase):
+    def _hostile_backup(self, path: Path, statement: str) -> None:
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute(
+                "CREATE TABLE facts (id INTEGER PRIMARY KEY, text TEXT)"
+            )
+            conn.execute(
+                "CREATE TABLE observations (id INTEGER PRIMARY KEY, text TEXT)"
+            )
+            conn.execute(statement)
+            conn.commit()
+        finally:
+            conn.close()
+        from core.hardening import write_checksum
+
+        write_checksum(path)
+
+    def test_backup_with_view_or_unexpected_trigger_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-security-backup-") as tmp:
+            for name, statement in (
+                ("view.db", "CREATE VIEW evil AS SELECT 1"),
+                (
+                    "trigger.db",
+                    "CREATE TRIGGER evil AFTER INSERT ON facts BEGIN "
+                    "DELETE FROM observations; END",
+                ),
+            ):
+                path = Path(tmp) / name
+                self._hostile_backup(path, statement)
+                report = inspect_backup(path, expected_schema=SCHEMA_VERSION)
+                self.assertEqual(report["status"], "unexpected_schema_object")
+                self.assertFalse(report["valid"])
+
+    def test_real_backup_still_passes_inspection(self) -> None:
+        from core.maintenance import backup_now
+
+        with tempfile.TemporaryDirectory(prefix="lm-security-backup-ok-") as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            try:
+                store.add_fact("valid backup fact")
+                backup_dir = Path(tmp) / "backups"
+                result = backup_now(store.db_path, backup_dir)
+                report = inspect_backup(
+                    result["path"], expected_schema=SCHEMA_VERSION
+                )
+                self.assertEqual(report["status"], "ok")
+                self.assertTrue(report["valid"])
+            finally:
+                store.close()
+
+
+class PinnedErrorAndNoticeTests(unittest.TestCase):
+    def test_pinned_delete_raises_typed_error(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-security-pin-") as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            try:
+                row = store.add_fact("pinned rule", pinned=True)
+                with self.assertRaises(PinnedFactError):
+                    store.forget_fact(int(row["id"]), hard=True)
+            finally:
+                store.close()
+
+    def test_search_and_list_results_carry_untrusted_notice(self) -> None:
+        module = _load_provider_module()
+        with tempfile.TemporaryDirectory(prefix="lm-security-notice-") as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            try:
+                store.add_fact("readable notice fact")
+                provider = _provider(module, store)
+                search_payload = json.loads(
+                    provider._tool_search({"query": "readable"})
+                )
+                list_payload = json.loads(provider._tool_list({}))
+                self.assertTrue(search_payload["untrusted_notice"].startswith("[Local Memory]"))
+                self.assertEqual(
+                    search_payload["untrusted_notice"],
+                    list_payload["untrusted_notice"],
+                )
+            finally:
+                store.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

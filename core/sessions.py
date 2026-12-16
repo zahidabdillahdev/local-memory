@@ -2573,6 +2573,11 @@ class SessionRecall:
         *,
         include_facts: bool = False,
         dry_run: bool = False,
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
     ) -> dict[str, Any]:
         """Remove every row owned by one archived session.
 
@@ -2590,6 +2595,62 @@ class SessionRecall:
         """
 
         sid = _normalize_session_id(session_id)
+        scoped = bool(
+            peer_id or workspace_id or scope_id or scope_ids is not None
+        )
+        if scoped:
+            with self._lock:
+                owner_rows: list[tuple[str, str, str]] = []
+                for table in ("events", "observations"):
+                    if _table_exists(self._conn, table):
+                        owner_rows.extend(
+                            (
+                                str(row["peer_id"] or ""),
+                                str(row["workspace_id"] or ""),
+                                str(row["scope_id"] or ""),
+                            )
+                            for row in self._conn.execute(
+                                f"SELECT DISTINCT peer_id, workspace_id, scope_id "
+                                f"FROM {table} WHERE session_id = ?",
+                                (sid,),
+                            ).fetchall()
+                        )
+                if _table_exists(self._conn, "session_summaries"):
+                    owner_rows.extend(
+                        ("", "", str(row["scope_id"] or ""))
+                        for row in self._conn.execute(
+                            "SELECT DISTINCT scope_id FROM session_summaries "
+                            "WHERE session_id = ?",
+                            (sid,),
+                        ).fetchall()
+                    )
+                for row_peer, row_workspace, row_scope in owner_rows:
+                    if peer_id and row_peer and row_peer != peer_id:
+                        raise ValueError(
+                            "session is outside the current peer scope"
+                        )
+                    if (
+                        workspace_id
+                        and row_workspace
+                        and row_workspace != workspace_id
+                    ):
+                        raise ValueError(
+                            "session is outside the current workspace scope"
+                        )
+                    if all_scopes:
+                        continue
+                    if scope_ids is not None:
+                        allowed_scopes = {
+                            str(value or "") for value in scope_ids
+                        }
+                        if row_scope not in allowed_scopes:
+                            raise ValueError(
+                                "session is outside the current read scope"
+                            )
+                    elif scope_id and row_scope != str(scope_id or ""):
+                        raise ValueError(
+                            "session is outside the current read scope"
+                        )
         with self._lock:
             preview = _session_purge_counts(
                 self._conn, sid, include_facts=include_facts
@@ -2656,6 +2717,26 @@ class SessionRecall:
             retrieval_feedback_deleted = 0
             if include_facts:
                 fact_clause, fact_params = _fact_scope_clause(self._conn, sid)
+                if fact_clause != "0" and scoped:
+                    extra_clauses = [f"({fact_clause})"]
+                    extra_params = list(fact_params)
+                    if peer_id:
+                        extra_clauses.append("peer_id = ?")
+                        extra_params.append(str(peer_id))
+                    if workspace_id:
+                        extra_clauses.append("workspace_id = ?")
+                        extra_params.append(str(workspace_id))
+                    scope_sql, scope_params = _scope_predicate(
+                        "scope_id",
+                        scope_id=scope_id,
+                        scope_ids=scope_ids,
+                        all_scopes=all_scopes,
+                    )
+                    if scope_sql:
+                        extra_clauses.append(scope_sql.strip()[4:].strip())
+                        extra_params.extend(scope_params)
+                    fact_clause = " AND ".join(extra_clauses)
+                    fact_params = tuple(extra_params)
                 if fact_clause != "0":
                     embeddings_deleted += _delete_rows(
                         self._conn,

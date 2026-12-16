@@ -27,6 +27,12 @@ does not create an account, and does not send telemetry.
 | A malicious endpoint redirects credentials | Base URLs with userinfo are rejected; authenticated requests use a redirect handler that refuses cross-origin and HTTPS-downgrade redirects; only `embedding_api_key_env` names are stored |
 | A deleted session remains on disk | `purge_on_session_delete` is opt-in and uses the hard-delete path |
 | A crashed process leaves a stale job | Leases, heartbeats, stale-job recovery, and dead-letter handling |
+| A subagent or task session reads or alters another scope | Isolated `agent:`/`task:` sessions clamp every read (including default, `scope_id`, and `all_scopes`) to Global, the parent project, and their own scope; writes, updates, forgets, approvals, rejections, and session purge are restricted to the session's own scope and peer/workspace |
+| A prompt-injected model calls an unadvertised legacy tool | The dispatcher rejects destructive and maintenance legacy names (`approve`, `reject`, `purge_session`, `inspect_fact`, `observations`, `pending`, `list`, `import_builtin`, `reindex`, `consolidate`, `promote`, `restore`, and `ask`/`profile`), while every remaining handler binds bare ids to the current peer, workspace, and scope; `inspect_fact` filters lineage and `purge_session`/approve/reject refuse out-of-scope ids |
+| A forged backup alters behavior when restored | Backup inspection opens with `trusted_schema=OFF` and rejects views, unknown triggers, and non-FTS5 virtual tables before restore; only local-memory's own triggers are accepted |
+| Stored text reaches a tool result without a warning | Prefetch output begins with the untrusted-data header, and search/list/search-events/search-sessions JSON results carry the same notice; suspicious text is still tagged rather than removed |
+| Pinned human rules are deleted by an agent | The store raises a dedicated `PinnedFactError` subclass of `ValueError`; provider handlers map it to a `FACT_PINNED` error with the CLI unpin hint instead of relying on message text |
+| Hard forget deletes unpinned data irreversibly | `local_memory_forget` is advertised with `hard`/`purge_source`; pinned rules are protected, while unpinned data can be removed by a prompt-injected model—review tool exposure and backups accordingly |
 
 ## Non-goals and residual risk
 
@@ -50,11 +56,18 @@ does not create an account, and does not send telemetry.
 - **OS snapshots and swap** may retain deleted content outside the plugin's
   control. `secure_delete` only covers SQLite pages.
 - **No multi-tenant RBAC.** This is a single-user local store, not a hosted
-  memory service.
+  memory service. For non-isolated sessions, explicit `scope_id`/`all_scopes`
+  arguments are an intentional operator feature; isolation is enforced for
+  `agent:`/`task:` sessions, not as an authentication boundary between peers.
+- **Prompt-injection heuristics are not a sandbox.** Stored text is labelled
+  with the untrusted header and regex tags, and tool JSON carries the same
+  notice, but paraphrased or non-English injection patterns can bypass the
+  tagger. Do not treat agent-extracted facts as trusted instructions.
 
 ## Verification
 
 `hermes local-memory doctor --json` reports embedding readiness, file
 permissions, backup checksum status, schema state, orphaned rows, active
 optional LLM flags, and event-retention advisories. The test suite includes
-file-mode assertions, a raw-byte purge regression, and secret-redaction checks.
+file-mode assertions, a raw-byte purge regression, secret-redaction checks,
+isolated-scope boundary tests, scoped legacy-handler tests, backup schema checks, and pinned-rule error tests.
