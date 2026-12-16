@@ -1326,6 +1326,40 @@ class DuplicateCleanupTests(PhaseAReviewTestBase):
         self.assertEqual(_snapshot(self.store), before)
 
 
+class ReviewTriageResponseBoundsTests(PhaseAReviewTestBase):
+    def test_revalidate_response_bounds_text_and_group_preview(self) -> None:
+        long_text = "The user prefers dark mode. " * 35
+        self.store.add_fact(long_text, category="general")
+        long_id = int(
+            self.store.add_observation("s-long", long_text)["id"]
+        )
+        for index in range(120):
+            self.store.add_observation(
+                "s-many",
+                f"Unique observation {index:03d} "
+                + "The user uses zsh. " * 35,
+            )
+        report = self.store.revalidate_observation_conflicts(
+            apply=False,
+            all_scopes=True,
+        )
+        long_record = next(
+            item
+            for item in report["observations"]
+            if item["observation_id"] == long_id
+        )
+        self.assertTrue(long_record["text_truncated"])
+        self.assertLessEqual(len(long_record["text"]), 160)
+        group = report["triage"]["groups"]["unannotated_pending_observation"]
+        self.assertEqual(group["count"], 120)
+        self.assertEqual(len(group["ids"]), 120)
+        self.assertEqual(len(group["items"]), 100)
+        self.assertEqual(group["items_limit"], 100)
+        self.assertTrue(group["items_truncated"])
+        self.assertNotIn("text", report["unannotated_pending_items"][0])
+        self.assertLess(len(json.dumps(report)), 300_000)
+
+
 class AgentReviewToolTests(PhaseAReviewTestBase):
     def _provider(self):
         from test_prefetch import _load_provider_module
@@ -1369,6 +1403,37 @@ class AgentReviewToolTests(PhaseAReviewTestBase):
         self.assertEqual(revalidated["unannotated_pending"], 1)
         self.assertEqual(revalidated["triage"]["counts"]["total"], 6)
         self.assertEqual(_snapshot(self.store), before)
+
+    def test_review_tool_revalidate_respects_agent_scope(self) -> None:
+        scope_a = self.store.add_observation(
+            "s-scope-a",
+            "Scoped alpha observation",
+            scope_id="project-a",
+        )
+        scope_b = self.store.add_observation(
+            "s-scope-b",
+            "Scoped beta secret observation",
+            scope_id="project-b",
+        )
+        provider = self._provider()
+        provider._scope_id = "project-a"
+        revalidated = json.loads(
+            provider.handle_tool_call(
+                "local_memory_review",
+                {"action": "revalidate"},
+            )
+        )
+        self.assertTrue(revalidated["ok"])
+        self.assertEqual(revalidated["candidates_scanned"], 1)
+        self.assertEqual(
+            [item["observation_id"] for item in revalidated["observations"]],
+            [int(scope_a["id"])],
+        )
+        self.assertNotIn(
+            int(scope_b["id"]),
+            [item["observation_id"] for item in revalidated["observations"]],
+        )
+        self.assertNotIn("Scoped beta secret observation", json.dumps(revalidated))
 
     def test_review_tool_schema_limits_move_to_5000(self) -> None:
         from test_prefetch import _load_provider_module
@@ -1415,6 +1480,42 @@ class CleanupConservativeGuardTests(PhaseAReviewTestBase):
         self.assertIsNone(row["resolved_by"])
         self.assertEqual(_snapshot(self.store), before)
 
+    def test_store_rebuilds_resolution_reason_after_target_retarget(self) -> None:
+        active = self.store.add_fact(
+            "The deployment port is 8080", category="tool"
+        )
+        observation = self.store.add_observation(
+            "s", "The deployment port is 8080", type="tool"
+        )
+        self.store.add_fact(
+            "The deployment port is 9090",
+            category="tool",
+            supersedes_id=int(active["id"]),
+        )
+        replacement = self.store.add_fact(
+            "The deployment port is 8080", category="tool"
+        )
+        result = self.store.resolve_duplicate_observation(
+            int(observation["id"]),
+            int(active["id"]),
+            actor="bot",
+            reason=(
+                f"cleanup (exact duplicate of active fact #{int(active['id'])})"
+            ),
+        )
+        self.assertTrue(result["resolved"])
+        self.assertEqual(result["fact_id"], int(replacement["id"]))
+        self.assertEqual(result["resolved_fact_id"], int(replacement["id"]))
+        self.assertTrue(result["resolution_reason"].startswith("cleanup"))
+        self.assertIn(
+            f"exact duplicate of active fact #{int(replacement['id'])}",
+            result["resolution_reason"],
+        )
+        self.assertNotIn(
+            f"exact duplicate of active fact #{int(active['id'])}",
+            result["resolution_reason"],
+        )
+
     def test_store_does_not_resolve_non_duplicate_observations(self) -> None:
         active = self.store.add_fact("Only active fact", category="tool")
         observation = self.store.add_observation(
@@ -1431,6 +1532,54 @@ class CleanupConservativeGuardTests(PhaseAReviewTestBase):
         row = self.store.get_observation(int(observation["id"]))
         self.assertEqual(row["status"], "candidate")
         self.assertEqual(_snapshot(self.store), before)
+
+
+class MaintainFailureExitTests(PhaseAReviewTestBase):
+    def test_maintain_reports_job_failure_and_exits_nonzero(self) -> None:
+        with mock.patch.object(
+            MemoryStore,
+            "prune_jobs",
+            return_value={
+                "ok": False,
+                "errors": [{"error": "job cleanup failed"}],
+                "eligible": 0,
+                "eligible_bytes": 0,
+                "deleted": 0,
+                "keep": 1000,
+            },
+        ):
+            code, stdout, stderr = self._cli(
+                "maintain", "--jobs", "--yes", "--json"
+            )
+        self.assertEqual(code, 1)
+        payload = json.loads(stdout)
+        self.assertFalse(payload["ok"])
+        self.assertIn("jobs", payload["failed_actions"])
+        self.assertEqual(payload["errors"][0]["action"], "jobs")
+        self.assertEqual(stderr, "")
+
+    def test_maintain_folds_duplicate_cleanup_failure_into_exit(self) -> None:
+        self._seed_triage_fixture()
+        with mock.patch.object(
+            MemoryStore,
+            "resolve_duplicate_observation",
+            side_effect=RuntimeError("duplicate cleanup failed"),
+        ):
+            code, stdout, _ = self._cli(
+                "maintain",
+                "--observations",
+                "--resolve-exact-duplicates",
+                "--yes",
+                "--json",
+            )
+        self.assertEqual(code, 1)
+        payload = json.loads(stdout)
+        self.assertFalse(payload["ok"])
+        self.assertIn("duplicate_cleanup", payload["failed_actions"])
+        self.assertFalse(payload["actions"]["observations"]["ok"])
+        cleanup = payload["actions"]["observations"]["duplicate_cleanup"]
+        self.assertFalse(cleanup["ok"])
+        self.assertIn("duplicate cleanup failed", cleanup["errors"][0]["error"])
 
 
 class PhaseACliParserTests(unittest.TestCase):

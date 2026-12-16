@@ -7018,10 +7018,23 @@ class MemoryStore:
                             reason_text = " ".join(
                                 redact_secrets(str(reason or "")).split()
                             )
-                            resolution_reason = (
-                                reason_text[:500]
-                                or f"exact duplicate of active fact #{target_id}"
+                            target_reason = (
+                                f"exact duplicate of active fact #{target_id}"
                             )
+                            if not reason_text:
+                                resolution_reason = target_reason
+                            else:
+                                replaced = re.sub(
+                                    r"exact duplicate of active fact #\d+",
+                                    target_reason,
+                                    reason_text,
+                                )
+                                if replaced != reason_text:
+                                    resolution_reason = replaced[:500]
+                                else:
+                                    resolution_reason = (
+                                        f"{reason_text[:300]} ({target_reason})"
+                                    )[:500]
                             raw_conflict = observation.get("conflicts_with")
                             had_conflict = raw_conflict not in (
                                 None,

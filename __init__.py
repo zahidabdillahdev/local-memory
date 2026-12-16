@@ -4855,7 +4855,7 @@ class LocalMemoryProvider(MemoryProvider):
                         "scope_id": {
                             "type": "string",
                             "description": (
-                                "Optional exact scope filter for action=list."
+                                "Optional exact scope filter for action=list or revalidate."
                             ),
                         },
                         "all_scopes": {
@@ -5799,10 +5799,19 @@ class LocalMemoryProvider(MemoryProvider):
             return _error("action must be 'list' or 'revalidate'")
         if action == "revalidate":
             # Strictly dry-run: ignore any caller-supplied apply flag.
-            report = self._store.revalidate_observation_conflicts(apply=False)
+            report = self._store.revalidate_observation_conflicts(
+                apply=False,
+                peer_id=str(
+                    getattr(self, "_peer_id", "local-user") or "local-user"
+                ),
+                workspace_id=str(
+                    getattr(self, "_workspace_id", "hermes") or "hermes"
+                ),
+                **self._agent_scope_kwargs(args),
+            )
             return _json(
                 {
-                    "ok": True,
+                    "ok": bool(report.get("ok", True)),
                     "action": "revalidate",
                     "read_only": True,
                     "dry_run": True,

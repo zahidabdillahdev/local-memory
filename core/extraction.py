@@ -59,6 +59,30 @@ OBSERVATION_TRIAGE_GROUPS = (
     "annotated_conflict_candidate",
     "unannotated_pending_observation",
 )
+_TRIAGE_TEXT_LIMIT = 160
+_TRIAGE_GROUP_ITEMS_PREVIEW = 100
+
+
+def _triage_text_snippet(value: Any) -> tuple[str, bool]:
+    """Return a bounded text preview plus whether it was truncated."""
+
+    text = " ".join(str(value or "").split())
+    if len(text) <= _TRIAGE_TEXT_LIMIT:
+        return text, False
+    return text[: _TRIAGE_TEXT_LIMIT - 3].rstrip() + "...", True
+
+
+def _triage_item_ref(record: dict[str, Any]) -> dict[str, Any]:
+    """Keep summary buckets lightweight instead of repeating full records."""
+
+    observation_id = int(record.get("observation_id") or record.get("id") or 0)
+    return {
+        "id": observation_id,
+        "observation_id": observation_id,
+        "classification": str(record.get("classification") or ""),
+        "duplicate_fact_id": record.get("duplicate_fact_id"),
+        "cleanup_eligible": bool(record.get("cleanup_eligible")),
+    }
 
 EXTRACTION_SCHEMA = {
     "type": "object",
@@ -1013,8 +1037,10 @@ def _triage_group_report(
             grouped[group].append(record)
     groups: dict[str, Any] = {}
     counts: dict[str, int] = {}
+    preview_limit = _TRIAGE_GROUP_ITEMS_PREVIEW
     for group in OBSERVATION_TRIAGE_GROUPS:
         items = grouped[group]
+        preview = items[:preview_limit]
         groups[group] = {
             "count": len(items),
             "ids": [int(item["observation_id"]) for item in items],
@@ -1031,8 +1057,10 @@ def _triage_group_report(
                     "duplicate_fact_id": item.get("duplicate_fact_id"),
                     "cleanup_eligible": bool(item.get("exact_duplicate")),
                 }
-                for item in items
+                for item in preview
             ],
+            "items_limit": preview_limit,
+            "items_truncated": len(items) > preview_limit,
         }
         counts[group] = len(items)
     counts["total"] = len(records)
@@ -1044,6 +1072,7 @@ def _triage_group_report(
             "partial": bool(partial),
         },
         "groups": groups,
+        "group_items_limit": preview_limit,
         "counts": counts,
         "partial": bool(partial),
         "overlap": {
@@ -1126,7 +1155,9 @@ def revalidate_observation_conflicts(
                 retired_targets += 1
         else:
             target_state, target_fact = "unannotated", None
-        text = normalize_text(observation.get("text") or "")
+        raw_text = str(observation.get("text") or "")
+        text = normalize_text(raw_text or "")
+        text_snippet, text_truncated = _triage_text_snippet(raw_text)
         duplicate_fact_ids = _exact_duplicate_ids(store, text, observation, now)
         exact_duplicate = bool(duplicate_fact_ids)
         stale_annotation = annotated and target_state != "active"
@@ -1156,13 +1187,16 @@ def revalidate_observation_conflicts(
                 "id": observation_id,
                 "observation_id": observation_id,
                 "status": str(observation.get("status") or ""),
-                "text": str(observation.get("text") or ""),
+                "text": text_snippet,
+                "text_truncated": text_truncated,
                 "type": str(observation.get("type") or ""),
                 "peer_id": str(observation.get("peer_id") or ""),
                 "workspace_id": str(observation.get("workspace_id") or ""),
                 "scope_id": str(observation.get("scope_id") or ""),
                 "conflicts_with": target_id,
-                "conflict_reason": str(observation.get("conflict_reason") or ""),
+                "conflict_reason": _triage_text_snippet(
+                    observation.get("conflict_reason") or ""
+                )[0],
                 "annotated": annotated,
                 "target_status": target_state,
                 "target_retired_reason": (
@@ -1260,16 +1294,24 @@ def revalidate_observation_conflicts(
         "stale_targets_missing": missing_targets,
         "stale_targets_retired": retired_targets,
         "stale_annotation_items": [
-            record for record in records if record["stale_annotation"]
+            _triage_item_ref(record)
+            for record in records
+            if record["stale_annotation"]
         ],
         "exact_duplicate_items": [
-            record for record in records if record["exact_duplicate"]
+            _triage_item_ref(record)
+            for record in records
+            if record["exact_duplicate"]
         ],
         "valid_items": [
-            record for record in records if record["classification"] == "valid"
+            _triage_item_ref(record)
+            for record in records
+            if record["classification"] == "valid"
         ],
         "unannotated_pending_items": [
-            record for record in records if record["classification"] == "unannotated"
+            _triage_item_ref(record)
+            for record in records
+            if record["classification"] == "unannotated"
         ],
         "observations": records,
         "triage": triage,
