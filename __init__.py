@@ -1791,6 +1791,7 @@ class LocalMemoryProvider(MemoryProvider):
                     confidence_bump=0.01,
                     peer_id=peer_id,
                     workspace_id=self._workspace_id,
+                    scope_id=scope_id,
                 )
                 return {
                     "status": "duplicate",
@@ -1926,13 +1927,16 @@ class LocalMemoryProvider(MemoryProvider):
         target_scope = self._write_scope(
             str(category or "general"), explicit_scope=scope_id
         )
-        if self._scope_is_auto():
+        isolated = bool(str(getattr(self, "_isolated_scope", "") or ""))
+        if isolated:
+            scope_kwargs = {"scope_id": target_scope}
+        elif self._scope_is_auto():
             scope_filter = (
                 [target_scope]
                 if not target_scope
                 else ["", target_scope]
             )
-            scope_kwargs: dict[str, Any] = {"scope_ids": scope_filter}
+            scope_kwargs = {"scope_ids": scope_filter}
         else:
             scope_kwargs = {"scope_id": target_scope}
         if self._can_embed():
@@ -5113,22 +5117,34 @@ class LocalMemoryProvider(MemoryProvider):
                 scope_id=scope_id,
             )
             if duplicate_id is not None:
+                isolated = bool(
+                    str(getattr(self, "_isolated_scope", "") or "")
+                )
+                lookup_scope: dict[str, Any] = (
+                    {"scope_id": scope_id}
+                    if isolated
+                    else self._read_scope_kwargs()
+                )
                 existing = self._store.get_fact(  # type: ignore[union-attr]
                     duplicate_id,
                     peer_id=self._peer_id,
                     workspace_id=self._workspace_id,
-                    **self._read_scope_kwargs(),
+                    **lookup_scope,
                 )
                 if existing is not None and bool(existing.get("pinned")):
                     return _error(
                         "duplicate of a pinned human rule; explicit human "
                         "authorization is required"
                     )
+                reinforce_scope: dict[str, Any] = (
+                    {"scope_id": scope_id} if isolated else {}
+                )
                 reinforced = self._store.reinforce_fact(  # type: ignore[union-attr]
                     duplicate_id,
                     importance_bump=DUPLICATE_IMPORTANCE_BUMP,
                     peer_id=self._peer_id,
                     workspace_id=self._workspace_id,
+                    **reinforce_scope,
                 )
                 self._refresh_representation()
                 return _json(
