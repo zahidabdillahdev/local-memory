@@ -74,7 +74,7 @@ hermes local-memory setup --embedding=fts-only --yes
 # 3) Verify
 hermes local-memory doctor --json
 hermes local-memory status --json
-hermes local-memory stats --json      # storage, memory breakdown, embedding coverage
+hermes local-memory stats --json      # storage, memory breakdown, embedding coverage, evolution
 hermes memory status
 ```
 
@@ -133,10 +133,11 @@ Hugging Face and predownload it, and it requires bfloat16 or float32.
 
 ```bash
 hermes local-memory doctor --json     # 0 fail expected
-hermes local-memory status --json     # counts, db path, embedding status
+hermes local-memory status --json     # counts, db path, embedding status, evolution
 hermes local-memory scopes --json     # global/project/agent/task scopes
 hermes local-memory quality --json    # recall quality + current-mode metrics + feedback + conflict split
-hermes local-memory stats --json      # DB/WAL sizes, schema, scopes, coverage
+hermes local-memory stats --json      # DB/WAL sizes, schema, scopes, coverage, evolution
+hermes local-memory health --json     # jobs/backup/quick_check + evolution + job_health.evolve_fact
 hermes local-memory compact --dry-run # preview orphan/FTS/WAL maintenance
 hermes local-memory maintain --jobs --dry-run # explicit retention; add --yes to apply
 hermes local-memory maintain --observations --dry-run # revalidate observation conflicts; --yes clears stale targets only
@@ -213,6 +214,31 @@ otherwise `needs_embedding: true`).
 Do not pass `--yes` for `--stale` without explicit user confirmation; preview
 with `--dry-run` first. Nothing runs the stale pass automatically in dream,
 review loading, background jobs, or startup.
+
+Evolution is queued from one shared post-write helper
+(`core/evolution.py: enqueue_fact_evolution`) after provider, CLI, and core
+fact-create/supersede paths. It honors `proactive_evolution_enabled` (default
+`true`), queues one `evolve_fact` job for each newly written fact only when it
+is active, non-pinned, and non-quarantined, and swallows enqueue failures with a
+warning so the committed write still succeeds. Evolution is background-only:
+no inline evolution links, and pinned/retired/quarantined facts are skipped.
+Duplicates, no-ops, dry-runs, read-only commands, rejected/pending/quarantined
+observations, already-retired imports/facts, pinned facts, review keep/coexist,
+consolidation contradiction supersedes, restore/unsupersede, and explicit
+`maintain --links-backfill` queue no new jobs; there is no automatic backfill of
+older facts. TUI caveat: direct TUI add/edit actions do not yet queue evolution
+jobs, and TUI approve actions route through the helpers and enqueue with the
+default enabled config but cannot honor a disabled TUI config (Phase E).
+`import --json` summaries and applied `review --merge --yes --json` results
+include `evolution_queued`.
+`stats --json` exposes top-level `evolution` (`jobs`, `links_by_relation`,
+`facts_with_history`, `latest_at`, `latest_history_at`,
+`latest_job_finished_at`); `health --json` exposes `evolution` and
+`job_health.evolve_fact`; `local_memory_health` (opt-in operator tool) and
+`local_memory_stats` include `evolution`, and `local_memory_stats` also
+includes `job_health.evolve_fact`.
+Observability is read-only, schema stays v22, no new config keys, and existing
+keys and human output are unchanged.
 
 Back up/sync to Git or dotfiles deterministically:
 

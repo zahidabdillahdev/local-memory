@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 try:
     from .store import redact_for_storage
@@ -208,6 +208,7 @@ def apply_mem0_decisions(
     embed_fact: Any = None,
     fallback: Any = None,
     refresh: Any = None,
+    evolution_config: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Apply validated decisions to the store.
 
@@ -219,6 +220,9 @@ def apply_mem0_decisions(
     applied = 0
     fallbacks = 0
     changes = False
+    config_for_evolution = (
+        evolution_config if evolution_config is not None else {}
+    )
     for index, (row, observation) in enumerate(pairs):
         decision = decisions.get(index)
         if not decision or decision.get("invalid_target"):
@@ -275,6 +279,7 @@ def apply_mem0_decisions(
                     workspace_id=workspace_id,
                     scope_id=row_scope,
                     source_session_id=str(row.get("session_id") or ""),
+                    evolution_config=config_for_evolution,
                 )
                 fact_id = int(result.get("id") or 0)
                 store.resolve_observation(
@@ -302,6 +307,7 @@ def apply_mem0_decisions(
                     workspace_id=workspace_id,
                     scope_id=update_scope,
                     source_session_id=str(row.get("session_id") or ""),
+                    evolution_config=config_for_evolution,
                 )
                 fact_id = int(result.get("id") or 0)
                 store.resolve_observation(

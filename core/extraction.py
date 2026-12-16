@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 try:
     from .guard import guard_should_quarantine
@@ -342,11 +342,13 @@ class ObservationResolver:
         duplicate_check: Callable[[str, str], int | None] | None = None,
         conflict_handler: Callable[[str, str, str, str], dict[str, Any] | None]
         | None = None,
+        evolution_config: Mapping[str, Any] | None = None,
     ) -> None:
         self._store = store
         self._embed_fact = embed_fact
         self._duplicate_check = duplicate_check
         self._conflict_handler = conflict_handler
+        self._evolution_config = evolution_config
 
     def resolve(
         self,
@@ -610,6 +612,11 @@ class ObservationResolver:
                     "human_direct" if human_approved else "agent_extracted"
                 ),
                 allow_pinned_override=bool(human_approved),
+                evolution_config=(
+                    self._evolution_config
+                    if self._evolution_config is not None
+                    else {}
+                ),
             )
         except ValueError as exc:
             resolve_once("rejected", None)
@@ -633,6 +640,7 @@ def approve_observation(
     actor: str,
     reason: str = "",
     source_event_id: int | None = None,
+    evolution_config: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Approve one staged observation through the shared resolver.
 
@@ -653,6 +661,7 @@ def approve_observation(
             if annotated
             else None
         ),
+        evolution_config=evolution_config,
     )
     event_id = (
         source_event_id

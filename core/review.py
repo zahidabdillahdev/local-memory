@@ -9,7 +9,7 @@ never expands the schema.
 
 from __future__ import annotations
 
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 try:
     from .conflict import audit_fact_conflicts
@@ -176,6 +176,7 @@ def merge_pending_observation(
     actor: str = "cli-review",
     *,
     dry_run: bool = False,
+    evolution_config: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Merge a pending observation into one new fact, superseding its target.
 
@@ -193,6 +194,7 @@ def merge_pending_observation(
         merged_text,
         actor,
         dry_run=dry_run,
+        evolution_config=evolution_config,
     )
 
 
@@ -497,6 +499,7 @@ def apply_review_action(
     peer_id: str = "local-user",
     workspace_id: str = "",
     actor: str = "local-ui",
+    evolution_config: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Apply one explicit review decision.  Never called automatically."""
 
@@ -519,6 +522,7 @@ def apply_review_action(
                     _int(pending.get("id")),
                     resolved_by=actor,
                     resolution_reason="approved in Review",
+                    evolution_config=evolution_config,
                 )
                 status = (
                     "approved"
@@ -537,6 +541,7 @@ def apply_review_action(
                 actor=actor,
                 reason="approved in Review",
                 source_event_id=pending.get("event_id"),
+                evolution_config=evolution_config,
             )
             return {
                 "status": _observation_action_status(result),

@@ -249,7 +249,10 @@ class Distiller:
 
     def _promote(self, learning_id: int, *, by: str, reason: str) -> dict[str, Any]:
         return self._store.promote_session_learning(
-            int(learning_id), resolved_by=by, resolution_reason=reason
+            int(learning_id),
+            resolved_by=by,
+            resolution_reason=reason,
+            evolution_config=self._config,
         )
 
     def run(self, options: DistillOptions) -> dict[str, Any]:
