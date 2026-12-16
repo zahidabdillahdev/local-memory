@@ -15,6 +15,49 @@ from core.store import SCHEMA_VERSION, MemoryStore, PinnedFactError
 
 
 class IsolatedScopeBoundaryTests(unittest.TestCase):
+    def test_isolated_duplicate_does_not_reinforce_visible_global_fact(self) -> None:
+        module = _load_provider_module()
+        with tempfile.TemporaryDirectory(prefix="lm-security-dup-") as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            try:
+                shared = store.add_fact(
+                    "shared duplicate memory", scope_id=""
+                )
+                before = store.get_fact(int(shared["id"]))
+                self.assertIsNotNone(before)
+                provider = _provider(
+                    module, store, config={"conflict_detection": False}
+                )
+                provider._configure_session_scopes(
+                    {
+                        "platform": "subagent",
+                        "agent_context": "subagent",
+                        "session_title": "Researcher",
+                    },
+                    ScopeContext("git:alpha-12345678", None, "git"),
+                    "",
+                    "sess-1",
+                )
+                payload = json.loads(
+                    provider._tool_add({"text": "shared duplicate memory"})
+                )
+                self.assertTrue(payload.get("ok"), payload)
+                self.assertNotEqual(
+                    int(payload.get("id") or 0), int(shared["id"])
+                )
+                after = store.get_fact(int(shared["id"]))
+                self.assertEqual(
+                    float(before["importance"]), float(after["importance"])
+                )
+                own = store._conn.execute(
+                    "SELECT scope_id FROM facts WHERE id = ?",
+                    (int(payload["id"]),),
+                ).fetchone()
+                self.assertIsNotNone(own)
+                self.assertEqual(str(own["scope_id"]), "agent:Researcher")
+            finally:
+                store.close()
+
     def test_isolated_session_cannot_widen_or_mutate_outside_scope(self) -> None:
         module = _load_provider_module()
         with tempfile.TemporaryDirectory(prefix="lm-security-scope-") as tmp:
@@ -204,6 +247,142 @@ class HandlerScopeAndPeerTests(unittest.TestCase):
 
 
 class SessionPurgeScopeTests(unittest.TestCase):
+    def test_purge_checks_learning_and_watermark_owners(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-security-purge-learn-") as tmp:
+            db_path = Path(tmp) / "memory.db"
+            store = MemoryStore(db_path)
+            recall = SessionRecall(db_path, store=store)
+            try:
+                store.add_session_learning(
+                    session_id="sess-learning-only",
+                    text="learning owned by another peer",
+                    content_hash="learning-hash",
+                    watermark="wm-1",
+                    peer_id="other-peer",
+                    workspace_id="other-workspace",
+                    scope_id="git:alpha-12345678",
+                )
+                with self.assertRaisesRegex(
+                    ValueError, "outside the current peer scope"
+                ):
+                    recall.purge_session(
+                        "sess-learning-only",
+                        peer_id="local-user",
+                        workspace_id="hermes",
+                        scope_id="git:alpha-12345678",
+                    )
+                with self.assertRaisesRegex(
+                    ValueError, "outside the current workspace scope"
+                ):
+                    recall.purge_session(
+                        "sess-learning-only",
+                        peer_id="other-peer",
+                        workspace_id="hermes",
+                        scope_id="git:alpha-12345678",
+                    )
+                store.set_session_learning_watermark(
+                    "sess-watermark-only",
+                    "wm-2",
+                    peer_id="other-peer",
+                    workspace_id="other-workspace",
+                    scope_id="git:alpha-12345678",
+                )
+                with self.assertRaisesRegex(
+                    ValueError, "outside the current peer scope"
+                ):
+                    recall.purge_session(
+                        "sess-watermark-only",
+                        peer_id="local-user",
+                        workspace_id="hermes",
+                        scope_id="git:alpha-12345678",
+                    )
+            finally:
+                recall.close()
+                store.close()
+
+    def test_scoped_purge_refuses_unknown_ownership(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-security-purge-owner-unknown-") as tmp:
+            db_path = Path(tmp) / "memory.db"
+            store = MemoryStore(db_path)
+            recall = SessionRecall(db_path, store=store)
+            try:
+                recall._conn.execute(
+                    "CREATE TABLE IF NOT EXISTS session_entities ("
+                    "session_id TEXT NOT NULL, entity TEXT NOT NULL, "
+                    "weight REAL NOT NULL DEFAULT 1.0, "
+                    "PRIMARY KEY (session_id, entity))"
+                )
+                recall._conn.execute(
+                    "INSERT INTO session_entities (session_id, entity, weight) "
+                    "VALUES (?, ?, ?)",
+                    ("sess-ownerless", "zebra", 1.0),
+                )
+                recall._conn.commit()
+                with self.assertRaisesRegex(
+                    ValueError, "ownership cannot be established"
+                ):
+                    recall.purge_session(
+                        "sess-ownerless",
+                        peer_id="local-user",
+                        workspace_id="hermes",
+                        scope_id="git:alpha-12345678",
+                    )
+            finally:
+                recall.close()
+                store.close()
+
+    def test_scoped_purge_preview_counts_only_scoped_facts(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-security-purge-preview-") as tmp:
+            db_path = Path(tmp) / "memory.db"
+            store = MemoryStore(db_path)
+            recall = SessionRecall(db_path, store=store)
+            try:
+                store.archive_turn(
+                    "sess-mixed",
+                    "mixed fact transcript",
+                    "mixed fact reply",
+                    scope_id="git:alpha-12345678",
+                )
+                event_id = int(
+                    store._conn.execute(
+                        "SELECT MIN(id) FROM events WHERE session_id = ?",
+                        ("sess-mixed",),
+                    ).fetchone()[0]
+                )
+                alpha = store.add_fact(
+                    "alpha linked fact",
+                    source_event_id=event_id,
+                    scope_id="git:alpha-12345678",
+                )
+                beta = store.add_fact(
+                    "beta linked fact",
+                    source_event_id=event_id,
+                    scope_id="git:beta-12345678",
+                )
+                preview = recall.purge_session(
+                    "sess-mixed",
+                    include_facts=True,
+                    dry_run=True,
+                    peer_id="local-user",
+                    workspace_id="hermes",
+                    scope_id="git:alpha-12345678",
+                )
+                self.assertEqual(int(preview["facts_deleted"]), 1)
+                self.assertEqual(int(preview["facts_fts_deleted"]), 1)
+                deleted = recall.purge_session(
+                    "sess-mixed",
+                    include_facts=True,
+                    peer_id="local-user",
+                    workspace_id="hermes",
+                    scope_id="git:alpha-12345678",
+                )
+                self.assertEqual(int(deleted["facts_deleted"]), 1)
+                self.assertIsNone(store.get_fact(int(alpha["id"])))
+                self.assertIsNotNone(store.get_fact(int(beta["id"])))
+            finally:
+                recall.close()
+                store.close()
+
     def test_purge_session_rejects_outside_scope_and_preserves_rows(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lm-security-purge-") as tmp:
             db_path = Path(tmp) / "memory.db"

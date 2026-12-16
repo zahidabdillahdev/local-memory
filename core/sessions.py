@@ -384,6 +384,8 @@ def _session_purge_counts(
     session_id: str,
     *,
     include_facts: bool = False,
+    fact_clause: str = "",
+    fact_params: tuple[Any, ...] = (),
 ) -> dict[str, Any]:
     """Count exactly what :meth:`SessionRecall.purge_session` would remove.
 
@@ -448,8 +450,11 @@ def _session_purge_counts(
         (sid,),
     )
 
-    fact_clause, fact_params = _fact_scope_clause(conn, sid)
-    linked_facts = _count_rows(conn, "facts", fact_clause, fact_params)
+    if fact_clause:
+        linked_facts = _count_rows(conn, "facts", fact_clause, fact_params)
+    else:
+        fact_clause, fact_params = _fact_scope_clause(conn, sid)
+        linked_facts = _count_rows(conn, "facts", fact_clause, fact_params)
     facts = linked_facts if include_facts else 0
     fact_embeddings = 0
     fact_history = 0
@@ -2675,7 +2680,14 @@ class SessionRecall:
         if scoped:
             with self._lock:
                 owner_rows: list[tuple[str, str, str]] = []
-                for table in ("events", "observations"):
+                for table in (
+                    "events",
+                    "observations",
+                    "session_summaries",
+                    "session_learnings",
+                    "session_learning_watermarks",
+                    "deleted_sessions",
+                ):
                     if _table_exists(self._conn, table):
                         owner_rows.extend(
                             (
@@ -2689,16 +2701,16 @@ class SessionRecall:
                                 (sid,),
                             ).fetchall()
                         )
-                if _table_exists(self._conn, "session_summaries"):
+                if _table_exists(self._conn, "session_scopes"):
                     owner_rows.extend(
                         (
-                            str(row["peer_id"] or ""),
+                            "",
                             str(row["workspace_id"] or ""),
                             str(row["scope_id"] or ""),
                         )
                         for row in self._conn.execute(
-                            "SELECT DISTINCT peer_id, workspace_id, scope_id "
-                            "FROM session_summaries WHERE session_id = ?",
+                            "SELECT DISTINCT workspace_id, scope_id "
+                            "FROM session_scopes WHERE session_id = ?",
                             (sid,),
                         ).fetchall()
                     )
@@ -2729,9 +2741,66 @@ class SessionRecall:
                         raise ValueError(
                             "session is outside the current read scope"
                         )
+                if not owner_rows:
+                    orphan_owner = False
+                    for table in ("session_entities", "jobs"):
+                        if not _table_exists(self._conn, table):
+                            continue
+                        if table == "jobs":
+                            job_where, job_params = _job_session_clause(
+                                self._conn, sid
+                            )
+                            count = int(
+                                self._conn.execute(
+                                    f"SELECT COUNT(*) FROM jobs WHERE {job_where}",
+                                    job_params,
+                                ).fetchone()[0]
+                            )
+                            if count:
+                                orphan_owner = True
+                        else:
+                            count = int(
+                                self._conn.execute(
+                                    "SELECT COUNT(*) FROM session_entities "
+                                    "WHERE session_id = ?",
+                                    (sid,),
+                                ).fetchone()[0]
+                            )
+                            if count:
+                                orphan_owner = True
+                    if orphan_owner:
+                        raise ValueError(
+                            "session ownership cannot be established; "
+                            "refusing scoped purge"
+                        )
         with self._lock:
+            fact_clause, fact_params = _fact_scope_clause(self._conn, sid)
+            if fact_clause != "0" and scoped:
+                extra_clauses = [f"({fact_clause})"]
+                extra_params = list(fact_params)
+                if peer_id:
+                    extra_clauses.append("peer_id = ?")
+                    extra_params.append(str(peer_id))
+                if workspace_id:
+                    extra_clauses.append("workspace_id = ?")
+                    extra_params.append(str(workspace_id))
+                scope_sql, scope_params = _scope_predicate(
+                    "scope_id",
+                    scope_id=scope_id,
+                    scope_ids=scope_ids,
+                    all_scopes=all_scopes,
+                )
+                if scope_sql:
+                    extra_clauses.append(scope_sql.strip()[4:].strip())
+                    extra_params.extend(scope_params)
+                fact_clause = " AND ".join(extra_clauses)
+                fact_params = tuple(extra_params)
             preview = _session_purge_counts(
-                self._conn, sid, include_facts=include_facts
+                self._conn,
+                sid,
+                include_facts=include_facts,
+                fact_clause=fact_clause,
+                fact_params=fact_params,
             )
         if dry_run:
             with self._lock:
@@ -2794,27 +2863,6 @@ class SessionRecall:
             fact_outcomes_deleted = 0
             retrieval_feedback_deleted = 0
             if include_facts:
-                fact_clause, fact_params = _fact_scope_clause(self._conn, sid)
-                if fact_clause != "0" and scoped:
-                    extra_clauses = [f"({fact_clause})"]
-                    extra_params = list(fact_params)
-                    if peer_id:
-                        extra_clauses.append("peer_id = ?")
-                        extra_params.append(str(peer_id))
-                    if workspace_id:
-                        extra_clauses.append("workspace_id = ?")
-                        extra_params.append(str(workspace_id))
-                    scope_sql, scope_params = _scope_predicate(
-                        "scope_id",
-                        scope_id=scope_id,
-                        scope_ids=scope_ids,
-                        all_scopes=all_scopes,
-                    )
-                    if scope_sql:
-                        extra_clauses.append(scope_sql.strip()[4:].strip())
-                        extra_params.extend(scope_params)
-                    fact_clause = " AND ".join(extra_clauses)
-                    fact_params = tuple(extra_params)
                 if fact_clause != "0":
                     embeddings_deleted += _delete_rows(
                         self._conn,

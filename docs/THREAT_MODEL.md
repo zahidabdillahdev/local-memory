@@ -27,11 +27,12 @@ does not create an account, and does not send telemetry.
 | A malicious endpoint redirects credentials | Base URLs with userinfo are rejected; authenticated requests use a redirect handler that refuses cross-origin and HTTPS-downgrade redirects; only `embedding_api_key_env` names are stored |
 | A deleted session remains on disk | `purge_on_session_delete` is opt-in and uses the hard-delete path |
 | A crashed process leaves a stale job | Leases, heartbeats, stale-job recovery, and dead-letter handling |
-| A subagent or task session reads or alters another scope | Isolated `agent:`/`task:` sessions clamp every read (including default, `scope_id`, and `all_scopes`) to Global, the parent project, and their own scope; writes, updates, forgets, approvals, rejections, and session purge are restricted to the session's own scope and peer/workspace |
+| A subagent or task session reads or alters another scope | Isolated `agent:`/`task:` sessions clamp every read (including default, `scope_id`, and `all_scopes`) to Global, the parent project, and their own scope; writes, updates, forgets, approvals, rejections, duplicate reinforcement, and session purge are restricted to the session's own scope and peer/workspace |
 | A prompt-injected model calls an unadvertised legacy tool | The dispatcher rejects destructive and maintenance legacy names (`approve`, `reject`, `purge_session`, `inspect_fact`, `observations`, `pending`, `list`, `import_builtin`, `reindex`, `consolidate`, `promote`, `restore`, and `ask`/`profile`), while every remaining handler binds bare ids to the current peer, workspace, and scope; `inspect_fact` filters lineage and `purge_session`/approve/reject refuse out-of-scope ids |
 | A forged backup alters behavior when restored | Backup inspection opens with `trusted_schema=OFF` and rejects views, unknown triggers, non-FTS5 virtual tables, and triggers whose SQL body differs from the shipped definitions; restore validates before copying and verifies the result |
 | Stored text reaches a tool result without a warning | Prefetch output begins with the untrusted-data header, and search/list/search-events/search-sessions JSON results carry the same notice; suspicious text is still tagged rather than removed |
 | Operator feedback or distillation reaches another scope | `record_feedback` filters the fact lookup by peer/workspace/scope; `improve` applies the caller's scope filters to session summaries, turns, and watermarks, and isolated sessions cannot promote learnings outside their own scope |
+| A scoped session purge removes another owner's rows | Scoped purge checks ownership across events, observations, summaries, learnings, watermarks, tombstones, and session scopes, refuses when only ownerless graph/job rows identify the session, and scopes fact previews and deletion with the same predicate |
 | Pinned human rules are deleted by an agent | The store raises a dedicated `PinnedFactError` subclass of `ValueError`; provider handlers map it to a `FACT_PINNED` error with the CLI unpin hint instead of relying on message text |
 | Hard forget deletes unpinned data irreversibly | `local_memory_forget` is advertised with `hard`/`purge_source`; pinned rules are protected, while unpinned data can be removed by a prompt-injected model—review tool exposure and backups accordingly |
 
@@ -71,5 +72,6 @@ does not create an account, and does not send telemetry.
 permissions, backup checksum status, schema state, orphaned rows, active
 optional LLM flags, and event-retention advisories. The test suite includes
 file-mode assertions, a raw-byte purge regression, secret-redaction checks,
-isolated-scope boundary tests, scoped legacy-handler tests, backup schema checks, operator feedback/distillation scope checks, and
+isolated-scope boundary tests, scoped legacy-handler tests, backup schema checks, operator feedback/distillation scope checks, purge owner/preview
+checks, and
 pinned-rule error tests.
