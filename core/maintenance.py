@@ -9,6 +9,7 @@ backup files with other names are never touched.  New backups are private
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -17,6 +18,24 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+# Triggers created by local-memory itself.  A backup containing other triggers
+# or views could alter or shadow behavior once restored as the live database.
+_ALLOWED_BACKUP_TRIGGERS = frozenset(
+    {
+        "event_chunks_ad",
+        "event_chunks_ai",
+        "event_chunks_au",
+        "events_fts_ad",
+        "events_fts_ai",
+        "facts_ad",
+        "facts_ai",
+        "facts_au",
+        "session_summaries_fts_ad",
+        "session_summaries_fts_ai",
+        "session_summaries_fts_au",
+    }
+)
 
 try:
     from .hardening import (
@@ -330,6 +349,7 @@ def inspect_backup(
         conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA query_only=ON")
+        conn.execute("PRAGMA trusted_schema=OFF")
         checks = [str(row[0]) for row in conn.execute("PRAGMA quick_check")]
         result["quick_check"] = ",".join(checks)
         if checks != ["ok"]:
@@ -368,6 +388,44 @@ def inspect_backup(
             return result
         if expected_schema is not None and newest > int(expected_schema):
             result["status"] = "future_schema"
+            return result
+        schema_rows = conn.execute(
+            "SELECT type, name, sql FROM sqlite_master "
+            "WHERE type IN ('table', 'view', 'trigger')"
+        ).fetchall()
+        views = sorted(
+            str(row["name"]) for row in schema_rows if row["type"] == "view"
+        )
+        if views:
+            result["status"] = "unexpected_schema_object"
+            result["error"] = "backup contains views: " + ", ".join(views)[:200]
+            return result
+        unknown_triggers = sorted(
+            str(row["name"])
+            for row in schema_rows
+            if row["type"] == "trigger"
+            and str(row["name"]) not in _ALLOWED_BACKUP_TRIGGERS
+        )
+        if unknown_triggers:
+            result["status"] = "unexpected_schema_object"
+            result["error"] = (
+                "backup contains unexpected triggers: "
+                + ", ".join(unknown_triggers)[:200]
+            )
+            return result
+        unsupported_virtual_tables = sorted(
+            str(row["name"])
+            for row in schema_rows
+            if row["type"] == "table"
+            and "VIRTUAL TABLE" in str(row["sql"] or "").upper()
+            and not re.search(r"\bUSING\s+fts5\b", str(row["sql"] or ""), re.I)
+        )
+        if unsupported_virtual_tables:
+            result["status"] = "unexpected_schema_object"
+            result["error"] = (
+                "backup contains unsupported virtual tables: "
+                + ", ".join(unsupported_virtual_tables)[:200]
+            )
             return result
         if "facts" in tables:
             result["facts"] = int(

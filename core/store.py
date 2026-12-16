@@ -112,6 +112,10 @@ class SchemaVersionError(RuntimeError):
     """Raised when a database was written by a newer local-memory build."""
 
 
+class PinnedFactError(ValueError):
+    """Raised when an operation would alter a human-pinned rule."""
+
+
 def _coerce_schema_version(value: Any) -> int:
     try:
         return int(value)
@@ -1874,7 +1878,7 @@ class MemoryStore:
                             "peer/workspace/scope; refusing cross-scope supersede"
                         )
                     if bool(old["pinned"]) and not allow_pinned_override:
-                        raise ValueError(
+                        raise PinnedFactError(
                             f"fact {supersedes_id} is a pinned human rule; "
                             "explicit human authorization is required"
                         )
@@ -2254,6 +2258,7 @@ class MemoryStore:
         self,
         fact_id: int,
         *,
+        peer_id: str = "",
         workspace_id: str = "",
         scope_id: str = "",
         scope_ids: Sequence[str] | None = None,
@@ -2262,6 +2267,9 @@ class MemoryStore:
     ) -> dict[str, Any] | None:
         sql = f"SELECT * FROM facts WHERE id = ? AND {_active_fact_sql('facts')}"
         params: list[Any] = [int(fact_id), str(now or utc_now())]
+        if peer_id:
+            sql += " AND peer_id = ?"
+            params.append(str(peer_id))
         if workspace_id:
             sql += " AND workspace_id = ?"
             params.append(str(workspace_id))
@@ -2710,7 +2718,7 @@ class MemoryStore:
                         "reason": skip_reason,
                     }
             if bool(row["pinned"]) and not allow_pinned_override:
-                raise ValueError(
+                raise PinnedFactError(
                     f"fact {fact_id} is a pinned human rule; "
                     "explicit human authorization is required"
                 )
@@ -6215,11 +6223,31 @@ class MemoryStore:
             "valid_to": str(valid_to or "") or None,
         }
 
-    def get_observation(self, observation_id: int) -> dict[str, Any] | None:
+    def get_observation(
+        self,
+        observation_id: int,
+        *,
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
+    ) -> dict[str, Any] | None:
+        sql = "SELECT * FROM observations WHERE id = ?"
+        params: list[Any] = [int(observation_id)]
+        if peer_id:
+            sql += " AND peer_id = ?"
+            params.append(str(peer_id))
+        if workspace_id:
+            sql += " AND workspace_id = ?"
+            params.append(str(workspace_id))
+        scope_sql, scope_params = _scope_predicate(
+            "scope_id", scope_id=scope_id, scope_ids=scope_ids, all_scopes=all_scopes
+        )
+        sql += scope_sql
+        params.extend(scope_params)
         with self._lock:
-            row = self._conn.execute(
-                "SELECT * FROM observations WHERE id = ?", (int(observation_id),)
-            ).fetchone()
+            row = self._conn.execute(sql, tuple(params)).fetchone()
         return dict(row) if row is not None else None
 
     def list_observations(
@@ -7561,35 +7589,72 @@ class MemoryStore:
                 raise
         return {"status": "superseded", "id": old_id, "superseded_by": new_id}
 
-    def fact_lineage(self, fact_id: int) -> dict[str, Any]:
-        """Return predecessor/successor lineage for a fact."""
+    def fact_lineage(
+        self,
+        fact_id: int,
+        *,
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
+    ) -> dict[str, Any]:
+        """Return predecessor/successor lineage for a fact.
+
+        Optional owner and scope filters bind the lookup to the caller's
+        tenant boundary; legacy CLI callers may still pass no filters.
+        """
+
+        def _scoped(table: str) -> tuple[str, list[Any]]:
+            sql = ""
+            params: list[Any] = []
+            if peer_id:
+                sql += " AND peer_id = ?"
+                params.append(str(peer_id))
+            if workspace_id:
+                sql += " AND workspace_id = ?"
+                params.append(str(workspace_id))
+            scope_sql, scope_params = _scope_predicate(
+                f"{table}.scope_id",
+                scope_id=scope_id,
+                scope_ids=scope_ids,
+                all_scopes=all_scopes,
+            )
+            return sql + scope_sql, params + scope_params
 
         with self._lock:
+            fact_filter, fact_params = _scoped("facts")
             row = self._conn.execute(
-                "SELECT * FROM facts WHERE id = ?", (int(fact_id),)
+                f"SELECT * FROM facts WHERE id = ?{fact_filter}",
+                (int(fact_id), *fact_params),
             ).fetchone()
             if row is None:
                 return {"fact": None, "supersedes": [], "superseded_by": None}
+            predecessor_filter, predecessor_params = _scoped("facts")
             predecessors = [
                 dict(item)
                 for item in self._conn.execute(
-                    "SELECT * FROM facts WHERE superseded_by = ? ORDER BY id DESC",
-                    (int(fact_id),),
+                    "SELECT * FROM facts WHERE superseded_by = ?"
+                    f"{predecessor_filter} ORDER BY id DESC",
+                    (int(fact_id), *predecessor_params),
                 ).fetchall()
             ]
             successor = None
             if row["superseded_by"] is not None:
+                successor_filter, successor_params = _scoped("facts")
                 successor_row = self._conn.execute(
-                    "SELECT * FROM facts WHERE id = ?",
-                    (int(row["superseded_by"]),),
+                    "SELECT * FROM facts WHERE id = ?" f"{successor_filter}",
+                    (int(row["superseded_by"]), *successor_params),
                 ).fetchone()
                 successor = dict(successor_row) if successor_row is not None else None
             source_event = None
             if row["source_event_id"] is not None:
+                event_filter, event_params = _scoped("events")
                 event_row = self._conn.execute(
                     "SELECT id, session_id, role, substr(content, 1, 400) AS snippet, "
-                    "created_at, occurred_at FROM events WHERE id = ?",
-                    (int(row["source_event_id"]),),
+                    "created_at, occurred_at FROM events WHERE id = ?"
+                    f"{event_filter}",
+                    (int(row["source_event_id"]), *event_params),
                 ).fetchone()
                 source_event = dict(event_row) if event_row is not None else None
             source_session_id = str(
@@ -7599,10 +7664,17 @@ class MemoryStore:
             )
             source_session = None
             if source_session_id and self._table_exists("session_summaries"):
+                session_scope_sql, session_scope_params = _scope_predicate(
+                    "session_summaries.scope_id",
+                    scope_id=scope_id,
+                    scope_ids=scope_ids,
+                    all_scopes=all_scopes,
+                )
                 session_row = self._conn.execute(
                     "SELECT session_id, title, summary, scope_id, updated_at "
-                    "FROM session_summaries WHERE session_id = ?",
-                    (source_session_id,),
+                    "FROM session_summaries WHERE session_id = ?"
+                    f"{session_scope_sql}",
+                    (source_session_id, *session_scope_params),
                 ).fetchone()
                 source_session = (
                     dict(session_row) if session_row is not None else None

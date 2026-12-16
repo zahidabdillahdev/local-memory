@@ -98,6 +98,7 @@ from .core.promotion import (
     promotion_available,
     target_for_fact,
 )
+from .core.recall import HEADER as UNTRUSTED_HEADER
 from .core.recall import (
     build_prefetch_block,
     filter_profile_for_prefetch,
@@ -136,6 +137,7 @@ from .core.store import (
     CATEGORIES,
     OUTCOME_STATUSES,
     MemoryStore,
+    PinnedFactError,
     fact_is_active,
     looks_like_secret,
     normalize_temporal_time,
@@ -1223,20 +1225,27 @@ class LocalMemoryProvider(MemoryProvider):
         all_scopes: bool = False,
         explicit_scope: str | None = None,
     ) -> dict[str, Any]:
-        """Return store scope filters for the active read context."""
+        """Return store scope filters for the active read context.
 
+        Isolated ``agent:``/``task:`` sessions are a hard read boundary:
+        neither ``all_scopes`` nor an explicit ``scope_id``/``mode=all`` may
+        widen them past Global, their parent project, and their own scope.
+        """
+
+        isolated = str(getattr(self, "_isolated_scope", "") or "")
+        if isolated:
+            allowed = read_scope_ids(
+                isolated,
+                parent_scope=str(getattr(self, "_parent_scope", "") or ""),
+            )
+            if explicit_scope is not None:
+                target = normalize_scope_id(explicit_scope)
+                return {"scope_ids": [target] if target in allowed else []}
+            return {"scope_ids": allowed}
         if all_scopes:
             return {"all_scopes": True}
         if explicit_scope is not None:
             return {"scope_ids": [normalize_scope_id(explicit_scope)]}
-        isolated = str(getattr(self, "_isolated_scope", "") or "")
-        if isolated:
-            return {
-                "scope_ids": read_scope_ids(
-                    isolated,
-                    parent_scope=str(getattr(self, "_parent_scope", "") or ""),
-                )
-            }
         if not self._scope_is_auto():
             return {
                 "scope_ids": [
@@ -1248,6 +1257,28 @@ class LocalMemoryProvider(MemoryProvider):
                 str(getattr(self, "_active_scope", "") or "")
             )
         }
+
+    def _mutation_scope_kwargs(
+        self, args: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Scope filters for mutating operations such as approve/reject."""
+
+        isolated = str(getattr(self, "_isolated_scope", "") or "")
+        if isolated:
+            return {"scope_ids": [isolated]}
+        if args is None:
+            return self._read_scope_kwargs()
+        explicit = args.get("scope_id") if "scope_id" in args else None
+        return self._read_scope_kwargs(
+            all_scopes=bool(args.get("all_scopes", False)),
+            explicit_scope=str(explicit) if explicit is not None else None,
+        )
+
+    def _scope_is_writable(self, scope_id: Any) -> bool:
+        isolated = str(getattr(self, "_isolated_scope", "") or "")
+        if not isolated:
+            return True
+        return normalize_scope_id(str(scope_id or "")) == normalize_scope_id(isolated)
 
     def _associative_recall_kwargs(self) -> dict[str, Any]:
         """Bounded fact-graph args for ``MemoryStore.search_hybrid``."""
@@ -1520,9 +1551,14 @@ class LocalMemoryProvider(MemoryProvider):
         *,
         explicit_scope: str | None = None,
     ) -> str:
-        if explicit_scope is not None:
-            return normalize_scope_id(explicit_scope)
         isolated = str(getattr(self, "_isolated_scope", "") or "")
+        if explicit_scope is not None:
+            target = normalize_scope_id(explicit_scope)
+            if isolated and target != isolated:
+                raise ValueError(
+                    "isolated session can only write to its own scope"
+                )
+            return target
         if isolated:
             return isolated
         if not self._scope_is_auto():
@@ -1613,6 +1649,7 @@ class LocalMemoryProvider(MemoryProvider):
         ):
             old = self._store.get_fact(
                 int(decision.fact_id),
+                peer_id=self._peer_id,
                 workspace_id=self._workspace_id,
                 scope_ids=[str(scope_id or "")],
             )
@@ -1721,6 +1758,7 @@ class LocalMemoryProvider(MemoryProvider):
             if decision is not None and decision.action == "duplicate":
                 existing = self._store.get_fact(
                     int(decision.fact_id or 0),
+                    peer_id=peer_id,
                     workspace_id=self._workspace_id,
                     scope_ids=[str(scope_id or "")],
                 )
@@ -1788,6 +1826,7 @@ class LocalMemoryProvider(MemoryProvider):
         if supersedes_id is not None:
             old = self._store.get_fact(
                 int(supersedes_id),
+                peer_id=peer_id,
                 workspace_id=self._workspace_id,
                 scope_ids=[str(scope_id or "")],
             )
@@ -1911,6 +1950,7 @@ class LocalMemoryProvider(MemoryProvider):
                     try:
                         fact = store.get_fact(
                             int(fact_id),
+                            peer_id=fact_peer,
                             workspace_id=self._workspace_id,
                             **scope_kwargs,
                         )
@@ -2006,6 +2046,7 @@ class LocalMemoryProvider(MemoryProvider):
             try:
                 fact = store.get_fact(
                     int(fact_id),
+                    peer_id=str(peer_id),
                     workspace_id=self._workspace_id,
                     **scope_kwargs,
                 )
@@ -3046,10 +3087,20 @@ class LocalMemoryProvider(MemoryProvider):
         if fact_id is not None:
             fact = self._store.get_fact(
                 int(fact_id),
+                peer_id=self._peer_id,
                 workspace_id=self._workspace_id,
                 **read_scope,
             )
-            lineage = self._store.fact_lineage(int(fact_id))
+            lineage = (
+                self._store.fact_lineage(
+                    int(fact_id),
+                    peer_id=self._peer_id,
+                    workspace_id=self._workspace_id,
+                    **read_scope,
+                )
+                if fact is not None
+                else {}
+            )
             fact_candidates.append(
                 {
                     "fact_id": int(fact_id),
@@ -4888,6 +4939,26 @@ class LocalMemoryProvider(MemoryProvider):
         if not self._store:
             return _error("local memory is not initialized")
         try:
+            guarded = {
+                "local_memory_approve",
+                "local_memory_reject",
+                "local_memory_purge_session",
+                "local_memory_import_builtin",
+                "local_memory_reindex",
+                "local_memory_consolidate",
+                "local_memory_promote",
+                "local_memory_restore",
+                "local_memory_inspect_fact",
+                "local_memory_observations",
+                "local_memory_pending",
+                "local_memory_list",
+                "local_memory_ask",
+                "local_memory_profile",
+            }
+            if tool_name in guarded:
+                return _error(
+                    f"local memory tool is not available: {tool_name}"
+                )
             if tool_name == "local_memory_add":
                 return self._tool_add(args or {})
             if tool_name == "local_memory_record_outcome":
@@ -5044,6 +5115,7 @@ class LocalMemoryProvider(MemoryProvider):
             if duplicate_id is not None:
                 existing = self._store.get_fact(  # type: ignore[union-attr]
                     duplicate_id,
+                    peer_id=self._peer_id,
                     workspace_id=self._workspace_id,
                     **self._read_scope_kwargs(),
                 )
@@ -5198,9 +5270,10 @@ class LocalMemoryProvider(MemoryProvider):
                 field="text",
                 hint="Remove secret-shaped content and retry with safe fact text.",
             )
-        read_scope = self._read_scope_kwargs()
+        read_scope = self._mutation_scope_kwargs()
         old = self._store.get_fact(  # type: ignore[union-attr]
             fact_id,
+            peer_id=self._peer_id,
             workspace_id=self._workspace_id,
             **read_scope,
         )
@@ -5235,6 +5308,13 @@ class LocalMemoryProvider(MemoryProvider):
             scope_move_requested = False
         else:
             target_scope = normalize_scope_id(explicit_scope)
+            if not self._scope_is_writable(target_scope):
+                return _error_meta(
+                    "isolated session can only update facts in its own scope",
+                    code="SCOPE_ISOLATED",
+                    field="scope_id",
+                    hint="Omit scope_id to keep the current isolated scope.",
+                )
             scope_move_requested = target_scope != old_scope
             if (
                 scope_move_requested
@@ -5273,6 +5353,16 @@ class LocalMemoryProvider(MemoryProvider):
                 source_session_id=str(getattr(self, "_session_id", "") or ""),
                 reference_time=str(args.get("reference_time") or ""),
                 evolution_config=self._config,
+            )
+        except PinnedFactError as exc:
+            return _error_meta(
+                str(exc),
+                code="FACT_PINNED",
+                field="fact_id",
+                hint=(
+                    "Ask the human to unpin it first with "
+                    f"`hermes local-memory unpin {fact_id}`, then retry."
+                ),
             )
         except ValueError as exc:
             message = str(exc)
@@ -5444,6 +5534,7 @@ class LocalMemoryProvider(MemoryProvider):
         return _json(
             {
                 "ok": True,
+                "untrusted_notice": UNTRUSTED_HEADER,
                 "mode": "hybrid" if vector_scores else "lexical",
                 "count": len(rows),
                 "results": rows,
@@ -5479,7 +5570,14 @@ class LocalMemoryProvider(MemoryProvider):
             workspace_id=self._workspace_id,
             **read_scope,
         )
-        return _json({"ok": True, "count": len(rows), "results": rows})
+        return _json(
+            {
+                "ok": True,
+                "untrusted_notice": UNTRUSTED_HEADER,
+                "count": len(rows),
+                "results": rows,
+            }
+        )
 
     def _tool_search_sessions(self, args: dict[str, Any]) -> str:
         if self._sessions is None:
@@ -5572,7 +5670,15 @@ class LocalMemoryProvider(MemoryProvider):
             injected=len(rows),
             mode=mode,
         )
-        return _json({"ok": True, "mode": mode, "count": len(rows), "results": rows})
+        return _json(
+            {
+                "ok": True,
+                "untrusted_notice": UNTRUSTED_HEADER,
+                "mode": mode,
+                "count": len(rows),
+                "results": rows,
+            }
+        )
 
     def _embedding_status(self) -> str:
         provider = normalize_embedding_provider(
@@ -5696,6 +5802,11 @@ class LocalMemoryProvider(MemoryProvider):
         *,
         default_all_scopes: bool = False,
     ) -> dict[str, Any]:
+        if str(getattr(self, "_isolated_scope", "") or ""):
+            explicit = args.get("scope_id") if "scope_id" in args else None
+            return self._read_scope_kwargs(
+                explicit_scope=str(explicit) if explicit is not None else None
+            )
         if "all_scopes" in args and args.get("all_scopes") is not None:
             if bool(args.get("all_scopes")):
                 return {"all_scopes": True}
@@ -5875,6 +5986,9 @@ class LocalMemoryProvider(MemoryProvider):
         rows = self._store.list_observations(
             status=str(args.get("status") or ""),
             limit=max(1, min(limit, 100)),
+            peer_id=self._peer_id,
+            workspace_id=self._workspace_id,
+            **self._agent_scope_kwargs(args),
         )
         return _json({"ok": True, "count": len(rows), "results": rows})
 
@@ -6365,15 +6479,27 @@ class LocalMemoryProvider(MemoryProvider):
         rows = self._store.list_observations(
             status="candidate",
             limit=limit,
+            peer_id=self._peer_id,
             workspace_id=self._workspace_id,
             **read_scope,
         )
         return _json({"ok": True, "count": len(rows), "results": rows})
 
-    def _approve_one(self, observation_id: int) -> dict[str, Any]:
+    def _approve_one(
+        self,
+        observation_id: int,
+        scope_kwargs: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         if not self._store or self._resolver is None:
             return {"status": "error", "error": "local memory is not initialized"}
-        observation = self._store.get_observation(observation_id)
+        if scope_kwargs is None:
+            scope_kwargs = self._mutation_scope_kwargs()
+        observation = self._store.get_observation(
+            observation_id,
+            peer_id=self._peer_id,
+            workspace_id=self._workspace_id,
+            **scope_kwargs,
+        )
         if observation is None:
             return {"status": "not_found", "id": observation_id}
         if str(observation.get("status")) != "candidate":
@@ -6402,6 +6528,7 @@ class LocalMemoryProvider(MemoryProvider):
             rows = self._store.list_observations(  # type: ignore[union-attr]
                 status="candidate",
                 limit=200,
+                peer_id=self._peer_id,
                 workspace_id=self._workspace_id,
                 before_id=before_id,
                 **scope_kwargs,
@@ -6421,16 +6548,15 @@ class LocalMemoryProvider(MemoryProvider):
                 minimum = max(0.0, min(1.0, float(args.get("min_confidence", 0.0))))
             except (TypeError, ValueError):
                 minimum = 0.0
-            scope_kwargs = self._read_scope_kwargs(
-                all_scopes=bool(args.get("all_scopes", False)),
-                explicit_scope=args.get("scope_id") if "scope_id" in args else None,
-            )
+            scope_kwargs = self._mutation_scope_kwargs(args)
             results = []
             for rows in self._candidate_observation_batches(scope_kwargs):
                 for row in rows:
                     if float(row.get("confidence") or 0.0) < minimum:
                         continue
-                    results.append(self._approve_one(int(row["id"])))
+                    results.append(
+                        self._approve_one(int(row["id"]), scope_kwargs)
+                    )
             return _json(
                 {
                     "ok": True,
@@ -6444,16 +6570,20 @@ class LocalMemoryProvider(MemoryProvider):
             observation_id = int(args.get("id"))
         except (TypeError, ValueError):
             return _error("id is required unless all=true")
-        return _json({"ok": True, **self._approve_one(observation_id)})
+        return _json(
+            {
+                "ok": True,
+                **self._approve_one(
+                    observation_id, self._mutation_scope_kwargs(args)
+                ),
+            }
+        )
 
     def _tool_reject(self, args: dict[str, Any]) -> str:
         if not self._store:
             return _error("local memory is not initialized")
         if bool(args.get("all", False)):
-            scope_kwargs = self._read_scope_kwargs(
-                all_scopes=bool(args.get("all_scopes", False)),
-                explicit_scope=args.get("scope_id") if "scope_id" in args else None,
-            )
+            scope_kwargs = self._mutation_scope_kwargs(args)
             rejected = 0
             for rows in self._candidate_observation_batches(scope_kwargs):
                 for row in rows:
@@ -6464,7 +6594,12 @@ class LocalMemoryProvider(MemoryProvider):
             observation_id = int(args.get("id"))
         except (TypeError, ValueError):
             return _error("id is required unless all=true")
-        observation = self._store.get_observation(observation_id)
+        observation = self._store.get_observation(
+            observation_id,
+            peer_id=self._peer_id,
+            workspace_id=self._workspace_id,
+            **self._mutation_scope_kwargs(args),
+        )
         if observation is None:
             return _error(f"observation {observation_id} not found")
         self._store.resolve_observation(observation_id, "rejected")
@@ -6483,6 +6618,7 @@ class LocalMemoryProvider(MemoryProvider):
             return _error("fact_id is required")
         fact = self._store.get_fact(
             fact_id,
+            peer_id=self._peer_id,
             workspace_id=self._workspace_id,
             **self._read_scope_kwargs(),
         )
@@ -6667,7 +6803,18 @@ class LocalMemoryProvider(MemoryProvider):
                 purge_source=purge_source,
                 peer_id=self._peer_id,
                 workspace_id=self._workspace_id,
-                **self._read_scope_kwargs(),
+                **self._mutation_scope_kwargs(args),
+            )
+        except PinnedFactError as exc:
+            return _error_meta(
+                str(exc),
+                code="FACT_PINNED",
+                field="fact_id",
+                hint=(
+                    "A human must run "
+                    f"`hermes local-memory forget {fact_id} --allow-pinned` "
+                    "to authorize deleting a pinned rule."
+                ),
             )
         except ValueError as exc:
             message = str(exc)
@@ -6720,7 +6867,7 @@ class LocalMemoryProvider(MemoryProvider):
             peer_id=self._peer_id,
             workspace_id=self._workspace_id,
             embed_fact=self._embed_fact,
-            **self._read_scope_kwargs(),
+            **self._mutation_scope_kwargs(),
         )
         if str(result.get("status") or "") == "restored":
             self._refresh_representation()
@@ -6731,7 +6878,19 @@ class LocalMemoryProvider(MemoryProvider):
             fact_id = int(args.get("fact_id"))
         except (TypeError, ValueError):
             return _error("fact_id must be an integer")
-        lineage = self._store.fact_lineage(fact_id)  # type: ignore[union-attr]
+        peer_id = str(getattr(self, "_peer_id", "") or "")
+        workspace_id = str(getattr(self, "_workspace_id", "") or "")
+        scope_kwargs = (
+            self._agent_scope_kwargs(args)
+            if hasattr(self, "_scope_context") or hasattr(self, "_isolated_scope")
+            else {}
+        )
+        lineage = self._store.fact_lineage(  # type: ignore[union-attr]
+            fact_id,
+            peer_id=peer_id,
+            workspace_id=workspace_id,
+            **scope_kwargs,
+        )
         if not lineage.get("fact"):
             return _error(f"fact {fact_id} was not found")
         return _json({"ok": True, **lineage})
@@ -6743,9 +6902,16 @@ class LocalMemoryProvider(MemoryProvider):
         if not session_id:
             return _error("session_id is required")
         include_facts = bool(args.get("include_facts", False))
-        result = self._sessions.purge_session(
-            session_id, include_facts=include_facts
-        )
+        try:
+            result = self._sessions.purge_session(
+                session_id,
+                include_facts=include_facts,
+                peer_id=self._peer_id,
+                workspace_id=self._workspace_id,
+                **self._mutation_scope_kwargs(args),
+            )
+        except ValueError as exc:
+            return _error(str(exc))
         return _json({"ok": True, **result})
 
     def _tool_list(self, args: dict[str, Any]) -> str:
@@ -6765,7 +6931,14 @@ class LocalMemoryProvider(MemoryProvider):
             workspace_id=self._workspace_id,
             **read_scope,
         )
-        return _json({"ok": True, "count": len(rows), "results": rows})
+        return _json(
+            {
+                "ok": True,
+                "untrusted_notice": UNTRUSTED_HEADER,
+                "count": len(rows),
+                "results": rows,
+            }
+        )
 
     # -- setup and backup --------------------------------------------------
 
