@@ -6,6 +6,47 @@ independent of the package version and is called out explicitly.
 
 ## [Unreleased]
 
+### Stale fact lifecycle
+
+- Dream, review, and `maintain --stale` now share one deterministic stale
+  predicate in `core/stale.py`: category not in
+  `{user_pref, decision, outcome}`, `recall_count == 0`, age of at least 180
+  days since `created_at`, and `importance < 0.35`. Pinned facts are never
+  archived by the stale pass; review still lists pinned stale facts as stale
+  items with only the `inspect` action, and dream excludes pinned facts from
+  its report-only stale candidates. The new stale pass has no automatic
+  trigger: dream, review loading, background jobs, and startup never run it;
+  only an explicit `maintain --stale --yes` archives through this lifecycle.
+- Added `hermes local-memory maintain --stale [--dry-run] [--yes] [--by ACTOR]
+  [--reason TEXT] [--json]`. Dry-run is the default and `--dry-run` wins over
+  `--yes`; existing `maintain` behavior is unchanged without `--stale`.
+  `--by`/`--reason` now require `--stale` or the existing `--observations
+  --resolve-exact-duplicates` cleanup and exit 2 otherwise, so the duplicate
+  cleanup flags keep working.
+- The stale pass scans up to 5000 active facts (lowest ids first) and reports
+  `facts_scanned`, `facts_total`, and `partial` truthfully. Human output shows
+  scan coverage, eligible/archived counts, skip counts (`pinned`, `protected
+  category`, `too young`, `recalled`, `importance too high`), pinned ids,
+  eligible fact lines with age and importance reason, changed-fact skips, and
+  the dry-run footer. JSON reports `actions.stale` with `ok`, `thresholds`,
+  `scan_limit`, `eligible`/`eligible_ids`/`eligible_count`,
+  `skipped`/`skipped_counts`/`skipped_ids_by_reason`,
+  `archived`/`archived_ids`/`archived_count`, `skipped_at_apply`, `errors`,
+  `actor`, `reason`, `would_archive`, and
+  `dry_run`/`apply`/`applied`/`read_only`.
+- Apply re-verifies eligibility under the store lock and a `BEGIN IMMEDIATE`
+  transaction before each archive, reporting facts changed since the scan in
+  `skipped_at_apply`. Only eligible non-pinned facts are archived through
+  `forget_fact(hard=False, allow_pinned_override=False)`: `valid_to` is set (no
+  hard delete), fact embeddings are deleted, and `fact_history` records
+  `action="forget"` with `actor`/`reason` metadata (defaults `cli-maintain` and
+  `stale archive`; a custom `--reason` is recorded). Non-eligible facts are
+  untouched, repeated runs are idempotent, and schema v22 is unchanged.
+  Archived facts can be restored with `hermes local-memory restore <fact_id>`,
+  which returns them to active status, records `restore` history, and refreshes
+  their embedding when an embedder is configured (`embedding_queued`; otherwise
+  `needs_embedding: true`).
+
 ### Review Center queue hygiene
 
 - `hermes local-memory review --limit N` now accepts up to 5000 queue items

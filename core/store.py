@@ -47,6 +47,7 @@ try:
         passes_signal_gate,
         semantic_fallback_admits,
     )
+    from .stale import stale_skip_reason
     from .turn_index import build_event_chunks
 except ImportError:  # direct import from the plugin directory
     from core.accel import optional_numpy as _optional_numpy
@@ -74,6 +75,7 @@ except ImportError:  # direct import from the plugin directory
         passes_signal_gate,
         semantic_fallback_admits,
     )
+    from core.stale import stale_skip_reason
     from core.turn_index import build_event_chunks
 
 logger = logging.getLogger(__name__)
@@ -2622,6 +2624,8 @@ class MemoryStore:
         *,
         hard: bool = False,
         reason: str = "forget",
+        actor: str = "",
+        stale_only: bool = False,
         peer_id: str = "",
         workspace_id: str = "",
         scope_id: str = "",
@@ -2630,8 +2634,14 @@ class MemoryStore:
         allow_pinned_override: bool = False,
         purge_source: bool = False,
     ) -> dict[str, Any]:
+        if stale_only and hard:
+            raise ValueError("stale_only archival requires hard=False")
         now = utc_now()
-        sql = "SELECT id, text, pinned, source_event_id FROM facts WHERE id = ?"
+        sql = (
+            "SELECT id, text, pinned, source_event_id, category, "
+            "recall_count, importance, created_at, valid_to, superseded_by "
+            "FROM facts WHERE id = ?"
+        )
         params: list[Any] = [int(fact_id)]
         if peer_id:
             sql += " AND peer_id = ?"
@@ -2645,9 +2655,34 @@ class MemoryStore:
         sql += scope_sql
         params.extend(scope_params)
         with self._lock, self._conn:
+            if stale_only:
+                # Serialize the stale re-check and soft archive update so a
+                # concurrent writer cannot change eligibility between them.
+                self._conn.execute("BEGIN IMMEDIATE")
             row = self._conn.execute(sql, tuple(params)).fetchone()
             if row is None:
                 return {"status": "not_found", "id": int(fact_id)}
+            if stale_only:
+                row_data = dict(row)
+                if bool(row["pinned"]):
+                    return {
+                        "status": "skipped",
+                        "id": int(fact_id),
+                        "reason": "pinned",
+                    }
+                if not fact_is_active(row_data, now=now):
+                    return {
+                        "status": "skipped",
+                        "id": int(fact_id),
+                        "reason": "not_active",
+                    }
+                skip_reason = stale_skip_reason(row_data, now=now)
+                if skip_reason:
+                    return {
+                        "status": "skipped",
+                        "id": int(fact_id),
+                        "reason": skip_reason,
+                    }
             if bool(row["pinned"]) and not allow_pinned_override:
                 raise ValueError(
                     f"fact {fact_id} is a pinned human rule; "
@@ -2710,6 +2745,12 @@ class MemoryStore:
                 "DELETE FROM embeddings WHERE owner_type = 'fact' AND owner_id = ?",
                 (str(int(fact_id)),),
             )
+            metadata: dict[str, Any] = {
+                "reason": redact_secrets(str(reason or ""))
+            }
+            actor_text = redact_secrets(str(actor or "")).strip()
+            if actor_text:
+                metadata["actor"] = actor_text
             self._conn.execute(
                 """
                 INSERT INTO fact_history (
@@ -2722,10 +2763,7 @@ class MemoryStore:
                     row["text"],
                     None,
                     now,
-                    json.dumps(
-                        {"reason": redact_secrets(str(reason or ""))},
-                        ensure_ascii=False,
-                    ),
+                    json.dumps(metadata, ensure_ascii=False),
                 ),
             )
         return {

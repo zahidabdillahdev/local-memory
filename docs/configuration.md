@@ -478,6 +478,67 @@ hermes local-memory maintain --observations --resolve-exact-duplicates --yes \
   --by operator --reason "cleaned duplicate candidates"
 ```
 
+### Stale fact archival
+
+Dream, review, and `maintain --stale` share one deterministic stale predicate in
+`core/stale.py` with fixed thresholds (there is no new config key): a fact is
+stale when its category is not `user_pref`, `decision`, or `outcome`,
+`recall_count` is `0`, age since `created_at` is at least 180 days, and
+`importance` is below `0.35`. Pinned facts are never archived by the stale
+pass. Review still shows pinned stale facts as stale items with only the
+`inspect` action, and dream leaves pinned facts out of its report-only stale
+candidates. The stale pass has no automatic trigger in dream, review loading,
+background jobs, or startup; it soft-archives facts only when
+`maintain --stale --yes` is invoked explicitly.
+
+Preview the pass first (dry-run is the default and `--dry-run` wins over
+`--yes`):
+
+```bash
+hermes local-memory maintain --stale --dry-run
+hermes local-memory maintain --stale --dry-run --json
+```
+
+Each pass scans up to 5000 active facts (lowest ids first) and reports
+`facts_scanned`, `facts_total`, and `partial` when the active set is larger,
+instead of truncating silently. Eligible facts list ids with age, importance,
+and a short reason; skipped facts are grouped by `pinned`, `protected_category`,
+`too_young`, `recalled`, and `importance_too_high` in `skipped_counts` and
+`skipped_ids_by_reason`. JSON is under `actions.stale` with `ok`, `thresholds`
+(`age_days` 180, `min_importance` 0.35), `scan_limit`, `eligible`,
+`eligible_ids`, `eligible_count`, `skipped`, `skipped_counts`, `skipped_total`,
+`skipped_ids_by_reason`, `archived`, `archived_ids`, `archived_count`,
+`skipped_at_apply`, `errors`, `actor`, `reason`, `would_archive`, and the
+`dry_run`/`apply`/`applied`/`read_only` flags. Human output prints scan
+coverage, eligible/archived counts, skip labels, pinned ids, one line per
+eligible fact, and a `partial` marker when bounded.
+
+Apply with an explicit actor and optional reason:
+
+```bash
+hermes local-memory maintain --stale --yes
+hermes local-memory maintain --stale --yes --by operator --reason "quarterly cleanup"
+```
+
+Apply re-verifies eligibility under the store lock and a `BEGIN IMMEDIATE`
+transaction immediately before each archive; facts that changed so they no
+longer qualify appear in `skipped_at_apply`. Only eligible non-pinned facts are
+archived, through the existing soft-forget path
+(`forget_fact(hard=False, allow_pinned_override=False)`): `valid_to` is set (no
+hard delete; the row stays recoverable), fact embeddings are deleted, and
+`fact_history` records `action="forget"` with `{"reason": ..., "actor": ...}`
+metadata (defaults `cli-maintain` and `stale archive`; a custom `--reason` is
+redacted and recorded). Ordinary `forget` metadata is unchanged. Non-eligible
+facts are untouched, repeated runs are idempotent, and schema v22 is unchanged.
+Archived facts can be recovered with `hermes local-memory restore <fact_id>`,
+which returns the fact to active status, writes `restore` history, and refreshes
+its embedding when an embedder is configured (`embedding_queued`; otherwise the
+restore reports `needs_embedding: true`).
+
+`--by` and `--reason` are accepted only with `--stale` or the existing
+`--observations --resolve-exact-duplicates` cleanup; other `maintain` selections
+exit with code 2. Without `--stale`, `maintain` behavior is unchanged.
+
 Nothing is deleted or modified unless `--yes` is passed.
 Background overhead is bounded too: WAL connections cap the `-wal` sidecar
 with a 500-page autocheckpoint and a 2 MiB `journal_size_limit`, the
@@ -529,6 +590,7 @@ hermes local-memory resolve <lesson-id> --decision approve --by user \
 hermes local-memory trace "preferred editor" --json
 hermes local-memory quality --since 7d --json   # legacy + current_mode metrics
 hermes local-memory maintain --drift-audit --json  # read-only stale version claims
+hermes local-memory maintain --stale --dry-run      # preview stale facts; --yes soft-archives eligible non-pinned facts
 hermes local-memory health
 hermes local-memory doctor
 hermes local-memory doctor --fix --dry-run

@@ -141,6 +141,7 @@ hermes local-memory compact --dry-run # preview orphan/FTS/WAL maintenance
 hermes local-memory maintain --jobs --dry-run # explicit retention; add --yes to apply
 hermes local-memory maintain --observations --dry-run # revalidate observation conflicts; --yes clears stale targets only
 hermes local-memory maintain --observations --resolve-exact-duplicates --dry-run # preview duplicate cleanup
+hermes local-memory maintain --stale --dry-run # preview stale facts; --yes soft-archives eligible non-pinned facts
 hermes local-memory maintain --links-backfill --dry-run # preview FTS-only evolution links; --yes creates missing links only
 hermes local-memory maintain --drift-audit --json # read-only version/schema claim audit (never writes)
 hermes local-memory compact --vacuum  # compact storage + optional VACUUM
@@ -185,6 +186,33 @@ appended as `exact duplicate of active fact #<id>`. Plain
 `maintain --observations --yes` still clears stale annotations only; both run
 when requested together. The observations action reports `duplicate_cleanup`
 and `resolved_duplicates`.
+
+Stale facts use one shared deterministic predicate: category not
+`user_pref`/`decision`/`outcome`, `recall_count` is `0`, age is at least 180
+days, and importance is below `0.35`. Pinned facts are never archived by the
+stale pass; review keeps pinned stale items with `inspect` only, and dream
+leaves pinned facts out of its stale candidates. `maintain --stale` is dry-run
+by default, `--dry-run` wins over `--yes`, and `--by`/`--reason` require
+`--stale` (or the legacy `--observations --resolve-exact-duplicates` cleanup)
+or exit 2. Each pass scans up to 5000 active facts (lowest ids first) and
+reports `facts_scanned`,
+`facts_total`, and `partial` truthfully. The report is under `actions.stale`
+with `ok`, `thresholds`, `scan_limit`,
+`eligible`/`eligible_ids`/`eligible_count`,
+`skipped_counts`/`skipped_ids_by_reason` (`pinned`, `protected_category`,
+`too_young`, `recalled`, `importance_too_high`), `archived`/`archived_ids`/
+`archived_count`, `skipped_at_apply`, `errors`, `actor`, `reason`,
+`would_archive`, and `dry_run`/`apply`/`applied`/`read_only`. Apply re-verifies
+eligibility under the store lock, lists changed facts in `skipped_at_apply`,
+soft-archives only eligible non-pinned facts through the forget path (`valid_to`
+set, embeddings deleted, `fact_history` `forget` metadata carrying actor and
+reason), leaves non-eligible facts untouched, is idempotent, and keeps schema
+v22. Recover archived facts with `hermes local-memory restore <fact_id>` (active
+again, `restore` history, `embedding_queued` when an embedder is configured,
+otherwise `needs_embedding: true`).
+Do not pass `--yes` for `--stale` without explicit user confirmation; preview
+with `--dry-run` first. Nothing runs the stale pass automatically in dream,
+review loading, background jobs, or startup.
 
 Back up/sync to Git or dotfiles deterministically:
 

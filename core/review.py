@@ -9,41 +9,42 @@ never expands the schema.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from typing import Any, Sequence
 
 try:
     from .conflict import audit_fact_conflicts
-    from .dream import STALE_AGE_DAYS, STALE_MIN_IMPORTANCE
     from .extraction import (
         approve_observation,
         revalidate_observation_conflicts,
     )
+    from .stale import (
+        STALE_AGE_DAYS,  # noqa: F401 - re-exported for compatibility
+        STALE_MIN_IMPORTANCE,  # noqa: F401 - re-exported for compatibility
+        STALE_PROTECTED_CATEGORIES,
+        stale_predicate,
+    )
+    from .stale import age_days as _age_days
 except ImportError:  # direct import from the plugin directory
     from core.conflict import audit_fact_conflicts
-    from core.dream import STALE_AGE_DAYS, STALE_MIN_IMPORTANCE
     from core.extraction import (
         approve_observation,
         revalidate_observation_conflicts,
     )
+    from core.stale import (
+        STALE_AGE_DAYS,  # noqa: F401 - re-exported for compatibility
+        STALE_MIN_IMPORTANCE,  # noqa: F401 - re-exported for compatibility
+        STALE_PROTECTED_CATEGORIES,
+        stale_predicate,
+    )
+    from core.stale import age_days as _age_days
 
 _KIND_ORDER = {"conflict": 0, "pending": 1, "feedback": 2, "stale": 3}
 _SUBKIND_ORDER = {"duplicate": 0, "conflict": 1, "review": 2}
-_PROTECTED_CATEGORIES = {"user_pref", "decision", "outcome"}
+_PROTECTED_CATEGORIES = STALE_PROTECTED_CATEGORIES
 _APPROVED_OBSERVATION_STATUSES = {"created", "superseded", "duplicate"}
 _MAX_TEXT = 160
 MAX_REVIEW_ITEM_LIMIT = 5000
 MAX_REVIEW_FACTS_LIMIT = 2000
-
-
-def _age_days(value: Any) -> float:
-    try:
-        stamp = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
-        if stamp.tzinfo is None:
-            stamp = stamp.replace(tzinfo=timezone.utc)
-        return max(0.0, (datetime.now(timezone.utc) - stamp).total_seconds() / 86400.0)
-    except (TypeError, ValueError, OverflowError):
-        return 0.0
 
 
 def _short(text: Any, limit: int = _MAX_TEXT) -> str:
@@ -400,13 +401,7 @@ def build_review_queue(
     stale_ids: set[int] = set()
     for fact in facts:
         fact_id = _int(fact.get("id"))
-        category = str(fact.get("category") or "general")
-        if (
-            category not in _PROTECTED_CATEGORIES
-            and _int(fact.get("recall_count")) == 0
-            and _age_days(fact.get("created_at")) >= STALE_AGE_DAYS
-            and _float(fact.get("importance")) < STALE_MIN_IMPORTANCE
-        ):
+        if stale_predicate(fact):
             stale_items.append(_stale_item(fact))
             stale_ids.add(fact_id)
         summary = feedback_map.get(fact_id) or {}
