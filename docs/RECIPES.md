@@ -31,7 +31,8 @@ Expected results:
 - `local_memory.json` gets `"semantic_recall": false`,
   `"embedding_provider": "none"`, `"embedding_preset": ""`.
 - `doctor --json` reports `embedding:status` = FTS5/BM25 only, **0 fail**, and
-  `embedding:local-deps` as optional (torch/transformers are not needed).
+  `embedding:local-deps` as optional (the `local-embeddings` extra is not
+  needed).
 - Recall uses FTS5/BM25 with calibrated importance/recency/trust, temporal
   windows, graph-link expansion, and retrieval feedback.
 

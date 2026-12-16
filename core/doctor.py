@@ -3,8 +3,9 @@
 Checks are read-only.  Explicit ``--fix`` repairs are limited to file
 permissions, missing checksum sidecars, and removing orphaned ``fact_links`` /
 ``fact_outcomes`` rows that point to nonexistent facts.  It never invokes pip:
-Hermes installs the plugin's declared ``python_dependencies`` when the plugin
-is enabled.
+Hermes installs the plugin's declared base ``python_dependencies`` when the
+plugin is enabled; local HF embeddings use the optional ``local-embeddings``
+extra, which doctor reports but never installs.
 """
 
 from __future__ import annotations
@@ -49,6 +50,7 @@ MIN_RICH = "13.7"
 MIN_TEXTUAL = "0.86"
 MIN_TRANSFORMERS = "4.51.0"
 MIN_SENTENCE_TRANSFORMERS = "5.0.0"
+OPTIONAL_LOCAL_EMBEDDINGS_EXTRA = "local-embeddings"
 PROVENANCE_FIX_HINT = "hermes local-memory maintain --provenance --dry-run"
 
 OK = "ok"
@@ -198,44 +200,57 @@ def _check_package(
     minimum: str = "",
     label: str = "",
     category: str = "CLI & TUI Dependencies",
+    optional_extra: str = "",
 ) -> Check:
     pip_name = pip_name or import_name
     name = label or import_name
+    install_via = (
+        (
+            f"Install the optional '{optional_extra}' extra in the Python "
+            "environment running Hermes, then restart; doctor never installs "
+            "packages."
+        )
+        if optional_extra
+        else (
+            "Hermes installs python_dependencies when the plugin is "
+            "enabled; re-enable the plugin and restart Hermes"
+        )
+    )
     if not _package_available(import_name):
+        details: dict[str, Any] = {
+            "package": pip_name,
+            "import_name": import_name,
+            "install_via": install_via,
+        }
+        if optional_extra:
+            details["optional_extra"] = optional_extra
         return Check(
             id=f"package:{import_name}",
             category=category,
             name=name,
             status=FAIL,
             message=f"{name} is not installed",
-            details={
-                "package": pip_name,
-                "import_name": import_name,
-                "install_via": (
-                    "Hermes installs python_dependencies when the plugin is "
-                    "enabled; re-enable the plugin and restart Hermes"
-                ),
-            },
+            details=details,
             repairable=False,
         )
     installed = _package_version(import_name)
     if minimum and installed and not _version_at_least(installed, minimum):
+        details = {
+            "package": pip_name,
+            "import_name": import_name,
+            "installed": installed,
+            "minimum": minimum,
+            "install_via": install_via,
+        }
+        if optional_extra:
+            details["optional_extra"] = optional_extra
         return Check(
             id=f"package:{import_name}",
             category=category,
             name=name,
             status=WARN,
             message=f"{name} {installed} is below {minimum}",
-            details={
-                "package": pip_name,
-                "import_name": import_name,
-                "installed": installed,
-                "minimum": minimum,
-                "install_via": (
-                    "Hermes installs python_dependencies when the plugin is "
-                    "enabled; re-enable the plugin and restart Hermes"
-                ),
-            },
+            details=details,
             repairable=False,
         )
     return Check(
@@ -342,12 +357,25 @@ def _release_metadata_check() -> Check:
 
 
 def _hermes_version() -> str:
-    try:
-        from hermes_cli.version_info import get_version_info
+    """Return Hermes's base version through its published plugin API.
 
-        return str(get_version_info().base_version or "")
+    ``hermes_user_agent`` is the documented public version seam for plugins;
+    the previous ``get_version_info`` import was private to the CLI.  Keep the
+    standalone-context fallback for direct doctor tests that do not run inside
+    Hermes.
+    """
+
+    try:
+        from hermes_cli.version_info import hermes_user_agent
+
+        probe = str(hermes_user_agent("hermes") or "").strip()
+        if "/" in probe:
+            version = probe.rsplit("/", 1)[1].strip()
+            if version:
+                return version
     except Exception:
-        return str(os.environ.get("HERMES_VERSION") or "")
+        pass
+    return str(os.environ.get("HERMES_VERSION") or "")
 
 
 def _runtime_checks() -> list[Check]:
@@ -900,6 +928,7 @@ def _embedding_status(
             if importlib.util.find_spec(module) is None
         ]
         details["missing_packages"] = missing
+        details["optional_extra"] = OPTIONAL_LOCAL_EMBEDDINGS_EXTRA
         if missing:
             return "missing_dependencies", details
         cache = _hf_cache_dir(config, None)
@@ -1112,7 +1141,11 @@ def _embedding_checks(
     mapped = {
         "fts_only": (OK, "FTS5/BM25 only; no embedding download required"),
         "ready": (OK, "Embedding provider is configured and ready"),
-        "missing_dependencies": (FAIL, "Embedding dependencies or local model cache are missing"),
+        "missing_dependencies": (
+            FAIL,
+            "Local Hugging Face dependencies are missing; install the "
+            f"optional '{OPTIONAL_LOCAL_EMBEDDINGS_EXTRA}' extra",
+        ),
         "incomplete_model_cache": (
             FAIL,
             "Local model cache is incomplete; finish the Hugging Face download",
@@ -1127,6 +1160,15 @@ def _embedding_checks(
         "endpoint_error": (WARN, "Embedding endpoint is unreachable"),
     }
     severity, message = mapped.get(status, (WARN, f"Unknown embedding status: {status}"))
+    if status == "missing_dependencies":
+        missing = [str(item) for item in details.get("missing_packages") or []]
+        if missing:
+            message = (
+                "Local Hugging Face embeddings need the optional "
+                f"'{OPTIONAL_LOCAL_EMBEDDINGS_EXTRA}' extra; missing: "
+                + ", ".join(missing)
+                + ". Doctor never installs packages."
+            )
     return [Check(
         id="embedding:status",
         category="Embedding Provider",
@@ -1218,6 +1260,7 @@ def _embedding_backend_check(
         "cache_exists": cache_exists,
         "required": required,
         "imports": {},
+        "optional_extra": OPTIONAL_LOCAL_EMBEDDINGS_EXTRA,
     }
     if not required:
         return Check(
@@ -1234,7 +1277,7 @@ def _embedding_backend_check(
 
     errors: dict[str, str] = {}
     imports: dict[str, str] = {}
-    for module in ("torch", "sentence_transformers"):
+    for module in ("torch", "transformers", "sentence_transformers"):
         try:
             _import_embedding_backend_module(module)
             imports[module] = "ok"
@@ -1244,10 +1287,13 @@ def _embedding_backend_check(
     details["imports"] = imports
     details["errors"] = errors
     details["hint"] = (
-        "Run 'hermes plugins enable local-memory' and restart Hermes so the "
-        "plugin runs in its managed environment. If local HF embeddings are "
-        "not wanted, switch to FTS5 or a BYOK/Ollama preset with "
-        "'hermes local-memory setup --embedding=... --yes'."
+        "Local Hugging Face embeddings need the optional "
+        f"'{OPTIONAL_LOCAL_EMBEDDINGS_EXTRA}' extra (torch, transformers, "
+        "sentence-transformers) installed in the Python environment Hermes "
+        "uses, then restart Hermes. If local HF embeddings are not wanted, "
+        "switch to FTS5 or a BYOK/Ollama preset with "
+        "'hermes local-memory setup --embedding=... --yes'. Doctor never "
+        "installs packages."
     )
     if errors:
         return Check(
@@ -1286,20 +1332,25 @@ def _optional_local_dependency_check(
         for module, label in _LOCAL_HF_PACKAGES
         if importlib.util.find_spec(module) is None
     ]
-    suffix = f"; not installed: {', '.join(missing)}" if missing else "; all installed"
+    suffix = (
+        f" (missing: {', '.join(missing)})"
+        if missing
+        else "; local HF stack installed"
+    )
     return Check(
         id="embedding:local-deps",
         category="Embedding Provider",
         name="Local HF dependencies (optional)",
         status=OK,
         message=(
-            f"optional for the active {backend} backend{suffix}"
-            if missing
-            else f"optional for the active {backend} backend; all installed"
+            f"optional for the active {backend} backend; local HF uses the "
+            f"'{OPTIONAL_LOCAL_EMBEDDINGS_EXTRA}' extra and base NumPy"
+            f"{suffix}"
         ),
         details={
             "active_backend": backend,
             "optional": True,
+            "optional_extra": OPTIONAL_LOCAL_EMBEDDINGS_EXTRA,
             "missing_packages": missing,
             "required_by_active_backend": False,
         },
@@ -1357,6 +1408,7 @@ def _embedding_detail_checks(
                 pip_name="torch",
                 label="PyTorch",
                 category="Embedding Provider",
+                optional_extra=OPTIONAL_LOCAL_EMBEDDINGS_EXTRA,
             ),
             _check_package(
                 "transformers",
@@ -1364,6 +1416,7 @@ def _embedding_detail_checks(
                 label="Transformers",
                 minimum=MIN_TRANSFORMERS,
                 category="Embedding Provider",
+                optional_extra=OPTIONAL_LOCAL_EMBEDDINGS_EXTRA,
             ),
             _check_package(
                 "sentence_transformers",
@@ -1371,6 +1424,7 @@ def _embedding_detail_checks(
                 label="Sentence Transformers",
                 minimum=MIN_SENTENCE_TRANSFORMERS,
                 category="Embedding Provider",
+                optional_extra=OPTIONAL_LOCAL_EMBEDDINGS_EXTRA,
             ),
             _check_package(
                 "numpy",
@@ -2502,7 +2556,9 @@ def apply_repairs(plan: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Apply a repair plan; side-table orphans are the only memory-row repair.
 
     Package installation is intentionally absent: Hermes owns the plugin
-    environment and installs ``python_dependencies`` when a plugin is enabled.
+    environment and installs declared base ``python_dependencies`` when a
+    plugin is enabled.  Local HF packages are the optional
+    ``local-embeddings`` extra and are never installed here.
     """
 
     results: list[dict[str, Any]] = []
@@ -2571,7 +2627,29 @@ def next_steps(report: DoctorReport) -> list[str]:
         for check in report.checks
         if check.id.startswith("package:") and check.status in {FAIL, WARN}
     ]
-    if missing_packages:
+    optional_packages = [
+        check for check in missing_packages if check.details.get("optional_extra")
+    ]
+    base_packages = [
+        check for check in missing_packages if not check.details.get("optional_extra")
+    ]
+    if optional_packages:
+        extras = sorted(
+            {
+                str(check.details.get("optional_extra") or "")
+                for check in optional_packages
+                if check.details.get("optional_extra")
+            }
+        )
+        extra_text = ", ".join(f"'{extra}'" for extra in extras)
+        hints.append(
+            f"Local Hugging Face embeddings need the optional {extra_text} "
+            "extra (torch, transformers, sentence-transformers) installed in "
+            "the Python environment running Hermes, then a restart; doctor "
+            "never installs packages. FTS5 and BYOK remain available without "
+            "it."
+        )
+    if base_packages:
         hints.append(
             "Install missing Python packages through Hermes, not pip from "
             "doctor: re-enable the plugin so Hermes installs its declared "

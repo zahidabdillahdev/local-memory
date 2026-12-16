@@ -8,8 +8,9 @@ Two layers:
    available): ``hermes plugins install file://... --no-deps --no-enable`` into
    a fresh isolated HERMES_HOME, ``hermes plugins validate <installed_dir>
    --json``, enable the plugin, then run ``stats`` and ``compact --dry-run``
-   through the installed host. Enabling installs the plugin's declared local
-   embedding stack, so this stays opt-in.
+   through the installed host. Enabling installs only the plugin's declared
+   base dependencies; the local embedding stack is the optional
+   ``local-embeddings`` extra, so this stays opt-in.
 """
 
 from __future__ import annotations
@@ -192,8 +193,8 @@ class HermesInstallE2ETests(unittest.TestCase):
                 ],
                 cwd=home,
                 env=env,
-                # Enabling prepares the plugin's declared local embedding stack
-                # in this fresh home, which can exceed the usual command budget.
+                # Enabling prepares the plugin's declared base dependencies in
+                # this fresh home.
                 timeout=600,
             )
             self.assertEqual(enable.returncode, 0, enable.stderr[-3000:])

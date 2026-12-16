@@ -21,9 +21,10 @@ inspectable via CLI/TUI.
    read `.env` files or bare environment variables yourself; config
    stores only the *name* of the key variable.
 3. **Never auto-install PyTorch / Transformers / Sentence-Transformers /
-   NumPy** (~2 GB) or run pip inside Hermes's Python environment. The plugin
-   declares the embedding stack as a dependency, so Hermes installs and owns
-   it; `doctor` treats it as optional in every mode except local HF.
+   NumPy** (~2 GB) or run pip inside Hermes's Python environment. The base
+   install declares only `textual`, `rich`, and `numpy`; the local embedding
+   stack is the optional `local-embeddings` extra. `doctor` reports it as
+   optional in every mode except local HF and never installs packages.
 4. **Respect file permissions and backups.** The DB, WAL/SHM sidecars,
    exports, and backups are `0600`; backup directories are `0700`. Before any
    risky manual operation, run `hermes local-memory backup`.
@@ -39,7 +40,7 @@ inspectable via CLI/TUI.
 | **Zero-Download (default)** | none | `hermes local-memory setup --embedding=fts-only --yes` | none |
 | **Ollama** | Ollama running locally + an embedding model | `hermes local-memory setup --embedding=openai-compatible --preset=ollama --model=nomic-embed-text --yes` | `127.0.0.1:11434` |
 | **BYOK OpenAI-compatible** | endpoint URL + API key env var | see BYOK recipe below | your endpoint |
-| **Optional Local HF** | declared embedding stack; model download (some models gated) | `hermes local-memory setup --embedding=huggingface --model=<model> --dimensions=<n> --dtype=float32 --yes` | none after download |
+| **Optional Local HF** | optional `local-embeddings` extra; model download (some models gated) | `hermes local-memory setup --embedding=huggingface --model=<model> --dimensions=<n> --dtype=float32 --yes` | none after download |
 
 Rules of thumb:
 
@@ -52,6 +53,14 @@ Rules of thumb:
   preset and an environment-variable key.
 - Only suggest **Local HF** when the user explicitly wants fully air-gapped
   semantic search and accepts the download.
+
+Local HF requires the optional `local-embeddings` extra (`torch`,
+`transformers`, `sentence-transformers`) installed in the Python environment
+running Hermes. The default plugin install does not include it. For a standalone
+checkout, the user can install it with
+`python -m pip install -e ".[local-embeddings]"`; never install it on the
+user's behalf or run pip yourself. If it is missing, report the `local-embeddings`
+extra and offer FTS5 or BYOK instead.
 
 ## Install and initialize
 
@@ -73,6 +82,10 @@ Expected fresh-install doctor: `status` is `ok` or `warn`, **`0 fail`**, with
 `embedding:status` = "FTS5/BM25 only; no embedding download required" and
 `embedding:local-deps` = optional. A missing first-run database is a `warn`
 ("Database does not exist yet"), not a failure.
+
+The default install is lightweight: Hermes installs only the declared base
+dependencies (`textual`, `rich`, `numpy`); local Hugging Face packages are not
+downloaded unless the user installs the optional extra explicitly.
 
 ## Non-interactive configuration
 
@@ -102,7 +115,8 @@ hermes local-memory setup --embedding=openai-compatible \
 hermes local-memory setup --embedding=openai-compatible \
   --base-url=http://127.0.0.1:1234/v1 --model=my-embedding-model --yes
 
-# Optional local HF (only with explicit user consent)
+# Optional local HF (only with explicit user consent; requires the
+# local-embeddings extra in the same Python environment)
 hermes local-memory setup --embedding=huggingface \
   --model=BAAI/bge-small-en-v1.5 --dimensions=384 --dtype=float32 --yes
 ```
@@ -156,12 +170,14 @@ hermes local-memory import ./local-memory.jsonl   # idempotent; conflicts stage
 
 ## Troubleshooting tree (from `doctor --json` "checks")
 
-- `embedding:status` = `missing_dependencies` **and** `package:torch` = `fail`
-  → the user's *explicit* config selects local HF but the declared embedding
-  stack is missing from the Hermes environment. Do **not** run pip or download
-  ~2 GB by hand; repair the plugin install so Hermes reinstalls its declared
-  dependencies, or offer `hermes local-memory setup --embedding=fts-only --yes`
-  (or a BYOK/Ollama preset).
+- `embedding:status` = `missing_dependencies` **and** `package:torch` /
+  `package:transformers` / `package:sentence_transformers` = `fail`
+  → the user's *explicit* config selects local HF but the optional
+  `local-embeddings` extra is missing from the Python environment running
+  Hermes. Do **not** auto-install or run pip on their behalf; report the
+  missing extra, and offer `hermes local-memory setup --embedding=fts-only
+  --yes` (or a BYOK/Ollama preset). If the user explicitly wants local HF,
+  they must install the extra in their environment themselves.
 - `embedding:status` = `missing_api_key` → configure the variable named in
   `embedding_api_key_env` (e.g. `OPENROUTER_API_KEY`) in Hermes's secret scope
   (the active profile's `.env` is loaded by Hermes), then re-run `setup` and

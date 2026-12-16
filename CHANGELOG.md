@@ -269,6 +269,28 @@ independent of the package version and is called out explicitly.
   as shown/total with a partial marker, and the empty state names the scanned
   subset instead of claiming the whole queue is clear.
 
+### Lightweight default install and public plugin seams
+
+- The default install is now lightweight: `plugin.yaml` and the base
+  `pyproject.toml` dependencies declare only `textual`, `rich`, and `numpy`.
+  `torch`, `transformers`, and `sentence-transformers` moved to the optional
+  `local-embeddings` extra (`embeddings` remains as a compatibility alias), so
+  FTS5-only and BYOK/Ollama installs no longer download the local embedding
+  stack. `local-memory setup`, `doctor`, and local-embedding initialization
+  report the missing extra without installing packages; CLI, TUI, FTS-only, and
+  remote BYOK paths operate cleanly without it. Hermes-managed plugin
+  enablement installs only the declared base dependencies; local HF requires
+  the optional stack to be provisioned in the environment running Hermes.
+- Query rewrite now runs through the public `ctx.llm` / `PluginLlm` seam and
+  the plugin-registered `local_memory_query_rewrite` auxiliary task instead of
+  importing `plugins.memory.query_rewrite`. Hermes version reporting uses the
+  public `hermes_cli.version_info.hermes_user_agent` seam.
+- Built-in `MEMORY.md` / `USER.md` promotion keeps its minimal
+  `tools.memory_tool` adapter in `core/promotion.py` because Hermes has no
+  public plugin writer for the built-in memory store yet; this is the only
+  remaining private-core import and is documented for replacement when that
+  seam is published.
+
 ## [1.1.0] — 2026-12-09
 
 SQLite schema remains **v21**; the seven default agent tools and the zero-LLM

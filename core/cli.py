@@ -1554,10 +1554,12 @@ def _setup(args: argparse.Namespace) -> int:
         if missing and not args.yes:
             print(
                 "local-memory setup: local Hugging Face embeddings need the "
-                "optional embedding stack (torch, transformers, "
-                "sentence-transformers, numpy). Install it with "
-                "`pip install 'hermes-local-memory[embeddings]'`, then re-run "
-                "with --yes. FTS5-only remains available without it.",
+                "optional 'local-embeddings' extra (torch, transformers, "
+                "sentence-transformers) plus NumPy; missing: "
+                + ", ".join(missing)
+                + ". Install the extra in the Python environment running "
+                "Hermes, then re-run with --yes; setup never installs "
+                "packages. FTS5-only remains available without it.",
                 file=sys.stderr,
             )
             return 2

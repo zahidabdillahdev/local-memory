@@ -67,6 +67,8 @@ PROVIDER_ALIASES = {
 }
 
 _LEGACY_REMOTE_PROVIDERS = {"byteplus", "modelark", "ark", "byteplus-multimodal"}
+_LOCAL_EMBEDDING_MODULES = ("torch", "transformers", "sentence_transformers")
+_OPTIONAL_LOCAL_EMBEDDINGS_EXTRA = "local-embeddings"
 _PRESET_ALIASES = {
     **{name: name for name in EMBEDDING_PRESETS},
     "ark": "modelark",
@@ -969,9 +971,9 @@ class LocalHFEmbeddingProvider(EmbeddingProvider):
     def is_available(self) -> bool:
         # Check without importing torch: importing it at CLI startup is exactly
         # what lazy loading is meant to avoid.
-        return (
-            importlib.util.find_spec("sentence_transformers") is not None
-            and importlib.util.find_spec("torch") is not None
+        return all(
+            importlib.util.find_spec(name) is not None
+            for name in _LOCAL_EMBEDDING_MODULES
         )
 
     def warmup(self) -> None:
@@ -1027,8 +1029,10 @@ class LocalHFEmbeddingProvider(EmbeddingProvider):
                 return self._model
             if not self.is_available():
                 raise EmbeddingUnavailable(
-                    "local Hugging Face embeddings need torch and "
-                    "sentence-transformers installed in the Hermes runtime"
+                    "local Hugging Face embeddings need the optional "
+                    f"'{_OPTIONAL_LOCAL_EMBEDDINGS_EXTRA}' extra "
+                    "(torch, transformers, sentence-transformers) installed in "
+                    "the environment running Hermes"
                 )
             os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
             os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
@@ -1629,7 +1633,10 @@ def build_embedder(
         if not provider.is_available():
             logger.warning(
                 "local-memory: local Hugging Face embeddings are configured but "
-                "torch/sentence-transformers are not installed in the Hermes runtime"
+                "the optional '%s' extra is missing (torch, transformers, "
+                "sentence-transformers); install it in the environment running "
+                "Hermes or switch to FTS5/BYOK",
+                _OPTIONAL_LOCAL_EMBEDDINGS_EXTRA,
             )
             return None
         return CachedEmbedder(provider, max_entries=_QUERY_CACHE_ENTRIES)

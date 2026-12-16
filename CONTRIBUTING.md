@@ -17,10 +17,13 @@ python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'
 ```
 
-The local embedding stack (`torch`, `transformers`, `sentence-transformers`,
-`numpy`) is a base dependency, so this installs it. CI installs with
-`--no-deps` and adds only `textual`, `rich`, and the test tools, which keeps
-release checks free of CUDA wheels.
+The default checkout install is lightweight: it installs only the base
+dependencies (`textual`, `rich`, and `numpy`). The local embedding stack
+(`torch`, `transformers`, `sentence-transformers`) is the optional
+`local-embeddings` extra; use `pip install -e '.[dev,local-embeddings]'` when
+working on local HF embeddings. CI installs with `--no-deps` and adds only
+`textual`, `rich`, and the test tools, which keeps release checks free of CUDA
+wheels and verifies the lightweight path.
 
 Requirements: Python 3.10+ and Hermes Agent `>=0.21.6` for host integration.
 The CLI and headless TUI smoke test work without a running Hermes gateway.
@@ -171,8 +174,8 @@ guidance below covers expectations the invariants do not state.
 
 - Keep hot-path imports light. No TUI imports on plugin, remember, recall, or
   status paths and no heavy ML imports on the default FTS5 path; Rich stays
-  lazy-loaded for human-rich CLI rendering, and NumPy is optional and lazy for
-  vector scoring only.
+  lazy-loaded for human-rich CLI rendering, and NumPy is a base dependency
+  loaded lazily only for vector scoring.
 - Prefer additive, reviewable changes. Preserve backward compatibility for
   existing databases, configs, and CLI flags; when in doubt, add a new surface
   instead of changing an existing one.

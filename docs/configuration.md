@@ -203,6 +203,26 @@ the reason is visible in `trace` and `quality`.
 
 ### Local Hugging Face embeddings
 
+Local embeddings use the optional `local-embeddings` extra (`torch`,
+`transformers`, `sentence-transformers`); the base install and Hermes plugin
+enablement stay lightweight and do not download that stack. Install the extra
+in the Python environment that runs Hermes before selecting this mode:
+
+```bash
+# From a checkout / owner-managed environment
+python -m pip install -e ".[local-embeddings]"
+
+# Or from an installed distribution
+python -m pip install "hermes-local-memory[local-embeddings]"
+```
+
+Hermes-managed installations prepare only the plugin's declared base
+dependencies; the plugin manager does not select plugin-only extras. Local
+embeddings therefore need the optional stack supplied by the environment that
+runs Hermes (for example an owner-managed deployment). `doctor` and `setup`
+report missing optional packages without installing anything; FTS5 and BYOK
+modes remain available without them.
+
 Most tested local profiles are ungated, open-weight SentenceTransformers
 checkpoints. Gated models such as `google/embeddinggemma-300m` require
 accepting the license on Hugging Face and predownloading the weights before
@@ -329,6 +349,7 @@ the active one. The schema remains unchanged.
 | `llm_auto_accept` | `true` | Auto-accept high-confidence observations |
 | `llm_auto_accept_min_confidence` | `0.85` | Auto-accept threshold |
 | `mem0_resolution_enabled` | `true` | Use ADD/UPDATE/DELETE/NOOP resolution |
+| `query_rewrite_on_empty` | `false` | Allow one LLM rewrite for `ask` when evidence is empty; runs through `PluginLlm` and the `local_memory_query_rewrite` auxiliary task |
 | `consolidation_enabled` | `true` | Enable Dream-lite consolidation |
 | `consolidation_interval_hours` | `24` | Consolidation cadence |
 | `consolidation_merge_similarity` | `0.84` | Near-duplicate merge threshold |
@@ -499,9 +520,11 @@ doctor exit code, and is silent when offline or rate-limited. Disable it with
 
 `doctor --fix` repairs file permissions, missing backup checksums, and orphaned
 v18/v19 side rows only. It never installs Python packages and never runs pip in
-Hermes's environment. Hermes installs the plugin's declared dependencies
-(`textual`, `rich`, `torch`, `transformers`, `sentence-transformers`, `numpy`)
-when the plugin is enabled.
+Hermes's environment. Hermes installs the plugin's declared base dependencies
+(`textual`, `rich`, `numpy`) when the plugin is enabled. Local Hugging Face
+embeddings need the optional `local-embeddings` extra (`torch`, `transformers`,
+`sentence-transformers`), which is not downloaded by default; `doctor` reports
+missing optional packages without installing them.
 
 `doctor --fix-orphans` is the explicit repair for orphan `event_chunks` and
 side rows. Normal `doctor` runs never remove them. Add `--dry-run` to preview

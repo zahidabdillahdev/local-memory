@@ -37,8 +37,8 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          # Hermes owns the heavy embedding stack; CI exercises the lightweight
-          # test path without downloading CUDA wheels.
+          # CI exercises the lightweight default install: the local embedding
+          # stack is the optional `local-embeddings` extra and is not installed.
           python -m pip install --no-deps -e ".[dev]"
           python -m pip install \
             "textual>=0.86,<9.0" "rich>=13.7,<15.0" \

@@ -229,7 +229,8 @@ class DoctorPhase2Tests(unittest.TestCase):
         self.assertEqual(check.status, doctor.DEGRADED)
         self.assertIn("degraded", check.message)
         hint = check.details["hint"]
-        self.assertIn("hermes plugins enable", hint)
+        self.assertIn("local-embeddings", hint)
+        self.assertIn("never installs packages", hint)
         self.assertNotIn("pip install", hint)
 
     def test_embedding_backend_is_ok_when_not_required(self) -> None:

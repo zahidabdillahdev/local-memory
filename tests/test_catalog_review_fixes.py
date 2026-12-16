@@ -145,23 +145,31 @@ class RedirectSafetyTests(unittest.TestCase):
 
 
 class DoctorDependencyTests(unittest.TestCase):
-    def test_manifest_declares_runtime_python_dependencies(self) -> None:
+    def test_manifest_and_base_project_stay_lightweight(self) -> None:
         manifest = (ROOT / "plugin.yaml").read_text(encoding="utf-8")
         pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn("python_dependencies:", manifest)
+        manifest_deps = manifest.split("python_dependencies:", 1)[1].split(
+            "provides_hooks:", 1
+        )[0]
         base_project = pyproject.split(
             "[project.optional-dependencies]", 1
         )[0]
-        self.assertIn("python_dependencies:", manifest)
+        optional_extras = pyproject.split(
+            "[project.optional-dependencies]", 1
+        )[1].split("dev =", 1)[0]
+        self.assertIn("local-embeddings = [", optional_extras)
         for package in (
             "textual",
             "rich",
-            "torch",
-            "transformers",
-            "sentence-transformers",
             "numpy",
         ):
-            self.assertIn(package, manifest)
+            self.assertIn(package, manifest_deps)
             self.assertIn(package, base_project)
+        for package in ("torch", "transformers", "sentence-transformers"):
+            self.assertNotIn(package, manifest_deps)
+            self.assertNotIn(package, base_project)
+            self.assertIn(package, optional_extras)
 
     def test_apply_repairs_ignores_legacy_install_actions(self) -> None:
         with mock.patch("subprocess.run") as run:

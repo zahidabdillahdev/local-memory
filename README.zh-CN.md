@@ -45,6 +45,9 @@
 - **冷启动 <100 ms** —— 在本代码库实测：全新进程召回约 88 ms，`doctor` 约 61 ms；默认 FTS5
   路径不会导入 `torch`、`numpy`、`rich` 或 `textual`；只有在启用语义召回做向量打分时，
   NumPy 才会按需加载。
+- **轻量默认安装** —— 基础安装只声明 `textual`、`rich` 和 `numpy`；PyTorch、Transformers、
+  Sentence-Transformers 通过可选 `local-embeddings` extra 安装，因此仅 FTS5 或 BYOK 安装
+  不会下载本地向量栈。
 - **默认可检查** —— `trace`、`preview`、`quality`、`stats` 与 7 标签页 TUI 展示检索通道、分数、
   过滤条件、冲突和健康状态。
 - **可移植** —— JSONL/Markdown 导出与幂等导入，适合 Git 和 dotfiles 同步。
@@ -85,6 +88,9 @@ hermes local-memory status --json
 `warn`；本地向量缓存存在但后端不可导入时可能为 `degraded`），
 且 **0 个失败项**。切换模式不会重写已有事实；只有新向量会使用新后端。
 
+默认安装保持轻量：Hermes 只安装插件声明的基础依赖（`textual`、`rich` 和 `numpy`）。
+本地 Hugging Face 向量属于可选 extra，仅在明确选择时才会额外安装。
+
 ### 可选：使用自己的密钥进行语义召回（BYOK）
 
 BYOK 支持任何 OpenAI 兼容的 `/v1/embeddings` 端点。预设会填充 base URL、建议模型和
@@ -103,6 +109,31 @@ hermes local-memory stats --json
 `quality` 会报告确切原因。向量维度带指纹校验：更换模型是安全的，维度不匹配时会提示
 运行 `hermes local-memory reindex --force`，同时保留事实、历史和链接。
 
+### 可选：本地 Hugging Face 向量
+
+本模式需要可选 `local-embeddings` extra；默认安装和 Hermes 插件启用不会安装
+PyTorch、Transformers 或 Sentence-Transformers。选择本地向量前，请在运行插件的
+Python 环境中安装该 extra：
+
+```bash
+# 从检出目录 / 自管环境
+python -m pip install -e ".[local-embeddings]"
+
+# 或已安装的发行包
+python -m pip install "hermes-local-memory[local-embeddings]"
+```
+
+Hermes 托管安装只准备插件声明的基础依赖，插件管理器不会选择插件专属 extra。
+因此本地向量需要由运行 Hermes 的 Python 环境提供这组可选依赖（例如自管部署），
+否则请使用 FTS5/BYOK。`doctor` 和 `setup` 只报告缺失的可选包，不会自动安装；
+FTS5/BYOK 模式在没有它们时仍可正常使用。
+
+```bash
+hermes local-memory setup --embedding=huggingface \
+  --model=BAAI/bge-small-en-v1.5 --dimensions=384 --dtype=float32 --yes
+hermes local-memory reindex --force
+```
+
 ## 开发检出安装
 
 使用独立检出目录和虚拟环境；测试绝不要指向真实的 `~/.hermes` 配置。
@@ -117,6 +148,7 @@ python3 -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
+# 可选本地向量栈：python -m pip install -e ".[dev,local-embeddings]"
 
 # 3. 运行与 CI 相同的检查
 ruff check .
@@ -136,7 +168,7 @@ hermes plugins validate /path/to/local-memory --json
 |---|---|---|---|---|
 | **零下载**<br/>FTS5 + 时序 + 图谱 | 0 MB | 无 | ✅ 100% | 默认模式：快速、私密的词法 + 图谱召回，零配置。 |
 | **BYOK OpenAI 兼容**<br/>`/v1/embeddings` | 0 MB | 你的服务商密钥 | ❌（需要端点） | 使用 OpenRouter、OpenAI、Gemini、Voyage、Cohere、Jina、Mistral、Together 或本地 Ollama 的语义召回；也支持任何 OpenAI 兼容端点。 |
-| **本地离线向量**<br/>可选 Hugging Face 模型 | 模型下载 | 无 | ✅ 100% | 词法召回不够时的完全离线语义搜索。 |
+| **本地离线向量**<br/>可选 Hugging Face 模型 | 可选 `local-embeddings` extra + 模型下载 | 无 | ✅ 100% | 词法召回不够时的完全离线语义搜索。 |
 
 `none` 表示仅 FTS5：完全不会调用 embedding 端点。随时可用
 `hermes local-memory setup` 切换模式；已有事实和历史保持不变。

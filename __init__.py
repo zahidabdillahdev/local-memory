@@ -5882,9 +5882,14 @@ class LocalMemoryProvider(MemoryProvider):
         if not question:
             return ""
         try:
-            from plugins.memory.query_rewrite import rewrite_memory_query
+            from .core.query_rewrite import rewrite_memory_query
 
-            return str(rewrite_memory_query(question) or "").strip()
+            llm = getattr(self, "_llm", None)
+            if llm is None:
+                llm = self._resolve_llm()
+            return str(
+                rewrite_memory_query(question, llm=llm) or ""
+            ).strip()
         except Exception as exc:
             logger.debug("local-memory: query rewrite failed: %s", exc)
             return ""
@@ -7957,6 +7962,12 @@ def register(ctx: Any) -> None:
         display_name="Local memory answer",
         description="Synthesize an answer from local-memory evidence with citations.",
         defaults={"timeout": 45},
+    )
+    ctx.register_auxiliary_task(
+        "local_memory_query_rewrite",
+        display_name="Local memory query rewrite",
+        description="Rewrite an empty-evidence memory question for retrieval.",
+        defaults={"timeout": 8},
     )
     ctx.register_memory_provider(LocalMemoryProvider(ctx))
     ctx.register_hook("on_session_delete", _handle_session_delete)

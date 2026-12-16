@@ -151,6 +151,7 @@ class SetupCLITests(unittest.TestCase):
                 )
             self.assertEqual(code, 2)
             self.assertIn("embeddings", stderr)
+            self.assertIn("local-embeddings", stderr)
             code, out, _ = run_cli(
                 home, "setup", "--embedding", "huggingface", "--yes", "--json"
             )

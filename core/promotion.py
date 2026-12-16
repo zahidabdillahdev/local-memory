@@ -1,4 +1,11 @@
-"""Promote an approved local-memory fact into built-in MEMORY.md / USER.md."""
+"""Promote an approved local-memory fact into built-in MEMORY.md / USER.md.
+
+Hermes's public plugin API does not expose a writer for the built-in memory
+store.  The one private core seam in this plugin is therefore isolated here:
+``tools.memory_tool`` is loaded lazily and used only to preserve the built-in
+write-approval and character-limit gates.  Keep this adapter minimal and
+replace it with the public write seam as soon as Hermes publishes one.
+"""
 
 from __future__ import annotations
 
@@ -15,7 +22,8 @@ def _memory_tool_module() -> Any:
 
     Keeping this dynamic avoids a hard import at plugin load time, so
     local-memory still starts when built-in memory is disabled or the Hermes
-    core moves the module.
+    core moves the module.  This is the documented private-seam bridge; no
+    other module may import ``tools.memory_tool``.
     """
 
     return importlib.import_module("tools.memory_tool")

@@ -46,6 +46,7 @@ write goes through duplicate/conflict/quarantine checks.
 
 - **7 default agent tools** — search, add, update, forget, outcomes, sessions, events. No tool-schema bloat.
 - **<100 ms cold start** — measured on this codebase: ~88 ms for a recall in a fresh process, ~61 ms for `doctor`; the default FTS5 path loads no `torch`, `numpy`, `rich`, or `textual`, and NumPy is imported lazily only for vector scoring when semantic recall is enabled.
+- **Lightweight default install** — the base install declares only `textual`, `rich`, and `numpy`; PyTorch, Transformers, and Sentence-Transformers are opt-in through the `local-embeddings` extra, so FTS5-only and BYOK installs never download the local embedding stack.
 - **Inspectable by design** — `trace`, `preview`, `quality`, `stats`, the `review` queue, and the 7-tab TUI expose channels, scores, gates, conflicts, and health; `preview` shows the exact next-turn block with section budgets and exclusions.
 - **Portable** — JSONL/Markdown export and idempotent import for Git and dotfiles sync.
 
@@ -88,6 +89,11 @@ home where the first-run database does not exist yet, or when a configured local
 embedding cache has no importable backend) with **0 failures**. A mode switch
 never rewrites your facts; only new embeddings use a new backend.
 
+The default install is intentionally lightweight: Hermes installs only the
+plugin's base dependencies (`textual`, `rich`, and `numpy`). Local Hugging Face
+embeddings are an optional extra and are not downloaded unless you explicitly
+opt in.
+
 ### Optional: semantic recall with your own key (BYOK)
 
 BYOK uses any OpenAI-compatible `/v1/embeddings` endpoint. A preset fills the
@@ -114,6 +120,26 @@ history, and links.
 `local-memory` supports open-weight SentenceTransformers models. The
 model profile supplies the native vector width, context cap, and query/document
 prompt or prefix; dimensions can be reduced only for MRL-capable profiles.
+
+This mode needs the optional `local-embeddings` extra; the default install and
+Hermes plugin enablement do not install PyTorch, Transformers, or
+Sentence-Transformers. Install that extra in the Python environment that runs
+the plugin before selecting local embeddings:
+
+```bash
+# From a checkout / owner-managed environment
+python -m pip install -e ".[local-embeddings]"
+
+# Or from an installed distribution
+python -m pip install "hermes-local-memory[local-embeddings]"
+```
+
+Hermes-managed installations prepare only the plugin's declared base
+dependencies; the plugin manager does not select plugin-only extras. Local
+embeddings therefore need the optional stack supplied by the Python environment
+that runs Hermes (for example an owner-managed deployment), or use FTS5/BYOK.
+`doctor` and `setup` report missing optional packages without installing
+anything, and FTS5/BYOK modes stay available without them.
 
 ```bash
 hermes local-memory setup --embedding=huggingface \
@@ -164,6 +190,7 @@ python3 -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
+# Optional local HF embeddings: python -m pip install -e ".[dev,local-embeddings]"
 
 # 3. Run the same checks CI runs
 ruff check .
@@ -184,7 +211,7 @@ suite never touches a real profile database.
 |---|---|---|---|---|
 | **Zero-Download**<br/>FTS5 + temporal + graph | 0 MB | 0 | ✅ 100% | Default. Fast, private lexical + graph recall with zero setup. |
 | **BYOK OpenAI-Compatible**<br/>`/v1/embeddings` | 0 MB | Your provider key | ❌ (needs endpoint) | Semantic recall with OpenRouter, OpenAI, Gemini, Voyage, Cohere, Jina, Mistral, Together, or local Ollama. Any OpenAI-compatible endpoint also works. |
-| **Local Offline Embeddings**<br/>optional Hugging Face model | Model download | 0 | ✅ 100% | Fully air-gapped semantic search when lexical recall is not enough. |
+| **Local Offline Embeddings**<br/>optional Hugging Face model | Optional `local-embeddings` extra + model download | 0 | ✅ 100% | Fully air-gapped semantic search when lexical recall is not enough. |
 
 `none` means FTS5-only: no embedding endpoint is called at all. Switch modes at
 any time with `hermes local-memory setup`; existing facts and history are

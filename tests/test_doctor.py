@@ -16,6 +16,7 @@ import sqlite3
 import stat
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -228,6 +229,47 @@ class DoctorTests(unittest.TestCase):
         self.assertFalse(report.repairable)
         self.assertEqual(report.exit_code, 1)
 
+    def test_local_hf_without_optional_extra_reports_noninstalling_guidance(self) -> None:
+        config = {
+            **self.config,
+            "semantic_recall": True,
+            "embedding_provider": "huggingface",
+            "embedding_model": "Qwen/Qwen3-Embedding-0.6B",
+            "embedding_local_files_only": True,
+        }
+        with mock.patch.object(
+            doctor, "_package_available", side_effect=_optional_packages_missing
+        ), mock.patch.object(
+            doctor, "_package_version", side_effect=_package_versions
+        ):
+            report = self._collect(config)
+        checks = {check.id: check for check in report.checks}
+        torch_check = checks["package:torch"]
+        self.assertEqual(torch_check.status, doctor.FAIL)
+        self.assertEqual(
+            torch_check.details["optional_extra"], "local-embeddings"
+        )
+        self.assertIn("local-embeddings", torch_check.details["install_via"])
+        self.assertIn("never installs packages", torch_check.details["install_via"])
+        self.assertNotIn("pip install", torch_check.details["install_via"].lower())
+        self.assertIn("local-embeddings", checks["embedding:status"].message)
+        self.assertIn("missing", checks["embedding:status"].message.lower())
+        hints = doctor.next_steps(report)
+        self.assertTrue(
+            any(
+                "local-embeddings" in hint
+                and "never installs packages" in hint
+                for hint in hints
+            ),
+            hints,
+        )
+        self.assertFalse(
+            any(
+                item.get("action") == "install_packages"
+                for item in doctor.build_repair_plan(report)
+            )
+        )
+
     def test_missing_tui_and_embedding_packages_are_not_pip_repairs(self) -> None:
         config = {
             **self.config,
@@ -250,6 +292,9 @@ class DoctorTests(unittest.TestCase):
         hints = doctor.next_steps(report)
         self.assertTrue(
             any("hermes plugins enable" in hint for hint in hints), hints
+        )
+        self.assertTrue(
+            any("local-embeddings" in hint for hint in hints), hints
         )
 
     def test_fix_never_installs_missing_packages(self) -> None:
@@ -643,6 +688,32 @@ class FreshInstallFirstRunTests(unittest.TestCase):
             checks = {check.id: check for check in report.checks}
             self.assertIn("embedding:status", checks)
             self.assertTrue(config["semantic_recall"])
+
+
+class HermesVersionSeamTests(unittest.TestCase):
+    def test_uses_public_user_agent_seam(self) -> None:
+        fake_package = types.ModuleType("hermes_cli")
+        fake_package.__path__ = []  # type: ignore[attr-defined]
+        fake_version = types.ModuleType("hermes_cli.version_info")
+
+        def hermes_user_agent(product: str = "hermes-cli") -> str:
+            return f"{product}/1.0.4"
+
+        fake_version.hermes_user_agent = hermes_user_agent  # type: ignore[attr-defined]
+        with mock.patch.dict(
+            sys.modules,
+            {
+                "hermes_cli": fake_package,
+                "hermes_cli.version_info": fake_version,
+            },
+        ), mock.patch.dict(os.environ, {"HERMES_VERSION": ""}):
+            self.assertEqual(doctor._hermes_version(), "1.0.4")
+
+    def test_standalone_env_fallback(self) -> None:
+        with mock.patch.dict(
+            sys.modules, {"hermes_cli": None, "hermes_cli.version_info": None}
+        ), mock.patch.dict(os.environ, {"HERMES_VERSION": "9.9.9"}):
+            self.assertEqual(doctor._hermes_version(), "9.9.9")
 
 
 if __name__ == "__main__":

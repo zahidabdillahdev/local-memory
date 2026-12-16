@@ -16,8 +16,16 @@ migration tests. Existing databases open and upgrade in place with zero data los
 | SQLite | Python stdlib SQLite with FTS5 | No server, extension, or ORM. |
 | macOS | Apple Silicon and Intel | Default local device is `mps` with CPU fallback. |
 | Linux | x86_64 and arm64 | CPU local embeddings. |
-| Embeddings | FTS5-only, OpenAI-compatible, local Hugging Face models (Qwen3, BGE, Arctic, Nomic, E5, EmbeddingGemma) | Optional; see `README.md` and `docs/configuration.md`. |
+| Embeddings | FTS5-only, OpenAI-compatible, local Hugging Face models (Qwen3, BGE, Arctic, Nomic, E5, EmbeddingGemma) | Optional; local Hugging Face needs the optional `local-embeddings` extra. See `README.md` and `docs/configuration.md`. |
 | Schema | v22 | v18 -> v19 -> v20 -> v21 -> v22 chain is covered by migration tests. |
+
+## Hermes core seams
+
+| Need | Seam | Notes |
+|---|---|---|
+| LLM calls, including opt-in query rewrite | `ctx.llm` / `agent.plugin_llm.PluginLlm` | Query rewrite uses the plugin-registered `local_memory_query_rewrite` auxiliary task, with a defensive fallback to the active model if the host denies that task route. |
+| Hermes base version | `hermes_cli.version_info.hermes_user_agent` | Public plugin API entry; no private version-info import. |
+| Promote a fact into built-in `MEMORY.md` / `USER.md` | `tools.memory_tool` (isolated in `core/promotion.py`) | No public writer exists in Hermes yet. This single private-core import is lazy and documented for replacement when a public seam is published. |
 
 ## Hermes hook behavior
 
