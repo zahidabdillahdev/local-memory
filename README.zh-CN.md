@@ -315,7 +315,10 @@ TUI 打开时位于 Facts，共有 7 个编号标签页：`1` Review、`2` Facts
 `?` 打开帮助，`q` 退出。在 Review 中，`k`/`K` 保留左侧/右侧事实，`b` 标记两者有效，
 `A` 归档过期或有害事实，`a`/`x` 批准或拒绝待处理观察。在 Context 标签页输入查询后
 按 Enter（或 `ctrl+r`）渲染下一轮精确 prefetch 块、预算条、历史门和选择/排除原因；
-预算字段默认取 `prefetch_char_limit`，可按次预览修改。
+预算字段默认取 `prefetch_char_limit`，可按次预览修改。Review 详情面板会展示 triage
+元数据与完全重复目标，Health 标签页包含后台演化作业、链接、历史与最新活动的
+`Evolution` 区块。Review 与 Pending 标签页保留显式 200 行渲染上限；更大队列请使用
+CLI `review --limit N`。
 
 ### 过期事实生命周期
 
@@ -386,9 +389,16 @@ restore/unsupersede，以及显式
 `import --json` 与已应用的 `review --merge --yes --json` 结果会附带
 `evolution_queued` 计数。
 
-TUI 写入覆盖推迟到 Phase E：TUI 直接 add/edit 调用 `store.add_fact` 时未传入配置参数，
-因此不会入队演化作业；TUI 的 approve 动作（直接批准或经 Review 批准）经由核心助手以
-默认启用配置入队，暂时无法遵循 TUI 中禁用的配置。
+TUI 以 `MemoryTUI.config` 作为演化配置来源：直接 add/edit、smoke 助手、观察批准、
+课程提升与 Review 动作都会把该配置传给 `store.add_fact` 或共享助手，因此
+`proactive_evolution_enabled: false` 不会入队，启用/默认配置则为每个新活跃事实入队一个
+作业。`MemoryTUIApp` 将运行配置与 `config_path` 传入 `MemoryTUI` 并保持两者一致；
+pinned 事实仍会被跳过。TUI 的 Review 详情面板在存在时显示 `triage_group` 与
+`classification`，并在 `duplicate_fact_id` 存在时显示 `exact duplicate of fact #<id>`，
+同时保留队列的 actions 行、既有按键、空/部分覆盖状态以及 200 行上限。Health 详情面板
+新增紧凑的 `Evolution` 区块，展示 `evolve_fact` 作业（queued/running/done/failed）、
+链接总数与按关系计数、`facts_with_history` 及最新时间戳；缺失键显示为 `-`，既有健康
+行与缓存行为保持不变。
 
 演化健康检查是只读的，不新增 schema 或配置键（schema 仍为 v22）：
 

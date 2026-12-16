@@ -247,8 +247,22 @@ class DetailPane(Static):
             str(item.get("title") or ""),
             "",
             f"reason:   {_value(item, 'reason')}",
-            f"actions:  {', '.join(str(a) for a in item.get('actions') or []) or '-'}",
         ]
+        triage_group = str(item.get("triage_group") or "").strip()
+        classification = str(item.get("classification") or "").strip()
+        duplicate_fact_id = item.get("duplicate_fact_id")
+        if triage_group:
+            lines.append(f"triage_group: {triage_group}")
+        if classification:
+            lines.append(f"classification: {classification}")
+        if duplicate_fact_id not in (None, "", 0, "0"):
+            lines.append(
+                f"duplicate: exact duplicate of fact #{duplicate_fact_id}"
+            )
+        lines.append(
+            f"actions:  "
+            f"{', '.join(str(a) for a in item.get('actions') or []) or '-'}"
+        )
         if kind == "conflict":
             left = item.get("left") or {}
             right = item.get("right") or {}
@@ -359,6 +373,25 @@ class DetailPane(Static):
     def show_health(self, stats: dict[str, Any]) -> None:
         jobs = stats.get("job_health") or {}
         backup = stats.get("backup") or {}
+        evolution = stats.get("evolution") or {}
+        evolve_jobs = evolution.get("jobs") or jobs.get("evolve_fact") or {}
+        links_by_relation = evolution.get("links_by_relation")
+        link_total: Any = "-"
+        relation_parts: list[str] = []
+        if isinstance(links_by_relation, dict):
+            link_total = 0
+            for relation, count in links_by_relation.items():
+                try:
+                    value = int(count or 0)
+                except (TypeError, ValueError):
+                    value = 0
+                link_total += value
+                relation_parts.append(f"{relation} {value}")
+        links_line = f"  links:              {_value({'v': link_total}, 'v')}"
+        if link_total != "-":
+            links_line += " total"
+        if relation_parts:
+            links_line += f" ({' · '.join(relation_parts)})"
         self.update(
             "\n".join(
                 [
@@ -394,6 +427,18 @@ class DetailPane(Static):
                     f"  running:    {_value(jobs, 'running')}",
                     f"  failed:     {_value(jobs, 'failed')}",
                     f"  stale:      {_value(jobs, 'stale_running')}",
+                    "",
+                    "Evolution",
+                    f"  jobs:               "
+                    f"queued {_value(evolve_jobs, 'queued')} · "
+                    f"running {_value(evolve_jobs, 'running')} · "
+                    f"done {_value(evolve_jobs, 'done')} · "
+                    f"failed {_value(evolve_jobs, 'failed')}",
+                    links_line,
+                    f"  facts_with_history: "
+                    f"{_value(evolution, 'facts_with_history')}",
+                    f"  latest:             "
+                    f"{_timestamp(evolution.get('latest_at'))}",
                     "",
                     "Backups",
                     f"  count:      {_value(backup, 'count')}",

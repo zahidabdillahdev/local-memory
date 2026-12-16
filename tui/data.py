@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 import threading
@@ -10,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from ..core.config import _load_config
+    from ..core.config import DEFAULT_CONFIG, _coerce_config, _load_config
     from ..core.embeddings import EmbeddingIndex, build_embedder
     from ..core.extraction import approve_observation
     from ..core.maintenance import backup_status, resolve_backup_dir
@@ -30,7 +31,7 @@ try:
     from ..core.sessions import SessionRecall
     from ..core.store import CATEGORIES, MemoryStore
 except ImportError:  # direct import from the plugin directory
-    from core.config import _load_config
+    from core.config import DEFAULT_CONFIG, _coerce_config, _load_config
     from core.embeddings import EmbeddingIndex, build_embedder
     from core.extraction import approve_observation
     from core.maintenance import backup_status, resolve_backup_dir
@@ -60,6 +61,7 @@ _LAZY_SAFE_ATTRIBUTES = frozenset(
         "backup_dir",
         "close",
         "config",
+        "config_path",
         "data_version",
         "db_path",
         "ensure_loaded",
@@ -77,6 +79,24 @@ _LAZY_SAFE_ATTRIBUTES = frozenset(
 
 class TUIStartupError(RuntimeError):
     """Raised when the TUI data model cannot open the database safely."""
+
+
+def _load_config_path(path: Path) -> dict[str, Any]:
+    """Load one explicit TUI config file with the same defaults/coercion."""
+
+    config = dict(DEFAULT_CONFIG)
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return _coerce_config(config)
+    except (OSError, ValueError) as exc:
+        logger.warning("local-memory: cannot read %s: %s", path, exc)
+        return _coerce_config(config)
+    if isinstance(raw, dict):
+        for key in DEFAULT_CONFIG:
+            if key in raw and raw[key] is not None:
+                config[key] = raw[key]
+    return _coerce_config(config)
 
 
 def review_badge(items_shown: int, coverage: dict[str, Any] | None) -> str:
@@ -136,12 +156,20 @@ class MemoryTUI:
         backup_dir: str | Path | None = None,
         deferred: bool = False,
         load_review: bool = True,
+        config: dict[str, Any] | None = None,
+        config_path: str | Path | None = None,
     ) -> None:
         self.db_path = Path(db_path).expanduser()
         self.peer_id = peer_id
         self.workspace_id = workspace_id
         self.scope_id = scope_id
         self.home = Path(home).expanduser() if home else self.db_path.parent
+        self.config_path = (
+            Path(config_path).expanduser()
+            if config_path is not None
+            else None
+        )
+        self._config_override = dict(config) if config else None
         self.backup_dir = (
             Path(backup_dir).expanduser()
             if backup_dir
@@ -294,7 +322,15 @@ class MemoryTUI:
             self.store = None
 
     def _read_config(self) -> dict[str, Any]:
-        return _load_config(self.home)
+        if self._config_override is None and self.config_path is None:
+            return _load_config(self.home)
+        if self.config_path is not None:
+            config = _load_config_path(self.config_path)
+        else:
+            config = _load_config(self.home)
+        if self._config_override is not None:
+            config.update(self._config_override)
+        return _coerce_config(config)
 
     def close(self) -> None:
         """Release the store; safe before loading and after a failed load."""
@@ -849,6 +885,7 @@ class MemoryTUI:
                 peer_id=self.peer_id,
                 workspace_id=workspace,
                 actor="tui-review",
+                evolution_config=self.config,
             )
         except Exception as exc:
             logger.debug("local-memory: review action failed", exc_info=True)
@@ -884,6 +921,7 @@ class MemoryTUI:
                 int(pending["id"]),
                 resolved_by="tui",
                 resolution_reason="approved in TUI",
+                evolution_config=self.config,
             )
             self.message = f"Session learning {pending['id']}: durable"
             self.refresh()
@@ -895,6 +933,7 @@ class MemoryTUI:
             actor="tui",
             reason="approved in TUI",
             source_event_id=observation.get("event_id"),
+            evolution_config=self.config,
         )
         self.message = f"Observation {observation['id']}: {result.get('status')}"
         self.refresh()
@@ -1169,6 +1208,7 @@ class MemoryTUI:
             workspace_id=workspace or self.workspace_id,
             scope_id=target_scope,
             trust_tier="human_direct",
+            evolution_config=self.config,
         )
         self.message = f"Added fact {result.get('id')} · {scope_label(target_scope)}"
         self.refresh()
@@ -1204,6 +1244,7 @@ class MemoryTUI:
             trust_tier="human_direct",
             pinned=bool(fact.get("pinned")),
             allow_pinned_override=True,
+            evolution_config=self.config,
         )
         self.message = f"Updated fact {fact['id']} -> {result.get('id')}"
         self.refresh()
@@ -1484,15 +1525,29 @@ class MemoryTUI:
         }
 
 
-def smoke_test(db_path: str | Path) -> dict[str, Any]:
+def smoke_test(
+    db_path: str | Path,
+    *,
+    home: str | Path | None = None,
+    config: dict[str, Any] | None = None,
+    config_path: str | Path | None = None,
+) -> dict[str, Any]:
     """Exercise the TUI data path without starting Textual."""
 
-    app = MemoryTUI(db_path)
+    app = MemoryTUI(
+        db_path,
+        home=home,
+        config=config,
+        config_path=config_path,
+    )
     try:
         app.add_fact("TUI smoke test fact", "general")
         agent_scope = "agent:tui-smoke"
         agent_fact = app.store.add_fact(
-            "TUI smoke agent finding", category="tool", scope_id=agent_scope
+            "TUI smoke agent finding",
+            category="tool",
+            scope_id=agent_scope,
+            evolution_config=app.config,
         )
         app.record_feedback_for_fact(
             int(agent_fact["id"]), "helpful", query="TUI smoke agent"

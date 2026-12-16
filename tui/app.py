@@ -210,6 +210,8 @@ class MemoryTUIApp(App[None]):
             backup_dir=backup_dir,
             deferred=True,
             load_review=False,
+            config=self._runtime_config or None,
+            config_path=self._config_path,
         )
         self._refreshing = False
         self._snapshot_ready = False
@@ -428,6 +430,7 @@ class MemoryTUIApp(App[None]):
         self._apply_initial_snapshot()
 
     def _apply_initial_snapshot(self) -> None:
+        self._sync_runtime_config()
         self._sync_preview_budget()
         search = self._main_query("#search", Input)
         if search.value != self.model.query:
@@ -526,6 +529,18 @@ class MemoryTUIApp(App[None]):
         if current in {"", str(self._preview_char_limit)}:
             if current != str(configured_value):
                 budget.value = str(configured_value)
+
+    def _sync_runtime_config(self) -> None:
+        """Keep app runtime config aligned with the model's loaded config."""
+
+        model_config = dict(getattr(self.model, "config", None) or {})
+        if not model_config:
+            return
+        self._runtime_config = model_config
+        self._preview_char_limit = self._positive_int(
+            self._runtime_config.get("prefetch_char_limit", 6000),
+            self._preview_char_limit,
+        )
 
     def on_unmount(self) -> None:
         self._closing = True

@@ -409,12 +409,22 @@ Covered paths:
 `store.add_fact` is the low-level primitive: it queues only when given an
 `evolution_config`; production callers pass their loaded config, and the
 higher-level write helpers default to the enabled config when no mapping is
-passed. The TUI hook is deferred to Phase E: direct TUI add/edit actions call
-`store.add_fact` without a config (so they queue nothing), while TUI
-approve actions (direct or via Review) route through core helpers, enqueue with
-the default enabled config, and cannot yet honor
-`proactive_evolution_enabled: false`. The TUI Health tab does not display
-evolution counters yet.
+passed. The TUI uses `MemoryTUI.config` as its config source: direct add/edit,
+the smoke helper, observation approval, session-learning promotion, and Review
+actions pass `evolution_config` to `store.add_fact` or the shared helpers, so
+`proactive_evolution_enabled: false` queues nothing and enabled/default config
+queues one job per new active fact; pinned facts remain skipped.
+`MemoryTUIApp` forwards its runtime config and `config_path` into `MemoryTUI`
+and keeps both views aligned after load.
+
+TUI Review details show `triage_group` and `classification` when present, plus
+`exact duplicate of fact #<id>` when `duplicate_fact_id` exists; the queue
+`actions` line, empty/partial coverage text, existing keybindings, and the
+200-row Review cap are unchanged. TUI Health details include a compact
+`Evolution` section with `evolve_fact` jobs (queued/running/done/failed), link
+total and per-relation counts, `facts_with_history`, and the latest timestamp;
+missing keys render as `-`, and existing health lines and cache behavior are
+unchanged.
 
 No jobs are queued for duplicates, no-ops, dry-runs, read-only commands,
 rejected/pending/quarantined observations, already-retired imports or facts,
