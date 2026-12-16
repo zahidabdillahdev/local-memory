@@ -387,6 +387,57 @@ candidates evaluated) and the boolean `full_scan`; applied and background runs
 persist the same metrics in `StageReport` details and
 `pipeline_runs.details`.
 
+### Review queue completeness and exact-duplicate cleanup
+
+`hermes local-memory review --limit N` returns up to 5000 queue items (default
+60). The old silent 200-item clamp is gone, so a queue such as 235 pending
+observations is returned whole at `--limit 500`. `--facts-limit` still caps at
+2000 and conflict pair auditing keeps its automatic cap; an explicit
+`--max-pairs` still truncates. `review --json` adds a top-level `limits` block
+(`item_limit`, `requested_item_limit`, `item_limit_capped`, `max_item_limit`,
+`facts_limit`, `requested_facts_limit`, `max_facts_limit`,
+`facts_limit_capped`), `coverage.partial` continues to report any incomplete
+scan or presentation, and human output warns when a requested limit is capped.
+The TUI keeps its explicit 200-row rendering cap.
+
+Review output includes deterministic `triage` groups derived from
+`revalidate_observation_conflicts`: `stale_annotation`, `exact_duplicate`,
+`annotated_conflict_candidate`, and `unannotated_pending_observation`. Groups
+respect peer/workspace/scope filters and partition every scanned pending
+observation; unannotated observations whose normalized text exactly matches an
+active fact in their own boundary are exact duplicates. Stale-annotation and
+exact-duplicate overlap is reported under `overlap`, and exact-duplicate
+cleanup eligibility includes that overlap. Pending observation items carry
+`triage_group`, `classification`, `cleanup_eligible`, and `duplicate_fact_id`,
+and human output prints a triage line plus a cleanup hint when exact duplicates
+exist. Candidate triage scans at most the newest 5000 observations and reports
+`partial` when that bound is hit; review item limits and cleanup eligibility
+are reported independently.
+
+Exact-duplicate observations can be resolved with an explicit opt-in pass:
+
+```bash
+hermes local-memory maintain --observations --resolve-exact-duplicates --dry-run
+hermes local-memory maintain --observations --resolve-exact-duplicates --yes \
+  --by operator --reason "cleaned duplicate candidates"
+```
+
+Dry-run is the default, `--yes` is required to mutate, and `--dry-run` wins over
+`--yes`; `--resolve-exact-duplicates` requires `--observations` (otherwise
+exit 2). Apply resolves only candidate observations whose normalized text
+exactly matches an active fact in the observation's own peer/workspace/scope
+boundary: status becomes `resolved`, `resolved_fact_id` points at that active
+fact, and `resolved_by`/`resolution_reason`/`resolved_at` record the actor
+(default `cli-maintain`) and reason (a custom `--reason` is kept alongside the
+active fact id appended as `exact duplicate of active fact #<id>`). It never
+creates, supersedes, edits, or deletes facts, never approves or rejects
+observations, never writes conflict-resolution rows, and clears conflict
+annotations on resolved duplicates. Stale-annotation cleanup is unchanged
+(`maintain --observations --yes` without the new flag clears stale annotations
+only) and still runs alongside duplicate resolution when both are requested.
+The observations action reports `duplicate_cleanup` and `resolved_duplicates`;
+human output shows eligible/resolved counts and the actor.
+
 Full option tables live in [docs/configuration.md](docs/configuration.md).
 
 ## Inspectable by Design
@@ -409,14 +460,14 @@ using the real widgets and rendering paths.
 | `doctor [--json] [--fix] [--fix-orphans]` | Read-only diagnostics for runtime, release metadata, foreign keys, embedding backend, and database health. `--fix` repairs permissions/checksums/side rows; `--fix-orphans` explicitly removes orphan `event_chunks`. |
 | `stats [--json]` | Storage/schema sizes, memory breakdown, scopes, embedding coverage, feedback, top-recalled facts, and read-only health invariants. |
 | `compact [--dry-run] [--vacuum] [--json]` | Remove orphan embeddings, optimize FTS5, checkpoint WAL, `PRAGMA optimize`, optional `VACUUM`. |
-| `maintain [--jobs] [--events] [--provenance] [--observations] [--links-backfill] [--limit N] [--drift-audit] [--dry-run] [--yes] [--json]` | Preview (default) or apply explicit retention/cleanup: prune finished jobs, prune old/overflow events with summaries preserved, clear provenance refs whose target row was purged, revalidate pending observation conflict annotations (clearing only stale targets), backfill FTS-only evolution links idempotently, and run the read-only version/schema drift audit. |
+| `maintain [--jobs] [--events] [--provenance] [--observations] [--resolve-exact-duplicates] [--by ACTOR] [--reason TEXT] [--links-backfill] [--limit N] [--drift-audit] [--dry-run] [--yes] [--json]` | Preview (default) or apply explicit retention/cleanup: prune finished jobs, prune old/overflow events with summaries preserved, clear provenance refs whose target row was purged, revalidate pending observation conflict annotations (clearing only stale targets), optionally resolve exact-duplicate observations with `--observations --resolve-exact-duplicates`, backfill FTS-only evolution links idempotently, and run the read-only version/schema drift audit. |
 | `dream [--dry-run\|--apply] [--full] [--json]` | Deterministic offline Zettelkasten pass: propose/apply links, queue conflict and duplicate audits, and report stale candidates. The default dry run is read-only; results and applied stage details report `candidates_scanned` and `full_scan`. |
 | `consolidate [--dry-run]` | Run Dream-lite consolidation: merge near-duplicates, queue contradiction audits, optionally decay, and refresh the peer representation. |
 | `session list\|show\|purge` | List/inspect archived sessions. `purge` is a read-only dry run by default; `--yes` performs the hard delete, `--include-facts` also removes facts sourced from or referenced by the session, and `--json` reports counts for every affected table. |
 | `trace <query> [--json]` | Per-channel score breakdown, gate decisions, fallback/embedding status. |
 | `preview [query] [--scope SCOPE] [--budget CHARS] [--session ID] [--historical] [--json] [--raw]` | Read-only, terminal-width-aware preview of the exact next-turn prefetch block plus per-section budget bars, historical-gate, active/retired, exclusion and omission diagnostics. Empty query previews the baseline profile + pinned rules. `--raw` prints the verbatim block exactly as sent to the LLM. |
 | `quality [--json]` | Recall quality metrics, current-mode sample/latency/cold-warm metrics, historical fallback rate, feedback counts, fact-level open conflicts, and pending observation conflicts. |
-| `review [--json]` | Read-only Review Center queue: pending observations/lessons, conflict pairs, harmful feedback, and stale facts. `--merge ITEM_ID --text-file PATH` previews (default) or, with `--yes`, atomically merges a pending observation into one new fact that supersedes its target; actor `cli-review`. |
+| `review [--limit N] [--facts-limit N] [--max-pairs N] [--json]` | Read-only Review Center queue: pending observations/lessons with deterministic triage groups, conflict pairs, harmful feedback, and stale facts. `--limit` accepts up to 5000 queue items (default 60); `--facts-limit` caps at 2000; conflict pair auditing keeps its automatic cap unless `--max-pairs` is given. `--merge ITEM_ID --text-file PATH` previews (default) or, with `--yes`, atomically merges a pending observation into one new fact that supersedes its target; actor `cli-review`. |
 | `backup [--force] [--list] [--verify [FILE]] [--restore FILE] [--to PATH\|--replace] [--dry-run] [--yes]` | Create, list, verify, or restore a checksum-verified SQLite backup. Restore is a dry run by default; `--replace` needs `--yes` and a verified pre-restore safety backup. |
 | `search <query> [--related N] [--json]` | FTS5 lexical search, plus semantic recall when enabled, with scopes, temporal filters, and evidence metadata. `--related N` attaches 0–5 bounded linked facts per hit (opt-in; default 0). |
 | `export [--format jsonl\|markdown] [--output PATH] [--redact-secrets] [--redact-pii]` | Deterministic 0600 export for Git/dotfiles sync. `--redact-pii` masks personal identifiers in export output and logs only, never in the database. |
@@ -433,6 +484,8 @@ harmful fact, and `a`/`x` approve or reject pending observations. In the Context
 tab, type a query and press Enter (or `ctrl+r`) to render the exact next-turn
 prefetch block, budget bars, historical gate, and selection/exclusion reasons.
 The budget field defaults to `prefetch_char_limit` and can be edited per preview.
+The Review and Pending tabs keep their explicit 200-row rendering cap; use the
+CLI `review --limit N` for larger queues.
 
 `hermes local-memory backup --restore latest` prints a restore plan without
 writing. Add `--to ./restored.db --yes` to write a side copy, or `--replace

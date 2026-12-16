@@ -4847,9 +4847,10 @@ class LocalMemoryProvider(MemoryProvider):
                 "description": (
                     "Read-only review state: action=list returns the Review "
                     "Center queue with limit/scope filters; action=revalidate "
-                    "classifies pending observation conflict annotations in "
-                    "strictly dry-run mode. Never approves, rejects, merges, or "
-                    "applies anything. Operator-only."
+                    "classifies pending observations (triage, conflict "
+                    "annotations, exact duplicates) in strictly dry-run mode. "
+                    "Never approves, rejects, merges, or applies anything. "
+                    "Operator-only."
                 ),
                 "parameters": {
                     "type": "object",
@@ -4862,7 +4863,7 @@ class LocalMemoryProvider(MemoryProvider):
                         "limit": {
                             "type": "integer",
                             "minimum": 1,
-                            "maximum": 200,
+                            "maximum": 5000,
                             "default": 60,
                         },
                         "scope_id": {
@@ -5826,12 +5827,14 @@ class LocalMemoryProvider(MemoryProvider):
         except ImportError:
             from core.review import build_review_queue
         try:
-            limit = max(1, min(200, int(args.get("limit", 60) or 60)))
+            raw_limit = args.get("limit", 60)
+            limit = int(raw_limit if raw_limit is not None else 60)
         except (TypeError, ValueError):
             limit = 60
         try:
-            facts_limit = max(
-                2, min(2000, int(args.get("facts_limit", 500) or 500))
+            raw_facts_limit = args.get("facts_limit", 500)
+            facts_limit = int(
+                raw_facts_limit if raw_facts_limit is not None else 500
             )
         except (TypeError, ValueError):
             facts_limit = 500

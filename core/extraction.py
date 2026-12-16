@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 try:
     from .guard import guard_should_quarantine
@@ -47,6 +47,17 @@ OBSERVATION_TYPES = (
     "tool",
     "event",
     "general",
+)
+
+# Candidate scan cap for deterministic observation triage.  Larger stores are
+# reported as partial instead of silently truncating.
+MAX_TRIAGE_CANDIDATES = 5000
+_TRIAGE_LIST_BATCH = 1000
+OBSERVATION_TRIAGE_GROUPS = (
+    "stale_annotation",
+    "exact_duplicate",
+    "annotated_conflict_candidate",
+    "unannotated_pending_observation",
 )
 
 EXTRACTION_SCHEMA = {
@@ -788,72 +799,347 @@ def _default_conflict_handler(
     return handler
 
 
+def _observation_matches_filters(
+    observation: dict[str, Any],
+    *,
+    peer_id: str = "",
+    workspace_id: str = "",
+    scope_id: str = "",
+    scope_ids: Sequence[str] | None = None,
+    all_scopes: bool = False,
+) -> bool:
+    """Mirror store list filters in Python for annotated-only short lists."""
+
+    if peer_id and str(observation.get("peer_id") or "") != str(peer_id):
+        return False
+    if (
+        workspace_id
+        and str(observation.get("workspace_id") or "") != str(workspace_id)
+    ):
+        return False
+    if all_scopes:
+        return True
+    if scope_ids is not None:
+        allowed = {str(value or "") for value in scope_ids}
+        return str(observation.get("scope_id") or "") in allowed
+    if scope_id:
+        return str(observation.get("scope_id") or "") == str(scope_id)
+    return True
+
+
+def _list_candidate_observations(
+    store: Any,
+    *,
+    peer_id: str = "",
+    workspace_id: str = "",
+    scope_id: str = "",
+    scope_ids: Sequence[str] | None = None,
+    all_scopes: bool = False,
+    max_candidates: int | None = None,
+    annotated_only: bool = False,
+) -> tuple[list[dict[str, Any]], int, bool]:
+    """Return ``(candidates sorted by id, total_count, partial)``.
+
+    ``annotated_only`` preserves the historical annotated-only scan for
+    ``maintain --observations`` while review triage and duplicate cleanup opt
+    into the complete candidate scan.
+    """
+
+    cap = (
+        MAX_TRIAGE_CANDIDATES
+        if max_candidates is None
+        else max(1, int(max_candidates))
+    )
+    filter_kwargs: dict[str, Any] = {
+        "peer_id": peer_id,
+        "workspace_id": workspace_id,
+        "scope_id": scope_id,
+        "scope_ids": scope_ids,
+        "all_scopes": all_scopes,
+    }
+    counter = getattr(store, "count_observations", None)
+    candidate_count = 0
+    count_known = False
+    has_filters = bool(
+        peer_id
+        or workspace_id
+        or scope_id
+        or scope_ids is not None
+        or all_scopes
+    )
+    if callable(counter):
+        try:
+            candidate_count = int(
+                counter(status="candidate", **filter_kwargs)
+            )
+            count_known = True
+        except TypeError:
+            if not has_filters:
+                try:
+                    candidate_count = int(counter(status="candidate"))
+                    count_known = True
+                except Exception:
+                    candidate_count = 0
+        except Exception:
+            candidate_count = 0
+    conflicting = getattr(store, "list_conflicting_observations", None)
+    if annotated_only and callable(conflicting):
+        rows = [
+            dict(row)
+            for row in conflicting(status="candidate") or []
+            if _observation_matches_filters(
+                row,
+                peer_id=peer_id,
+                workspace_id=workspace_id,
+                scope_id=scope_id,
+                scope_ids=scope_ids,
+                all_scopes=all_scopes,
+            )
+        ]
+        if not candidate_count:
+            candidate_count = len(rows)
+        rows.sort(key=lambda row: int(row.get("id") or 0))
+        return rows, candidate_count, False
+    rows: list[dict[str, Any]] = []
+    lister = getattr(store, "list_observations", None)
+    fallback_partial = False
+    if callable(lister):
+        before_id: int | None = None
+        while len(rows) < cap:
+            want = min(_TRIAGE_LIST_BATCH, cap - len(rows))
+            fallback_no_paging = False
+            try:
+                batch = [
+                    dict(row)
+                    for row in lister(
+                        status="candidate",
+                        limit=want,
+                        before_id=before_id,
+                        **filter_kwargs,
+                    )
+                    or []
+                ]
+            except TypeError:
+                if before_id is not None:
+                    fallback_partial = True
+                    break
+                fallback_no_paging = True
+                try:
+                    raw_batch = [
+                        dict(row)
+                        for row in lister(status="candidate", limit=want)
+                        or []
+                    ]
+                except TypeError:
+                    raw_batch = []
+                batch = [
+                    row
+                    for row in raw_batch
+                    if _observation_matches_filters(
+                        row,
+                        peer_id=peer_id,
+                        workspace_id=workspace_id,
+                        scope_id=scope_id,
+                        scope_ids=scope_ids,
+                        all_scopes=all_scopes,
+                    )
+                ]
+            if not batch:
+                break
+            rows.extend(batch)
+            if fallback_no_paging:
+                if len(batch) >= want:
+                    fallback_partial = True
+                break
+            before_id = min(int(row.get("id") or 0) for row in batch)
+            if len(batch) < want:
+                break
+    else:
+        if callable(conflicting):
+            rows = [
+                dict(row)
+                for row in conflicting(status="candidate") or []
+                if _observation_matches_filters(
+                    dict(row),
+                    peer_id=peer_id,
+                    workspace_id=workspace_id,
+                    scope_id=scope_id,
+                    scope_ids=scope_ids,
+                    all_scopes=all_scopes,
+                )
+            ]
+    if not count_known:
+        candidate_count = len(rows)
+        partial = len(rows) >= cap or fallback_partial
+    else:
+        partial = len(rows) < candidate_count or fallback_partial
+    if annotated_only:
+        annotated_rows = [
+            row
+            for row in rows
+            if row.get("conflicts_with") not in (None, "", 0, "0")
+        ]
+        annotated_rows.sort(key=lambda row: int(row.get("id") or 0))
+        return annotated_rows, candidate_count, partial
+    rows.sort(key=lambda row: int(row.get("id") or 0))
+    return rows, candidate_count, partial
+
+
+def _triage_group_report(
+    records: list[dict[str, Any]],
+    *,
+    candidate_count: int,
+    partial: bool,
+    overlap: int,
+    exact_duplicate_ids: list[int],
+) -> dict[str, Any]:
+    """Group classified records into the four deterministic triage buckets."""
+
+    grouped: dict[str, list[dict[str, Any]]] = {
+        group: [] for group in OBSERVATION_TRIAGE_GROUPS
+    }
+    for record in records:
+        group = str(record.get("triage_group") or "")
+        if group in grouped:
+            grouped[group].append(record)
+    groups: dict[str, Any] = {}
+    counts: dict[str, int] = {}
+    for group in OBSERVATION_TRIAGE_GROUPS:
+        items = grouped[group]
+        groups[group] = {
+            "count": len(items),
+            "ids": [int(item["observation_id"]) for item in items],
+            "items": [
+                {
+                    "observation_id": int(item["observation_id"]),
+                    "id": int(item["observation_id"]),
+                    "text": str(item.get("text") or ""),
+                    "classification": str(item.get("classification") or ""),
+                    "conflicts_with": (
+                        int(item.get("conflicts_with") or 0) or None
+                    ),
+                    "target_status": str(item.get("target_status") or ""),
+                    "duplicate_fact_id": item.get("duplicate_fact_id"),
+                    "cleanup_eligible": bool(item.get("exact_duplicate")),
+                }
+                for item in items
+            ],
+        }
+        counts[group] = len(items)
+    counts["total"] = len(records)
+    return {
+        "source": "revalidate_observation_conflicts",
+        "observations": {
+            "scanned": len(records),
+            "total": candidate_count,
+            "partial": bool(partial),
+        },
+        "groups": groups,
+        "counts": counts,
+        "partial": bool(partial),
+        "overlap": {
+            "stale_annotation_and_exact_duplicate": int(overlap)
+        },
+        "exact_duplicate_cleanup": {
+            "eligible": len(exact_duplicate_ids),
+            "eligible_ids": list(exact_duplicate_ids),
+            "command": (
+                "hermes local-memory maintain --observations "
+                "--resolve-exact-duplicates --dry-run"
+            ),
+        },
+    }
+
+
 def revalidate_observation_conflicts(
     store: Any,
     *,
     apply: bool = False,
+    include_unannotated: bool = True,
+    peer_id: str = "",
+    workspace_id: str = "",
+    scope_id: str = "",
+    scope_ids: Sequence[str] | None = None,
+    all_scopes: bool = False,
+    max_candidates: int | None = None,
 ) -> dict[str, Any]:
-    """Classify pending observation conflict annotations; optionally clear stale ones.
+    """Classify pending observations and optionally clear stale annotations.
 
-    Dry-run (``apply=False``) is read-only. ``apply=True`` clears only stale
+    By default every candidate observation in the requested boundary is
+    classified, not only annotated ones, so unannotated exact duplicates and
+    unannotated pending observations are reported truthfully.  Callers that
+    only need the legacy annotation audit (for example
+    ``maintain --observations`` without duplicate cleanup) can pass
+    ``include_unannotated=False``.  ``apply=True`` clears only stale
     annotations through ``annotate_observation_conflict(id, None,
-    reason="stale conflict target")`` and never approves, rejects, or edits
-    facts. Counts are intentionally independent: an observation whose target is
-    retired can also be an exact duplicate of another active fact.
+    reason="stale conflict target")`` and never approves, rejects, resolves, or
+    edits facts.  Counts stay intentionally independent: an observation whose
+    target is retired can also be an exact duplicate of another active fact;
+    triage groups are the deterministic exclusive partition where
+    ``stale_annotation`` takes precedence, while ``exact_duplicate_ids`` and
+    cleanup eligibility include the overlap.
     """
 
     now = utc_now()
-    lister = getattr(store, "list_conflicting_observations", None)
-    if callable(lister):
-        annotated = [dict(row) for row in lister(status="candidate")]
-    else:
-        annotated = [
-            dict(row)
-            for row in store.list_observations(status="candidate", limit=200)
-            if row.get("conflicts_with") not in (None, "", 0, "0")
-        ]
-    counter = getattr(store, "count_observations", None)
-    if callable(counter):
-        try:
-            candidate_count = int(counter(status="candidate"))
-        except Exception:
-            candidate_count = len(annotated)
-    else:
-        candidate_count = len(annotated)
+    candidates, candidate_count, partial = _list_candidate_observations(
+        store,
+        peer_id=peer_id,
+        workspace_id=workspace_id,
+        scope_id=scope_id,
+        scope_ids=scope_ids,
+        all_scopes=all_scopes,
+        max_candidates=max_candidates,
+        annotated_only=not include_unannotated,
+    )
     records: list[dict[str, Any]] = []
     stale_ids: list[int] = []
     duplicate_ids: list[int] = []
     valid_ids: list[int] = []
+    unannotated_ids: list[int] = []
     primary_exact = 0
     overlap = 0
     missing_targets = 0
     retired_targets = 0
-    for observation in sorted(
-        annotated, key=lambda row: int(row.get("id") or 0)
-    ):
+    annotated_count = 0
+    for observation in candidates:
         observation_id = int(observation.get("id") or 0)
-        target_id = int(observation.get("conflicts_with") or 0)
-        target_state, target_fact = _conflict_target_state(store, observation, now)
-        if target_state == "missing":
-            missing_targets += 1
-        elif target_state in {"retired", "active_out_of_scope"}:
-            retired_targets += 1
+        raw_target = observation.get("conflicts_with")
+        annotated = raw_target not in (None, "", 0, "0")
+        target_id = int(raw_target) if annotated else 0
+        if annotated:
+            annotated_count += 1
+            target_state, target_fact = _conflict_target_state(
+                store, observation, now
+            )
+            if target_state == "missing":
+                missing_targets += 1
+            elif target_state in {"retired", "active_out_of_scope"}:
+                retired_targets += 1
+        else:
+            target_state, target_fact = "unannotated", None
         text = normalize_text(observation.get("text") or "")
         duplicate_fact_ids = _exact_duplicate_ids(store, text, observation, now)
         exact_duplicate = bool(duplicate_fact_ids)
-        stale_annotation = target_state != "active"
-        valid = (not stale_annotation) and (not exact_duplicate)
+        stale_annotation = annotated and target_state != "active"
+        valid = annotated and (not stale_annotation) and (not exact_duplicate)
         if stale_annotation:
             classification = "stale_annotation"
+            triage_group = "stale_annotation"
             stale_ids.append(observation_id)
             if exact_duplicate:
                 overlap += 1
         elif exact_duplicate:
             classification = "exact_duplicate"
+            triage_group = "exact_duplicate"
             primary_exact += 1
-        else:
+        elif annotated:
             classification = "valid"
+            triage_group = "annotated_conflict_candidate"
             valid_ids.append(observation_id)
+        else:
+            classification = "unannotated"
+            triage_group = "unannotated_pending_observation"
+            unannotated_ids.append(observation_id)
         if exact_duplicate:
             duplicate_ids.append(observation_id)
         records.append(
@@ -868,16 +1154,19 @@ def revalidate_observation_conflicts(
                 "scope_id": str(observation.get("scope_id") or ""),
                 "conflicts_with": target_id,
                 "conflict_reason": str(observation.get("conflict_reason") or ""),
+                "annotated": annotated,
                 "target_status": target_state,
                 "target_retired_reason": (
                     _retired_reason(target_fact)
-                    if target_state != "active"
+                    if annotated and target_state != "active"
                     else ""
                 ),
                 "target_text": str((target_fact or {}).get("text") or "")[:200],
                 "classification": classification,
+                "triage_group": triage_group,
                 "stale_annotation": stale_annotation,
                 "exact_duplicate": exact_duplicate,
+                "cleanup_eligible": exact_duplicate,
                 "valid": valid,
                 "duplicate_fact_id": (
                     int(duplicate_fact_ids[0]) if duplicate_fact_ids else None
@@ -909,17 +1198,30 @@ def revalidate_observation_conflicts(
                 errors.append(
                     {"id": int(record["id"]), "error": str(exc)}
                 )
+    triage_partial = bool(
+        partial or (not include_unannotated and len(records) < candidate_count)
+    )
+    triage = _triage_group_report(
+        records,
+        candidate_count=candidate_count,
+        partial=triage_partial,
+        overlap=overlap,
+        exact_duplicate_ids=duplicate_ids,
+    )
     counts = {
-        "candidates_scanned": candidate_count,
-        "conflict_annotations": len(records),
+        "candidates_scanned": len(records),
+        "conflict_annotations": annotated_count,
         "stale_annotation": len(stale_ids),
         "exact_duplicate": len(duplicate_ids),
         "valid": len(valid_ids),
+        "unannotated_pending": len(unannotated_ids),
         "stale_also_exact_duplicate": overlap,
         "exclusive": {
             "stale_annotation": len(stale_ids),
             "exact_duplicate": primary_exact,
             "valid": len(valid_ids),
+            "annotated_conflict_candidate": len(valid_ids),
+            "unannotated_pending_observation": len(unannotated_ids),
         },
         "stale_targets_missing": missing_targets,
         "stale_targets_retired": retired_targets,
@@ -932,18 +1234,20 @@ def revalidate_observation_conflicts(
         "apply": bool(apply),
         "applied": bool(apply),
         "candidate_observations": candidate_count,
-        "candidates_scanned": candidate_count,
-        "annotated_observations": len(records),
-        "conflict_annotations": len(records),
+        "candidates_scanned": len(records),
+        "annotated_observations": annotated_count,
+        "conflict_annotations": annotated_count,
         "stale_annotations": len(stale_ids),
         "exact_duplicates": len(duplicate_ids),
         "valid": len(valid_ids),
+        "unannotated_pending": len(unannotated_ids),
         "stale_annotation": len(stale_ids),
         "exact_duplicate": len(duplicate_ids),
         "counts": counts,
         "stale_annotation_ids": stale_ids,
         "exact_duplicate_ids": duplicate_ids,
         "valid_ids": valid_ids,
+        "unannotated_pending_ids": unannotated_ids,
         "stale_targets_missing": missing_targets,
         "stale_targets_retired": retired_targets,
         "stale_annotation_items": [
@@ -952,8 +1256,196 @@ def revalidate_observation_conflicts(
         "exact_duplicate_items": [
             record for record in records if record["exact_duplicate"]
         ],
+        "valid_items": [
+            record for record in records if record["classification"] == "valid"
+        ],
+        "unannotated_pending_items": [
+            record for record in records if record["classification"] == "unannotated"
+        ],
         "observations": records,
+        "triage": triage,
+        "partial": triage_partial,
+        "filters": {
+            "peer_id": peer_id,
+            "workspace_id": workspace_id,
+            "scope_id": scope_id,
+            "scope_ids": None if scope_ids is None else list(scope_ids),
+            "all_scopes": bool(all_scopes),
+            "include_unannotated": bool(include_unannotated),
+            "max_candidates": (
+                MAX_TRIAGE_CANDIDATES
+                if max_candidates is None
+                else max(1, int(max_candidates))
+            ),
+        },
         "cleared": len(cleared_ids),
         "cleared_ids": cleared_ids,
         "errors": errors,
+    }
+
+
+def resolve_exact_duplicate_observations(
+    store: Any,
+    *,
+    apply: bool = False,
+    actor: str = "cli-maintain",
+    reason: str = "",
+    peer_id: str = "",
+    workspace_id: str = "",
+    scope_id: str = "",
+    scope_ids: Sequence[str] | None = None,
+    all_scopes: bool = False,
+    max_candidates: int | None = None,
+) -> dict[str, Any]:
+    """Resolve pending observations that exactly duplicate an active fact.
+
+    Classification is delegated to :func:`revalidate_observation_conflicts` so
+    triage, review output, and cleanup cannot drift.  Cleanup is conservative
+    and opt-in: dry-run is the default, ``apply=True`` resolves only
+    exact-duplicate candidate observations to ``status="resolved"`` pointing at
+    the existing active fact, and actor/reason audit is stored on each
+    observation row.  It never approves observations, never reinforces or edits
+    facts, and never writes conflict-resolution rows.
+    """
+
+    actor_name = (
+        " ".join(redact_secrets(str(actor or "cli-maintain")).split())[:120]
+        or "cli-maintain"
+    )
+    custom_reason = " ".join(redact_secrets(str(reason or "")).split())
+    classification = revalidate_observation_conflicts(
+        store,
+        apply=False,
+        include_unannotated=True,
+        peer_id=peer_id,
+        workspace_id=workspace_id,
+        scope_id=scope_id,
+        scope_ids=scope_ids,
+        all_scopes=all_scopes,
+        max_candidates=max_candidates,
+    )
+    eligible_records = [
+        record
+        for record in classification.get("observations") or []
+        if record.get("exact_duplicate")
+    ]
+    eligible_ids = [int(record["observation_id"]) for record in eligible_records]
+    resolver = getattr(store, "resolve_duplicate_observation", None)
+    if apply and not callable(resolver):
+        raise ValueError(
+            "apply=True requires a writable store with "
+            "resolve_duplicate_observation"
+        )
+    items: list[dict[str, Any]] = []
+    resolved_ids: list[int] = []
+    skipped: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    for record in eligible_records:
+        observation_id = int(record["observation_id"])
+        raw_fact_id = record.get("duplicate_fact_id")
+        fact_id = int(raw_fact_id) if raw_fact_id else None
+        base_reason = f"exact duplicate of active fact #{fact_id}"
+        if custom_reason and base_reason not in custom_reason:
+            audit_reason = f"{custom_reason[:300]} ({base_reason})"[:500]
+        else:
+            audit_reason = (custom_reason or base_reason)[:500]
+        conflicts_with = int(record.get("conflicts_with") or 0) or None
+        if not apply:
+            items.append(
+                {
+                    "observation_id": observation_id,
+                    "fact_id": fact_id,
+                    "status": "proposed",
+                    "resolved": False,
+                    "resolved_by": actor_name,
+                    "resolution_reason": audit_reason,
+                    "conflicts_with": conflicts_with,
+                }
+            )
+            continue
+        try:
+            result = resolver(
+                observation_id,
+                fact_id,
+                actor=actor_name,
+                reason=audit_reason,
+            )
+        except Exception as exc:  # pragma: no cover - defensive DB guard
+            errors.append({"id": observation_id, "error": str(exc)})
+            items.append(
+                {
+                    "observation_id": observation_id,
+                    "fact_id": fact_id,
+                    "status": "error",
+                    "resolved": False,
+                    "error": str(exc),
+                    "resolved_by": actor_name,
+                    "resolution_reason": audit_reason,
+                }
+            )
+            continue
+        resolved_fact_id = result.get("fact_id", fact_id)
+        if result.get("resolved") and str(result.get("status") or "") == "resolved":
+            resolved_ids.append(observation_id)
+            items.append(
+                {
+                    "observation_id": observation_id,
+                    "fact_id": resolved_fact_id,
+                    "status": "resolved",
+                    "resolved": True,
+                    "resolved_by": result.get("resolved_by", actor_name),
+                    "resolution_reason": result.get(
+                        "resolution_reason", audit_reason
+                    ),
+                    "resolved_at": result.get("resolved_at"),
+                    "conflicts_cleared": bool(result.get("conflicts_cleared")),
+                    "previous_conflicts_with": result.get(
+                        "previous_conflicts_with"
+                    ),
+                }
+            )
+        else:
+            skip_reason = str(
+                result.get("reason") or result.get("status") or "skipped"
+            )
+            skipped.append(
+                {"observation_id": observation_id, "reason": skip_reason}
+            )
+            items.append(
+                {
+                    "observation_id": observation_id,
+                    "fact_id": fact_id,
+                    "status": "skipped",
+                    "resolved": False,
+                    "reason": skip_reason,
+                    "resolved_by": actor_name,
+                    "resolution_reason": audit_reason,
+                }
+            )
+    return {
+        "ok": not errors,
+        "requested": True,
+        "read_only": not apply,
+        "dry_run": not apply,
+        "apply": bool(apply),
+        "applied": bool(apply),
+        "actor": actor_name,
+        "reason": custom_reason,
+        "eligible": len(eligible_ids),
+        "eligible_ids": eligible_ids,
+        "would_resolve": len(eligible_ids) if not apply else 0,
+        "resolved": len(resolved_ids),
+        "resolved_ids": resolved_ids,
+        "skipped": skipped,
+        "skipped_ids": [
+            int(item["observation_id"]) for item in skipped
+        ],
+        "items": items,
+        "errors": errors,
+        "candidate_observations": classification.get(
+            "candidate_observations", 0
+        ),
+        "candidates_scanned": classification.get("candidates_scanned", 0),
+        "partial": bool(classification.get("partial")),
+        "triage": classification.get("triage") or {},
     }
