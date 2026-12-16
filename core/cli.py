@@ -3014,7 +3014,28 @@ def _maintain(args: argparse.Namespace) -> int:
         "read_only": not apply,
         "older_than_days": older_than_days,
         "actions": {},
+        "errors": [],
+        "failed_actions": [],
     }
+
+    def _record_action_failures(action_name: str, result: Any) -> bool:
+        if not isinstance(result, dict):
+            return False
+        raw_errors = result.get("errors")
+        if isinstance(raw_errors, list):
+            errors = list(raw_errors)
+        elif raw_errors:
+            errors = [raw_errors]
+        else:
+            errors = []
+        if result.get("ok") is not False and not errors:
+            return False
+        report["ok"] = False
+        if action_name not in report["failed_actions"]:
+            report["failed_actions"].append(action_name)
+        report["errors"].append({"action": action_name, "errors": errors})
+        return True
+
     try:
         if do_drift_audit:
             try:
@@ -3067,6 +3088,19 @@ def _maintain(args: argparse.Namespace) -> int:
                 observations_report["resolved_duplicates"] = int(
                     duplicate_cleanup.get("resolved") or 0
                 )
+                cleanup_errors = duplicate_cleanup.get("errors")
+                if (
+                    duplicate_cleanup.get("ok") is False
+                    or cleanup_errors
+                ):
+                    observations_report["ok"] = False
+                    if isinstance(cleanup_errors, list) and cleanup_errors:
+                        existing_errors = observations_report.get("errors")
+                        if not isinstance(existing_errors, list):
+                            existing_errors = []
+                        observations_report["errors"] = (
+                            existing_errors + cleanup_errors
+                        )
             report["actions"]["observations"] = observations_report
         if do_stale:
             report["actions"]["stale"] = archive_stale_facts(
@@ -3084,13 +3118,21 @@ def _maintain(args: argparse.Namespace) -> int:
                 limit=link_limit,
                 dry_run=dry_run,
             )
+        for action_name, result in report["actions"].items():
+            _record_action_failures(action_name, result)
+            if isinstance(result, dict) and isinstance(
+                result.get("duplicate_cleanup"), dict
+            ):
+                _record_action_failures(
+                    "duplicate_cleanup", result["duplicate_cleanup"]
+                )
     except (sqlite3.Error, SchemaVersionError, OSError) as exc:
         return _storage_error(args, "local-memory maintain", exc)
     finally:
         store.close()
     if getattr(args, "json", False):
         print_json(report)
-        return 0
+        return 0 if report["ok"] else 1
     if not mutating and do_drift_audit:
         print("local-memory maintain (read-only drift audit)")
     else:
@@ -3266,6 +3308,13 @@ def _maintain(args: argparse.Namespace) -> int:
         print("  dry run       no rows changed; re-run with --yes to apply")
     elif not mutating and do_drift_audit:
         print("  read-only     no rows changed; audit has no apply path")
+    if not report["ok"]:
+        print(
+            "local-memory maintain: one or more actions reported errors: "
+            + ", ".join(report["failed_actions"]),
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 
