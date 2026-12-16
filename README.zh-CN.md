@@ -296,7 +296,7 @@ TUI 和 trace 输出由带种子数据的演示数据库通过无头方式生成
 | `doctor [--json] [--fix] [--fix-orphans]` | 只读诊断；检查外键/孤立 chunk、向量后端与发布元数据。`--fix` 修复权限/校验和/侧表；`--fix-orphans` 显式清理孤立 `event_chunks`。 |
 | `stats [--json]` | 存储/schema 大小、记忆构成、作用域、向量覆盖率、反馈、最常召回事实，以及只读健康不变量。 |
 | `compact [--dry-run] [--vacuum] [--json]` | 清理孤立向量、优化 FTS5、checkpoint WAL、`PRAGMA optimize`，可选 `VACUUM`。 |
-| `maintain [--jobs] [--events] [--provenance] [--dry-run] [--yes] [--json]` | 预览（默认）或执行显式保留/清理：裁剪已完成 job、按时间或上限裁剪事件（保留会话摘要）、清理目标行已被清除的来源引用。 |
+| `maintain [--jobs] [--events] [--provenance] [--observations] [--resolve-exact-duplicates] [--stale] [--by ACTOR] [--reason TEXT] [--links-backfill] [--limit N] [--drift-audit] [--dry-run] [--yes] [--json]` | 预览（默认）或执行显式保留/清理：裁剪已完成 job、按时间或上限裁剪事件（保留会话摘要）、清理目标行已被清除的来源引用、重新校验待处理观察的冲突标注（仅清除过期目标）、可选地解析完全重复观察（`--observations --resolve-exact-duplicates`）、以 dry-run 预览或软归档过期事实（`--stale`，跳过 pinned 事实；`--by`/`--reason` 指定审计操作者与原因）、幂等回填仅 FTS 的演化链接，并运行只读版本/schema 漂移审计。`--by`/`--reason` 仅适用于 `--stale` 或 `--observations --resolve-exact-duplicates`。 |
 | `session list\|show\|purge` | 列出/检查归档会话。`purge` 默认只读 dry-run；`--yes` 执行硬删除，`--include-facts` 同时删除来自或引用该会话的事实，`--json` 报告每张受影响表的计数。 |
 | `trace <query> [--json]` | 各通道分数、过滤决策、回退/embedding 状态。 |
 | `preview [query] [--scope SCOPE] [--budget CHARS] [--session ID] [--historical] [--json] [--raw]` | 只读、按终端宽度换行的下一轮精确 prefetch 预览，含分区预算条、历史门、活动/退休计数、排除与省略原因。空查询预览基线 Profile + Pinned；`--raw` 输出发送给 LLM 的逐字块。 |
@@ -316,6 +316,57 @@ TUI 打开时位于 Facts，共有 7 个编号标签页：`1` Review、`2` Facts
 `A` 归档过期或有害事实，`a`/`x` 批准或拒绝待处理观察。在 Context 标签页输入查询后
 按 Enter（或 `ctrl+r`）渲染下一轮精确 prefetch 块、预算条、历史门和选择/排除原因；
 预算字段默认取 `prefetch_char_limit`，可按次预览修改。
+
+### 过期事实生命周期
+
+dream、review 与 `maintain --stale` 共用 `core/stale.py` 中的一套确定性过期判定：
+事实类别不属于 `user_pref`、`decision`、`outcome`，`recall_count` 为 `0`，距
+`created_at` 至少 180 天，且 `importance` 低于 `0.35`。pinned 事实不会被过期归档流程
+归档：review 仍会把 pinned 的过期事实列为 stale 项，但只提供 `inspect` 动作；dream 的
+只读过期候选中不包含 pinned 事实。新的过期归档流程不会由 dream、review 加载、后台任务
+或启动自动触发；仅当显式执行 `maintain --stale --yes` 时才会软归档事实。
+
+默认先预览；dry-run 是默认行为，且 `--dry-run` 优先于 `--yes`：
+
+```bash
+hermes local-memory maintain --stale --dry-run
+hermes local-memory maintain --stale --dry-run --json
+```
+
+每次扫描最多 5000 条活跃事实（按 id 从小到大），并如实报告 `facts_scanned`、
+`facts_total` 与 `partial`，不会静默截断。符合条件的活跃事实会列出短原因（从未被召回、
+年龄、importance）；人类可读输出包含扫描覆盖、符合条件与已归档数量、跳过原因计数
+（可读标签）、pinned 事实 id、逐条符合条件事实，以及 `partial` 标记；dry-run 以
+标准 `dry run` 页脚结束。其余事实通过
+`skipped_counts` 与 `skipped_ids_by_reason` 按 `pinned`、`protected_category`、
+`too_young`、`recalled`、`importance_too_high` 分组，阈值为 180 天 / 0.35。JSON 报告
+位于 `actions.stale`，包含 `ok`、`thresholds`、`scan_limit`、`eligible`、
+`eligible_ids`、`eligible_count`、`skipped`、`skipped_counts`、`skipped_total`、
+`skipped_ids_by_reason`、`archived`、`archived_ids`、`archived_count`、
+`skipped_at_apply`、`errors`、`actor`、`reason`、`would_archive` 以及
+`dry_run`/`apply`/`applied`/`read_only`。
+
+显式确认归档：
+
+```bash
+hermes local-memory maintain --stale --yes
+hermes local-memory maintain --stale --yes --by operator --reason "quarterly cleanup"
+```
+
+执行时会在存储锁和 `BEGIN IMMEDIATE` 事务内逐条重新校验资格，扫描后已不再符合条件的
+事实会记入 `skipped_at_apply`。只有符合条件且非 pinned 的事实会通过现有软遗忘路径
+（`forget_fact(hard=False, allow_pinned_override=False)`）归档：设置 `valid_to`
+（不硬删除，仍可恢复）、删除事实向量，并在 `fact_history` 中记录
+`action="forget"` 以及 `actor`（默认 `cli-maintain`）和 `reason`（默认
+`stale archive`，自定义 `--reason` 会记录在元数据中）。不符合条件的事实保持不变，
+重复执行幂等，schema 仍为 v22。执行归档时，人类可读输出还会列出已归档 id，并将
+扫描后发生变化而跳过的事实打印为 `stale changed #<id>:<reason>`。归档后可用
+`hermes local-memory restore <fact_id>` 恢复：事实回到活跃状态，记录 `restore` 历史，
+并在配置了 embedder 时刷新其向量
+（`embedding_queued`；未配置 embedder 时报告 `needs_embedding: true`）。
+
+不传 `--stale` 时，`maintain` 的既有行为不变。`--by`/`--reason` 只用于 `--stale`
+或既有的 `--observations --resolve-exact-duplicates`；否则以退出码 2 结束。
 
 ## 删除会话
 

@@ -2906,6 +2906,12 @@ def _maintain(args: argparse.Namespace) -> int:
 
     from .render import print_json
     from .sessions import SessionRecall
+    from .stale import (
+        STALE_DEFAULT_ACTOR,
+        STALE_SKIP_REASON_LABELS,
+        STALE_SKIP_REASON_ORDER,
+        archive_stale_facts,
+    )
     from .store import MemoryStore, ReadOnlyStore, SchemaVersionError
     home = _home()
     config = _config(home)
@@ -2914,15 +2920,35 @@ def _maintain(args: argparse.Namespace) -> int:
     do_events = bool(getattr(args, "events", False))
     do_provenance = bool(getattr(args, "provenance", False))
     do_observations = bool(getattr(args, "observations", False))
+    do_stale = bool(getattr(args, "stale", False))
     do_resolve_duplicates = bool(
         getattr(args, "resolve_exact_duplicates", False)
     )
     do_links_backfill = bool(getattr(args, "links_backfill", False))
     do_drift_audit = bool(getattr(args, "drift_audit", False))
+    by_value = str(
+        getattr(args, "by", STALE_DEFAULT_ACTOR) or STALE_DEFAULT_ACTOR
+    )
+    reason_value = str(getattr(args, "reason", "") or "")
     if do_resolve_duplicates and not do_observations:
         print(
             "local-memory maintain: --resolve-exact-duplicates requires "
             "--observations",
+            file=sys.stderr,
+        )
+        return 2
+    audit_flags_used = (
+        bool(getattr(args, "by_explicit", False))
+        or bool(getattr(args, "reason_explicit", False))
+        or by_value.strip() != STALE_DEFAULT_ACTOR
+        or bool(reason_value.strip())
+    )
+    if audit_flags_used and not (
+        do_stale or (do_observations and do_resolve_duplicates)
+    ):
+        print(
+            "local-memory maintain: --by/--reason require --stale "
+            "(or --observations --resolve-exact-duplicates)",
             file=sys.stderr,
         )
         return 2
@@ -2931,6 +2957,7 @@ def _maintain(args: argparse.Namespace) -> int:
         or do_events
         or do_provenance
         or do_observations
+        or do_stale
         or do_resolve_duplicates
         or do_links_backfill
     )
@@ -2939,7 +2966,7 @@ def _maintain(args: argparse.Namespace) -> int:
     ):
         print(
             "local-memory maintain: choose --jobs, --events, --provenance, "
-            "--observations, --links-backfill, and/or --drift-audit",
+            "--observations, --stale, --links-backfill, and/or --drift-audit",
             file=sys.stderr,
         )
         return 2
@@ -3017,17 +3044,21 @@ def _maintain(args: argparse.Namespace) -> int:
                 duplicate_cleanup = resolve_exact_duplicate_observations(
                     store,
                     apply=apply,
-                    actor=str(
-                        getattr(args, "by", "cli-maintain")
-                        or "cli-maintain"
-                    ),
-                    reason=str(getattr(args, "reason", "") or ""),
+                    actor=by_value,
+                    reason=reason_value,
                 )
                 observations_report["duplicate_cleanup"] = duplicate_cleanup
                 observations_report["resolved_duplicates"] = int(
                     duplicate_cleanup.get("resolved") or 0
                 )
             report["actions"]["observations"] = observations_report
+        if do_stale:
+            report["actions"]["stale"] = archive_stale_facts(
+                store,
+                apply=apply,
+                actor=by_value,
+                reason=reason_value,
+            )
         if do_links_backfill:
             from .dream import backfill_fact_links
 
@@ -3150,6 +3181,61 @@ def _maintain(args: argparse.Namespace) -> int:
             if cleanup.get("partial"):
                 cleanup_line += " | partial"
             print(cleanup_line)
+    stale = report["actions"].get("stale")
+    if stale is not None:
+        scanned = int(stale.get("facts_scanned", 0) or 0)
+        total = int(stale.get("facts_total", scanned) or 0)
+        stale_line = (
+            "  stale         "
+            f"{scanned}/{total} active scanned | "
+            f"{stale.get('eligible_count', 0)} eligible | "
+            f"{stale.get('archived_count', 0)} archived"
+        )
+        if stale.get("partial"):
+            stale_line += " | partial"
+        print(stale_line)
+        skip_counts = stale.get("skipped_counts") or {}
+        print(
+            "  stale skips   "
+            + " | ".join(
+                f"{STALE_SKIP_REASON_LABELS.get(reason, reason)} "
+                f"{int(skip_counts.get(reason, 0) or 0)}"
+                for reason in STALE_SKIP_REASON_ORDER
+            )
+        )
+        print(
+            f"  stale audit   actor {stale.get('actor')} | "
+            f"reason {stale.get('reason')}"
+        )
+        pinned_ids = (
+            stale.get("skipped_ids_by_reason") or {}
+        ).get("pinned") or []
+        if pinned_ids:
+            print(
+                "  stale pinned  "
+                + ", ".join(f"#{fact_id}" for fact_id in pinned_ids)
+            )
+        for item in stale.get("eligible") or []:
+            print(
+                f"  stale fact    #{item.get('fact_id')}  "
+                f"{item.get('reason', '')}"
+            )
+        if stale.get("archived_ids"):
+            print(
+                "  stale archived "
+                + ", ".join(
+                    f"#{fact_id}"
+                    for fact_id in stale.get("archived_ids") or []
+                )
+            )
+        if stale.get("skipped_at_apply"):
+            changed = ", ".join(
+                f"#{item.get('fact_id')}:{item.get('reason')}"
+                for item in stale.get("skipped_at_apply") or []
+            )
+            print(f"  stale changed {changed}")
+        if stale.get("errors"):
+            print(f"  stale errors  {len(stale['errors'])}")
     links_backfill = report["actions"].get("links_backfill")
     if links_backfill is not None:
         print(
@@ -4147,6 +4233,20 @@ class _GruvboxHelpFormatter(argparse.RawDescriptionHelpFormatter):
         return formatted
 
 
+class _TrackExplicitAction(argparse.Action):
+    """Store an option value and record that the user supplied it explicitly."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        setattr(namespace, self.dest, values)
+        setattr(namespace, f"{self.dest}_explicit", True)
+
+
 def _group_subcommands(subs: Any) -> None:
     """Insert category headings into argparse's generated subcommand list."""
 
@@ -4783,6 +4883,14 @@ def register_cli(subparser: Any) -> None:
         ),
     )
     maintain.add_argument(
+        "--stale",
+        action="store_true",
+        help=(
+            "scan active facts for stale archival candidates and optionally "
+            "soft-archive them (dry-run unless --yes; pinned facts skipped)"
+        ),
+    )
+    maintain.add_argument(
         "--resolve-exact-duplicates",
         action="store_true",
         help=(
@@ -4793,16 +4901,21 @@ def register_cli(subparser: Any) -> None:
     )
     maintain.add_argument(
         "--by",
+        action=_TrackExplicitAction,
         default="cli-maintain",
         help=(
-            "actor recorded for --resolve-exact-duplicates "
+            "actor recorded for --stale or --resolve-exact-duplicates "
             "(default: cli-maintain)"
         ),
     )
     maintain.add_argument(
         "--reason",
+        action=_TrackExplicitAction,
         default="",
-        help="optional audit reason for --resolve-exact-duplicates",
+        help=(
+            "optional audit reason for --stale or "
+            "--resolve-exact-duplicates"
+        ),
     )
     maintain.add_argument(
         "--links-backfill",

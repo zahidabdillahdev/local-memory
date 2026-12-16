@@ -13,14 +13,26 @@ import sqlite3
 from typing import Any
 
 try:
-    from .consolidation import _age_days, _has_negation, _token_similarity
+    from .consolidation import _has_negation, _token_similarity
     from .embeddings import cosine
     from .scoping import normalize_scope_id
+    from .stale import (
+        STALE_AGE_DAYS,  # noqa: F401 - re-exported for compatibility
+        STALE_MIN_IMPORTANCE,  # noqa: F401 - re-exported for compatibility
+        stale_predicate,
+    )
+    from .stale import age_days as _stale_age_days
     from .store import MemoryStore, fact_is_active, query_terms, utc_now
 except ImportError:  # direct import from the plugin directory
-    from core.consolidation import _age_days, _has_negation, _token_similarity
+    from core.consolidation import _has_negation, _token_similarity
     from core.embeddings import cosine
     from core.scoping import normalize_scope_id
+    from core.stale import (
+        STALE_AGE_DAYS,  # noqa: F401 - re-exported for compatibility
+        STALE_MIN_IMPORTANCE,  # noqa: F401 - re-exported for compatibility
+        stale_predicate,
+    )
+    from core.stale import age_days as _stale_age_days
     from core.store import MemoryStore, fact_is_active, query_terms, utc_now
 
 logger = logging.getLogger(__name__)
@@ -32,8 +44,6 @@ LINK_PRUNE_WEIGHT = 0.35
 CONTRADICTION_SIMILARITY = 0.72
 CONTRADICTION_OVERLAP = 0.50
 DUPLICATE_SIMILARITY = 0.74
-STALE_AGE_DAYS = 180
-STALE_MIN_IMPORTANCE = 0.35
 DREAM_CANDIDATE_LIMIT_DEFAULT = 200
 DREAM_CANDIDATE_LIMIT_MAX = 5000
 
@@ -516,18 +526,12 @@ class Dreamer:
                         plan["conflicts_queued"] += 1
 
                 # Pass D: report-only stale archival candidates.
-                if (
-                    _age_days(str(fact.get("created_at") or "")) >= STALE_AGE_DAYS
-                    and _as_int(fact.get("recall_count")) == 0
-                    and str(fact.get("category") or "") not in
-                    {"user_pref", "decision", "outcome"}
-                    and _clamp(fact.get("importance")) < STALE_MIN_IMPORTANCE
-                ):
+                if stale_predicate(fact):
                     plan["stale"].append(
                         {
                             "fact_id": fact_id,
                             "age_days": round(
-                                _age_days(str(fact.get("created_at") or "")), 1
+                                _stale_age_days(fact.get("created_at")), 1
                             ),
                             "text": str(fact.get("text") or "")[:240],
                         }

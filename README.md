@@ -438,6 +438,70 @@ only) and still runs alongside duplicate resolution when both are requested.
 The observations action reports `duplicate_cleanup` and `resolved_duplicates`;
 human output shows eligible/resolved counts and the actor.
 
+### Stale fact lifecycle
+
+Dream, review, and `maintain --stale` share one deterministic stale predicate
+in `core/stale.py`: a fact is stale when its category is not `user_pref`,
+`decision`, or `outcome`, `recall_count` is `0`, age since `created_at` is at
+least 180 days, and `importance` is below `0.35`. Pinned facts are never
+archived by the stale pass. Review still lists pinned stale facts as stale
+items with only the `inspect` action, and dream leaves pinned facts out of its
+report-only stale candidates. The stale pass has no automatic trigger in
+dream, review loading, background jobs, or startup; it soft-archives facts only
+when `maintain --stale --yes` is invoked explicitly.
+
+Preview first; dry-run is the default and `--dry-run` wins over `--yes`:
+
+```bash
+hermes local-memory maintain --stale --dry-run
+hermes local-memory maintain --stale --dry-run --json
+```
+
+Each pass scans up to 5000 active facts (lowest ids first) and reports
+`facts_scanned`, `facts_total`, and `partial` truthfully instead of truncating
+silently. Eligible facts are listed with a short reason (never recalled, age,
+importance), and the human output prints scan coverage, eligible and archived
+counts, skip counts with readable labels, pinned ids, one line per eligible
+fact, and a `partial` marker when the scan is bounded; dry runs end with the
+standard `dry run` footer. `skipped_counts` and
+`skipped_ids_by_reason` group the rest under `pinned`, `protected_category`,
+`too_young`, `recalled`, and `importance_too_high`; the thresholds are `180`
+days and `0.35`. In `--json`, the report sits under `actions.stale` with
+`ok`, `thresholds`, `scan_limit`, `eligible`, `eligible_ids`, `eligible_count`,
+`skipped`, `skipped_counts`, `skipped_total`, `skipped_ids_by_reason`,
+`archived`, `archived_ids`, `archived_count`, `skipped_at_apply`, `errors`,
+`actor`, `reason`, `would_archive`, and the
+`dry_run`/`apply`/`applied`/`read_only` flags.
+
+Apply with an explicit actor and optional reason:
+
+```bash
+hermes local-memory maintain --stale --yes
+hermes local-memory maintain --stale --yes --by operator --reason "quarterly cleanup"
+```
+
+Apply re-verifies each fact's eligibility under the store lock and a
+`BEGIN IMMEDIATE` transaction immediately before archiving it; facts that
+changed so they no longer qualify are listed in `skipped_at_apply`. Only
+eligible non-pinned facts are archived, through the existing soft-forget path
+(`forget_fact(hard=False, allow_pinned_override=False)`): `valid_to` is set and
+the row stays recoverable, fact embeddings are deleted, and `fact_history`
+records `action="forget"` with `actor` (default `cli-maintain`) and `reason`
+(default `stale archive`; a custom `--reason` is recorded) metadata.
+Non-eligible facts are untouched, repeated runs are idempotent, and the schema
+stays at v22. Human output on apply also lists archived ids and prints
+changed-fact skips as `stale changed #<id>:<reason>`. Archived facts can be
+recovered with
+`hermes local-memory restore <fact_id>`, which returns the fact to active
+status, records `restore` history, and refreshes its embedding when an embedder
+is configured (`embedding_queued`; otherwise the restore reports
+`needs_embedding: true`).
+
+Without `--stale`, existing `maintain` behavior is unchanged. `--by` and
+`--reason` work with `--stale` and with the existing
+`--observations --resolve-exact-duplicates` cleanup; using either with any
+other `maintain` selection exits with code 2.
+
 Full option tables live in [docs/configuration.md](docs/configuration.md).
 
 ## Inspectable by Design
@@ -460,7 +524,7 @@ using the real widgets and rendering paths.
 | `doctor [--json] [--fix] [--fix-orphans]` | Read-only diagnostics for runtime, release metadata, foreign keys, embedding backend, and database health. `--fix` repairs permissions/checksums/side rows; `--fix-orphans` explicitly removes orphan `event_chunks`. |
 | `stats [--json]` | Storage/schema sizes, memory breakdown, scopes, embedding coverage, feedback, top-recalled facts, and read-only health invariants. |
 | `compact [--dry-run] [--vacuum] [--json]` | Remove orphan embeddings, optimize FTS5, checkpoint WAL, `PRAGMA optimize`, optional `VACUUM`. |
-| `maintain [--jobs] [--events] [--provenance] [--observations] [--resolve-exact-duplicates] [--by ACTOR] [--reason TEXT] [--links-backfill] [--limit N] [--drift-audit] [--dry-run] [--yes] [--json]` | Preview (default) or apply explicit retention/cleanup: prune finished jobs, prune old/overflow events with summaries preserved, clear provenance refs whose target row was purged, revalidate pending observation conflict annotations (clearing only stale targets), optionally resolve exact-duplicate observations with `--observations --resolve-exact-duplicates`, backfill FTS-only evolution links idempotently, and run the read-only version/schema drift audit. |
+| `maintain [--jobs] [--events] [--provenance] [--observations] [--resolve-exact-duplicates] [--stale] [--by ACTOR] [--reason TEXT] [--links-backfill] [--limit N] [--drift-audit] [--dry-run] [--yes] [--json]` | Preview (default) or apply explicit retention/cleanup: prune finished jobs, prune old/overflow events with summaries preserved, clear provenance refs whose target row was purged, revalidate pending observation conflict annotations (clearing only stale targets), optionally resolve exact-duplicate observations with `--observations --resolve-exact-duplicates`, preview or soft-archive stale facts with `--stale` (pinned facts skipped; `--by`/`--reason` select the audit actor and reason), backfill FTS-only evolution links idempotently, and run the read-only version/schema drift audit. `--by`/`--reason` require `--stale` or `--observations --resolve-exact-duplicates`. |
 | `dream [--dry-run\|--apply] [--full] [--json]` | Deterministic offline Zettelkasten pass: propose/apply links, queue conflict and duplicate audits, and report stale candidates. The default dry run is read-only; results and applied stage details report `candidates_scanned` and `full_scan`. |
 | `consolidate [--dry-run]` | Run Dream-lite consolidation: merge near-duplicates, queue contradiction audits, optionally decay, and refresh the peer representation. |
 | `session list\|show\|purge` | List/inspect archived sessions. `purge` is a read-only dry run by default; `--yes` performs the hard delete, `--include-facts` also removes facts sourced from or referenced by the session, and `--json` reports counts for every affected table. |
