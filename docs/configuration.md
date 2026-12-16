@@ -154,7 +154,8 @@ Semantic recall is opt-in. Without it, FTS5 remains fully functional.
 `expose_operator_tools` (default `false`) adds `explain`/`improve`/`feedback`
 and the read-only `health`/`review` operator tools to the agent tool list; the
 CLI and TUI always expose the corresponding operations. `local_memory_health`
-and `local_memory_review` never approve, reject, merge, or apply anything.
+and `local_memory_review` never approve, reject, merge, or apply anything;
+`local_memory_review action=list` accepts `limit` up to 5000.
 
 Use the setup command rather than hand-editing JSON:
 
@@ -446,8 +447,38 @@ newest `--keep` preserved) and `--provenance` cleanup (nulls provenance refs
 whose fact/event was purged), revalidates observation conflicts with
 `--observations`, backfills FTS-only evolution links with `--links-backfill`,
 and runs the strictly read-only version/schema claim audit with
-`--drift-audit` (which has no apply path). Nothing is deleted unless `--yes`
-is passed.
+`--drift-audit` (which has no apply path). With `--observations`,
+`--resolve-exact-duplicates` also resolves exact-duplicate candidate
+observations (the flag requires `--observations`), accepting `--by ACTOR`
+(default `cli-maintain`) and `--reason TEXT`. Dry-run remains the default and
+`--dry-run` wins over `--yes`.
+
+`maintain --observations --resolve-exact-duplicates` resolves only candidate
+observations whose normalized text exactly matches an active fact in the
+observation's own peer/workspace/scope boundary: status becomes `resolved`,
+`resolved_fact_id` points at the existing active fact, and `resolved_by`,
+`resolution_reason`, and `resolved_at` record the actor and reason (a custom
+`--reason` is recorded with the active fact id appended as
+`exact duplicate of active fact #<id>`). It never creates, supersedes, edits,
+or deletes facts, never approves or rejects observations, and never writes
+`conflict_resolutions` rows; conflict annotations on resolved duplicate
+observations are cleared. Stale-annotation cleanup is unchanged, so
+`maintain --observations --yes` without the new flag still clears stale
+annotations only, and both behaviors run when requested together. Candidate
+triage scans at most the newest 5000 observations and reports `partial` when
+capped. The observations action reports a nested `duplicate_cleanup` section
+and a `resolved_duplicates` count; human output shows eligible/resolved counts
+and actor. For example:
+
+```bash
+# Preview exact-duplicate resolution without writing
+hermes local-memory maintain --observations --resolve-exact-duplicates --dry-run
+# Apply with an explicit audit actor and reason
+hermes local-memory maintain --observations --resolve-exact-duplicates --yes \
+  --by operator --reason "cleaned duplicate candidates"
+```
+
+Nothing is deleted or modified unless `--yes` is passed.
 Background overhead is bounded too: WAL connections cap the `-wal` sidecar
 with a 500-page autocheckpoint and a 2 MiB `journal_size_limit`, the
 maintenance job runs a passive checkpoint, and the job worker backs off from

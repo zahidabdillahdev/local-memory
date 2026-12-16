@@ -2587,6 +2587,18 @@ def _review(args: argparse.Namespace) -> int:
     ).strip() or "hermes"
     peer_id = str(getattr(args, "peer", "") or "local-user")
     scope_filter = getattr(args, "scope", None)
+    raw_limit = getattr(args, "limit", 60)
+    try:
+        item_limit = int(raw_limit if raw_limit is not None else 60)
+    except (TypeError, ValueError):
+        item_limit = 60
+    raw_facts_limit = getattr(args, "facts_limit", 500)
+    try:
+        facts_limit = int(
+            raw_facts_limit if raw_facts_limit is not None else 500
+        )
+    except (TypeError, ValueError):
+        facts_limit = 500
     try:
         if not db_path.exists():
             raise FileNotFoundError(f"database not found: {db_path}")
@@ -2604,8 +2616,8 @@ def _review(args: argparse.Namespace) -> int:
                 else ""
             ),
             all_scopes=scope_filter is None,
-            item_limit=max(1, min(200, int(getattr(args, "limit", 60)))),
-            facts_limit=max(2, min(2000, int(getattr(args, "facts_limit", 500)))),
+            item_limit=item_limit,
+            facts_limit=facts_limit,
             max_pairs=(
                 None
                 if getattr(args, "max_pairs", None) is None
@@ -2641,13 +2653,58 @@ def _review(args: argparse.Namespace) -> int:
         + (" | truncated" if audit["truncated"] else "")
     )
     print(f"  coverage      {format_review_coverage(queue.get('coverage'))}")
+    limits = queue.get("limits") or {}
+    capped_parts: list[str] = []
+    if limits.get("item_limit_capped"):
+        capped_parts.append(
+            f"items requested {limits.get('requested_item_limit')} "
+            f"> max {limits.get('max_item_limit')}; using "
+            f"{limits.get('item_limit')}"
+        )
+    if limits.get("facts_limit_capped"):
+        capped_parts.append(
+            f"facts requested {limits.get('requested_facts_limit')} "
+            f"> max {limits.get('max_facts_limit')} (min 2); using "
+            f"{limits.get('facts_limit')}"
+        )
+    if capped_parts:
+        print(
+            "  limit capped  "
+            + " | ".join(capped_parts)
+            + " (use --json for limits metadata)"
+        )
+    triage = queue.get("triage") or {}
+    triage_counts = triage.get("counts") or {}
+    print(
+        "  triage        "
+        f"stale_annotation {triage_counts.get('stale_annotation', 0)} | "
+        f"exact_duplicate {triage_counts.get('exact_duplicate', 0)} | "
+        f"annotated_conflict_candidate "
+        f"{triage_counts.get('annotated_conflict_candidate', 0)} | "
+        f"unannotated_pending_observation "
+        f"{triage_counts.get('unannotated_pending_observation', 0)}"
+        + (" | partial" if triage.get("partial") else "")
+    )
+    cleanup = triage.get("exact_duplicate_cleanup") or {}
+    if cleanup.get("eligible"):
+        print(
+            f"  cleanup       {cleanup.get('eligible')} exact duplicate "
+            "observation(s): "
+            + str(
+                cleanup.get("command")
+                or "hermes local-memory maintain --observations "
+                "--resolve-exact-duplicates --dry-run"
+            )
+        )
     if not queue["items"]:
         print("  nothing needs a decision")
         return 0
     for item in queue["items"]:
+        group = item.get("triage_group")
+        suffix = f"  [{group}]" if group else ""
         print(
             f"  {item['kind']:<8} {item['title'][:64]:<64}  "
-            f"{item['reason'][:80]}"
+            f"{item['reason'][:80]}{suffix}"
         )
     return 0
 
@@ -2857,13 +2914,24 @@ def _maintain(args: argparse.Namespace) -> int:
     do_events = bool(getattr(args, "events", False))
     do_provenance = bool(getattr(args, "provenance", False))
     do_observations = bool(getattr(args, "observations", False))
+    do_resolve_duplicates = bool(
+        getattr(args, "resolve_exact_duplicates", False)
+    )
     do_links_backfill = bool(getattr(args, "links_backfill", False))
     do_drift_audit = bool(getattr(args, "drift_audit", False))
+    if do_resolve_duplicates and not do_observations:
+        print(
+            "local-memory maintain: --resolve-exact-duplicates requires "
+            "--observations",
+            file=sys.stderr,
+        )
+        return 2
     mutating = bool(
         do_jobs
         or do_events
         or do_provenance
         or do_observations
+        or do_resolve_duplicates
         or do_links_backfill
     )
     if not (
@@ -2935,11 +3003,31 @@ def _maintain(args: argparse.Namespace) -> int:
                 store.cleanup_dangling_provenance(dry_run=dry_run)
             )
         if do_observations:
-            from .extraction import revalidate_observation_conflicts
-
-            report["actions"]["observations"] = (
-                revalidate_observation_conflicts(store, apply=apply)
+            from .extraction import (
+                resolve_exact_duplicate_observations,
+                revalidate_observation_conflicts,
             )
+
+            observations_report = revalidate_observation_conflicts(
+                store,
+                apply=apply,
+                include_unannotated=do_resolve_duplicates,
+            )
+            if do_resolve_duplicates:
+                duplicate_cleanup = resolve_exact_duplicate_observations(
+                    store,
+                    apply=apply,
+                    actor=str(
+                        getattr(args, "by", "cli-maintain")
+                        or "cli-maintain"
+                    ),
+                    reason=str(getattr(args, "reason", "") or ""),
+                )
+                observations_report["duplicate_cleanup"] = duplicate_cleanup
+                observations_report["resolved_duplicates"] = int(
+                    duplicate_cleanup.get("resolved") or 0
+                )
+            report["actions"]["observations"] = observations_report
         if do_links_backfill:
             from .dream import backfill_fact_links
 
@@ -3022,7 +3110,7 @@ def _maintain(args: argparse.Namespace) -> int:
     observations = report["actions"].get("observations")
     if observations is not None:
         counts = observations.get("counts") or {}
-        print(
+        line = (
             "  observations  "
             f"{counts.get('conflict_annotations', 0)} annotated | "
             f"{counts.get('stale_annotation', 0)} stale | "
@@ -3030,6 +3118,38 @@ def _maintain(args: argparse.Namespace) -> int:
             f"{counts.get('valid', 0)} valid | "
             f"{observations.get('cleared', 0)} cleared"
         )
+        if do_resolve_duplicates:
+            line += f" | {counts.get('unannotated_pending', 0)} unannotated"
+            if observations.get("partial"):
+                line += " | partial"
+        print(line)
+        cleanup = observations.get("duplicate_cleanup")
+        if cleanup is not None:
+            if cleanup.get("dry_run"):
+                cleanup_line = (
+                    "  duplicates    "
+                    f"{cleanup.get('eligible', 0)} eligible | "
+                    "0 resolved | would resolve with --yes | "
+                    f"actor {cleanup.get('actor')}"
+                )
+            else:
+                cleanup_line = (
+                    "  duplicates    "
+                    f"{cleanup.get('eligible', 0)} eligible | "
+                    f"{cleanup.get('resolved', 0)} resolved | "
+                    f"actor {cleanup.get('actor')}"
+                )
+                if cleanup.get("skipped"):
+                    cleanup_line += (
+                        f" | {len(cleanup.get('skipped') or [])} skipped"
+                    )
+                if cleanup.get("errors"):
+                    cleanup_line += (
+                        f" | {len(cleanup.get('errors') or [])} errors"
+                    )
+            if cleanup.get("partial"):
+                cleanup_line += " | partial"
+            print(cleanup_line)
     links_backfill = report["actions"].get("links_backfill")
     if links_backfill is not None:
         print(
@@ -4512,13 +4632,16 @@ def register_cli(subparser: Any) -> None:
         "--limit",
         type=int,
         default=60,
-        help="maximum items per signal (default: 60)",
+        help="maximum queue items to return (default: 60; max: 5000)",
     )
     review.add_argument(
         "--facts-limit",
         type=int,
         default=500,
-        help="maximum active facts to audit for conflicts (default: 500)",
+        help=(
+            "maximum active facts to audit for conflicts "
+            "(default: 500; max: 2000)"
+        ),
     )
     review.add_argument(
         "--max-pairs",
@@ -4655,8 +4778,31 @@ def register_cli(subparser: Any) -> None:
         action="store_true",
         help=(
             "revalidate pending observation conflict annotations "
-            "(clears stale targets only; never approves or rejects)"
+            "(clears stale targets only; pair with --resolve-exact-duplicates "
+            "for safe duplicate cleanup; never approves or rejects)"
         ),
+    )
+    maintain.add_argument(
+        "--resolve-exact-duplicates",
+        action="store_true",
+        help=(
+            "with --observations, resolve candidate observations that "
+            "exactly match an active fact (never changes facts; dry-run "
+            "unless --yes)"
+        ),
+    )
+    maintain.add_argument(
+        "--by",
+        default="cli-maintain",
+        help=(
+            "actor recorded for --resolve-exact-duplicates "
+            "(default: cli-maintain)"
+        ),
+    )
+    maintain.add_argument(
+        "--reason",
+        default="",
+        help="optional audit reason for --resolve-exact-duplicates",
     )
     maintain.add_argument(
         "--links-backfill",

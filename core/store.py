@@ -80,6 +80,10 @@ logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 22
 MAX_FACT_CHARS = 8000
+# Bounded page size for observation/session-learning lists.  Review surfaces
+# request larger pages than the historical 200-row UI cap; ordinary callers
+# still pass their own small limits.
+MAX_LIST_LIMIT = 5000
 
 FEEDBACK_SIGNALS = ("helpful", "unhelpful", "harmful", "stale")
 FEEDBACK_SOURCES = ("cli", "tui", "agent", "operator")
@@ -6087,7 +6091,7 @@ class MemoryStore:
         all_scopes: bool = False,
         before_id: int | None = None,
     ) -> list[dict[str, Any]]:
-        limit = max(1, min(int(limit), 200))
+        limit = max(1, min(int(limit), MAX_LIST_LIMIT))
         sql = "SELECT * FROM observations WHERE 1=1"
         params: list[Any] = []
         if status:
@@ -6741,15 +6745,188 @@ class MemoryStore:
         }
 
     def revalidate_observation_conflicts(
-        self, *, apply: bool = False
+        self,
+        *,
+        apply: bool = False,
+        include_unannotated: bool = True,
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
+        max_candidates: int | None = None,
     ) -> dict[str, Any]:
-        """Classify pending observation conflict annotations (read-only by default)."""
+        """Classify pending observations (read-only by default).
+
+        ``apply=True`` clears stale conflict annotations only; duplicate
+        observations are never approved, rejected, or resolved by this path.
+        """
 
         try:
             from .extraction import revalidate_observation_conflicts
         except ImportError:  # direct import from the plugin directory
             from core.extraction import revalidate_observation_conflicts
-        return revalidate_observation_conflicts(self, apply=apply)
+        return revalidate_observation_conflicts(
+            self,
+            apply=apply,
+            include_unannotated=include_unannotated,
+            peer_id=peer_id,
+            workspace_id=workspace_id,
+            scope_id=scope_id,
+            scope_ids=scope_ids,
+            all_scopes=all_scopes,
+            max_candidates=max_candidates,
+        )
+
+    def resolve_duplicate_observation(
+        self,
+        observation_id: int,
+        duplicate_fact_id: int | None = None,
+        *,
+        actor: str = "cli-maintain",
+        reason: str = "",
+    ) -> dict[str, Any]:
+        """Resolve one pending exact-duplicate observation without touching facts.
+
+        The write is conservative: the observation must still be a candidate
+        and its normalized text must still exactly match an active fact in the
+        observation's own peer/workspace/scope boundary. Only the observations
+        row changes: status becomes ``resolved`` and the existing active fact
+        is referenced through ``resolved_fact_id`` with actor/reason audit
+        fields. Facts, links, history, and conflict-resolution rows are never
+        modified.
+        """
+
+        numeric_id = int(observation_id)
+        actor_name = (
+            " ".join(redact_secrets(str(actor or "cli-maintain")).split())[:120]
+            or "cli-maintain"
+        )
+        now = utc_now()
+        result: dict[str, Any] = {}
+        with self._lock:
+            # Serialize target revalidation and the observation update so a
+            # concurrent writer cannot retire the matched fact in between.
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute(
+                    "SELECT * FROM observations WHERE id = ?",
+                    (numeric_id,),
+                ).fetchone()
+                if row is None:
+                    result = {
+                        "status": "not_found",
+                        "resolved": False,
+                        "id": numeric_id,
+                        "observation_id": numeric_id,
+                        "reason": "observation not found",
+                    }
+                else:
+                    observation = dict(row)
+                    if str(observation.get("status") or "") != "candidate":
+                        result = {
+                            "status": "skipped",
+                            "resolved": False,
+                            "id": numeric_id,
+                            "observation_id": numeric_id,
+                            "reason": (
+                                f"status is {observation.get('status')}"
+                            ),
+                        }
+                    else:
+                        match_ids = self.find_exact_active_facts(
+                            observation.get("text") or "",
+                            peer_id=str(
+                                observation.get("peer_id") or "local-user"
+                            ),
+                            workspace_id=str(
+                                observation.get("workspace_id") or "hermes"
+                            ),
+                            scope_id=str(observation.get("scope_id") or ""),
+                            now=now,
+                        )
+                        if not match_ids:
+                            result = {
+                                "status": "skipped",
+                                "resolved": False,
+                                "id": numeric_id,
+                                "observation_id": numeric_id,
+                                "reason": (
+                                    "no active fact exactly matches "
+                                    "observation text"
+                                ),
+                            }
+                        else:
+                            target_id = (
+                                int(duplicate_fact_id)
+                                if duplicate_fact_id is not None
+                                and int(duplicate_fact_id) in match_ids
+                                else int(match_ids[0])
+                            )
+                            reason_text = " ".join(
+                                redact_secrets(str(reason or "")).split()
+                            )
+                            resolution_reason = (
+                                reason_text[:500]
+                                or f"exact duplicate of active fact #{target_id}"
+                            )
+                            raw_conflict = observation.get("conflicts_with")
+                            had_conflict = raw_conflict not in (
+                                None,
+                                "",
+                                0,
+                                "0",
+                            )
+                            cursor = self._conn.execute(
+                                "UPDATE observations SET status = 'resolved', "
+                                "resolved_fact_id = ?, resolved_at = ?, "
+                                "resolved_by = ?, resolution_reason = ?, "
+                                "conflicts_with = NULL, conflict_reason = NULL, "
+                                "updated_at = ? "
+                                "WHERE id = ? AND status = 'candidate'",
+                                (
+                                    target_id,
+                                    now,
+                                    actor_name,
+                                    resolution_reason,
+                                    now,
+                                    numeric_id,
+                                ),
+                            )
+                            if int(cursor.rowcount or 0) != 1:
+                                result = {
+                                    "status": "skipped",
+                                    "resolved": False,
+                                    "id": numeric_id,
+                                    "observation_id": numeric_id,
+                                    "reason": (
+                                        "observation is no longer a candidate"
+                                    ),
+                                }
+                            else:
+                                result = {
+                                    "status": "resolved",
+                                    "resolved": True,
+                                    "id": numeric_id,
+                                    "observation_id": numeric_id,
+                                    "fact_id": target_id,
+                                    "duplicate_fact_id": target_id,
+                                    "resolved_fact_id": target_id,
+                                    "resolved_at": now,
+                                    "resolved_by": actor_name,
+                                    "resolution_reason": resolution_reason,
+                                    "conflicts_cleared": had_conflict,
+                                    "previous_conflicts_with": (
+                                        int(raw_conflict)
+                                        if had_conflict
+                                        else None
+                                    ),
+                                }
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return result
 
     def observation_stats(self) -> dict[str, int]:
         with self._lock:
@@ -8521,7 +8698,7 @@ class MemoryStore:
         scope_ids: Sequence[str] | None = None,
         all_scopes: bool = False,
     ) -> list[dict[str, Any]]:
-        limit = max(1, min(int(limit), 200))
+        limit = max(1, min(int(limit), MAX_LIST_LIMIT))
         sql = "SELECT * FROM session_learnings WHERE 1=1"
         params: list[Any] = []
         if status:
@@ -10586,7 +10763,16 @@ class ReadOnlyStore:
 
 
 def revalidate_observation_conflicts(
-    store: Any, *, apply: bool = False
+    store: Any,
+    *,
+    apply: bool = False,
+    include_unannotated: bool = True,
+    peer_id: str = "",
+    workspace_id: str = "",
+    scope_id: str = "",
+    scope_ids: Sequence[str] | None = None,
+    all_scopes: bool = False,
+    max_candidates: int | None = None,
 ) -> dict[str, Any]:
     """Module-level alias for :func:`core.extraction.revalidate_observation_conflicts`."""
 
@@ -10594,4 +10780,14 @@ def revalidate_observation_conflicts(
         from .extraction import revalidate_observation_conflicts as _impl
     except ImportError:  # direct import from the plugin directory
         from core.extraction import revalidate_observation_conflicts as _impl
-    return _impl(store, apply=apply)
+    return _impl(
+        store,
+        apply=apply,
+        include_unannotated=include_unannotated,
+        peer_id=peer_id,
+        workspace_id=workspace_id,
+        scope_id=scope_id,
+        scope_ids=scope_ids,
+        all_scopes=all_scopes,
+        max_candidates=max_candidates,
+    )

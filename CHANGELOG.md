@@ -6,6 +6,60 @@ independent of the package version and is called out explicitly.
 
 ## [Unreleased]
 
+### Review Center queue hygiene
+
+- `hermes local-memory review --limit N` now accepts up to 5000 queue items
+  (default 60). The old silent 200-item clamp is gone, so `--limit 500` returns
+  all pending items when they fit (for example, 235 pending observations).
+  `--facts-limit` still caps at 2000 and conflict pair auditing keeps its
+  automatic cap (explicit `--max-pairs` still truncates). `review --json` gains
+  a top-level `limits` block (`item_limit`, `requested_item_limit`,
+  `item_limit_capped`, `max_item_limit`, `facts_limit`,
+  `requested_facts_limit`, `max_facts_limit`, `facts_limit_capped`),
+  `coverage.partial` continues to report any incomplete scan or presentation,
+  and human output warns when a requested limit is capped. The TUI keeps its
+  explicit 200-row rendering cap unchanged.
+- Review output now surfaces deterministic `triage` groups derived from
+  `core/extraction.py revalidate_observation_conflicts` (no duplicated
+  classification logic): `stale_annotation`, `exact_duplicate`,
+  `annotated_conflict_candidate`, and `unannotated_pending_observation`. Groups
+  respect peer/workspace/scope filters and partition every scanned pending
+  observation; unannotated observations whose normalized text exactly matches
+  an active fact in their own boundary are classified as `exact_duplicate`.
+  Stale-annotation/exact-duplicate `overlap` is reported, and exact-duplicate
+  cleanup eligibility includes that overlap. Pending observation items carry
+  `triage_group`, `classification`, `cleanup_eligible`, and
+  `duplicate_fact_id` with triage-specific reasons; human output prints a
+  triage line and a cleanup hint when exact duplicates exist. Candidate triage
+  scans at most the newest 5000 observations and reports `partial` when that
+  bound is hit; review item limits and cleanup eligibility are reported
+  independently.
+- Added opt-in `hermes local-memory maintain --observations
+  --resolve-exact-duplicates [--by ACTOR] [--reason TEXT] [--dry-run] [--yes]`.
+  Dry-run remains the default, `--yes` is required to mutate, `--dry-run` wins
+  over `--yes`, and `--resolve-exact-duplicates` requires `--observations`
+  (exit 2 otherwise). Apply resolves only candidate observations whose
+  normalized text exactly matches an active fact in the observation's own
+  peer/workspace/scope boundary: status becomes `resolved`, `resolved_fact_id`
+  points at the existing active fact, and `resolved_by`/`resolution_reason`/
+  `resolved_at` record the actor (default `cli-maintain`) and reason (a custom
+  `--reason` is recorded with the active fact id appended as
+  `exact duplicate of active fact #<id>`). It never creates, supersedes,
+  edits, or deletes facts, never approves or rejects observations, and never
+  writes `conflict_resolutions` rows; conflict
+  annotations on resolved duplicate observations are cleared. Stale-annotation
+  cleanup is unchanged (`maintain --observations --yes` without the new flag
+  still clears stale annotations only) and still runs alongside duplicate
+  resolution when both are requested. The observations action reports a nested
+  `duplicate_cleanup` section and a `resolved_duplicates` count, and human
+  output shows eligible/resolved counts and actor.
+- `local_memory_review` (opt-in read-only operator tool) now accepts `limit` up
+  to 5000 for `action=list`; it remains read-only with no approve, reject,
+  merge, or apply surface. Its dry-run `action=revalidate` now classifies all
+  pending observations (including unannotated ones) by default, matching review
+  triage; `maintain --observations` without `--resolve-exact-duplicates` keeps
+  the legacy annotated-only scan for backward compatibility.
+
 ### Current-mode reporting and version drift audit
 
 - `quality --json` now includes a `current_mode` section: runtime

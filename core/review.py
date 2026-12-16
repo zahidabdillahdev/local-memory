@@ -17,14 +17,14 @@ try:
     from .dream import STALE_AGE_DAYS, STALE_MIN_IMPORTANCE
     from .extraction import (
         approve_observation,
-        revalidate_observation_conflicts,  # noqa: F401
+        revalidate_observation_conflicts,
     )
 except ImportError:  # direct import from the plugin directory
     from core.conflict import audit_fact_conflicts
     from core.dream import STALE_AGE_DAYS, STALE_MIN_IMPORTANCE
     from core.extraction import (
         approve_observation,
-        revalidate_observation_conflicts,  # noqa: F401
+        revalidate_observation_conflicts,
     )
 
 _KIND_ORDER = {"conflict": 0, "pending": 1, "feedback": 2, "stale": 3}
@@ -32,6 +32,8 @@ _SUBKIND_ORDER = {"duplicate": 0, "conflict": 1, "review": 2}
 _PROTECTED_CATEGORIES = {"user_pref", "decision", "outcome"}
 _APPROVED_OBSERVATION_STATUSES = {"created", "superseded", "duplicate"}
 _MAX_TEXT = 160
+MAX_REVIEW_ITEM_LIMIT = 5000
+MAX_REVIEW_FACTS_LIMIT = 2000
 
 
 def _age_days(value: Any) -> float:
@@ -101,16 +103,29 @@ def _fact_ref(fact: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _pending_item(row: dict[str, Any]) -> dict[str, Any]:
+def _pending_item(
+    row: dict[str, Any], triage: dict[str, Any] | None = None
+) -> dict[str, Any]:
     subkind = str(row.get("_kind") or "observation")
     text = _short(row.get("text") or row.get("summary") or "")
     if subkind == "lesson":
         reason = "session lesson needs a decision"
     else:
-        reason = "observation needs a decision"
-        if str(row.get("conflicts_with") or "").strip():
+        group = str((triage or {}).get("triage_group") or "")
+        duplicate_fact_id = (triage or {}).get("duplicate_fact_id")
+        if group == "stale_annotation":
+            reason = "stale conflict annotation; target is no longer active"
+        elif group == "exact_duplicate":
+            reason = (
+                f"exact duplicate of active fact #{_int(duplicate_fact_id)}"
+                if duplicate_fact_id
+                else "exact duplicate of an active fact"
+            )
+        elif group == "annotated_conflict_candidate":
             reason = "possible conflict with an existing fact"
-    return {
+        else:
+            reason = "observation needs a decision"
+    item: dict[str, Any] = {
         "key": f"pending:{subkind}:{_int(row.get('id'))}",
         "kind": "pending",
         "subkind": subkind,
@@ -121,6 +136,25 @@ def _pending_item(row: dict[str, Any]) -> dict[str, Any]:
         "actions": ["approve", "reject"],
         "text": str(row.get("text") or row.get("summary") or ""),
     }
+    if subkind == "observation":
+        item["triage_group"] = (
+            str(triage.get("triage_group")) if triage else None
+        )
+        item["classification"] = (
+            str(triage.get("classification")) if triage else None
+        )
+        item["cleanup_eligible"] = (
+            bool(triage.get("exact_duplicate")) if triage else False
+        )
+        item["duplicate_fact_id"] = (
+            _int(triage.get("duplicate_fact_id"))
+            if triage and triage.get("duplicate_fact_id")
+            else None
+        )
+        item["conflict_target_status"] = (
+            str(triage.get("target_status")) if triage else None
+        )
+    return item
 
 
 def _observation_action_status(result: dict[str, Any]) -> str:
@@ -256,8 +290,21 @@ def build_review_queue(
 ) -> dict[str, Any]:
     """Build one deterministic review queue from existing SQLite signals."""
 
-    item_limit = max(1, min(_int(item_limit, 60), 200))
-    facts_limit = max(2, min(_int(facts_limit, 500), 2000))
+    requested_item_limit = _int(item_limit, 60)
+    item_limit = max(1, min(requested_item_limit, MAX_REVIEW_ITEM_LIMIT))
+    requested_facts_limit = _int(facts_limit, 500)
+    facts_limit = max(2, min(requested_facts_limit, MAX_REVIEW_FACTS_LIMIT))
+    limits = {
+        "item_limit": item_limit,
+        "requested_item_limit": requested_item_limit,
+        "item_limit_capped": item_limit != requested_item_limit,
+        "max_item_limit": MAX_REVIEW_ITEM_LIMIT,
+        "facts_limit": facts_limit,
+        "requested_facts_limit": requested_facts_limit,
+        "facts_limit_capped": facts_limit != requested_facts_limit,
+        "max_facts_limit": MAX_REVIEW_FACTS_LIMIT,
+        "max_pairs": max_pairs,
+    }
     scope_kwargs: dict[str, Any] = {}
     if all_scopes:
         scope_kwargs["all_scopes"] = True
@@ -268,6 +315,19 @@ def build_review_queue(
     else:
         scope_kwargs["scope_ids"] = [""]
 
+    triage_report = revalidate_observation_conflicts(
+        store,
+        include_unannotated=True,
+        peer_id=peer_id,
+        workspace_id=workspace_id,
+        **scope_kwargs,
+    )
+    triage = dict(triage_report.get("triage") or {})
+    triage_by_id = {
+        _int(record.get("observation_id")): record
+        for record in triage_report.get("observations") or []
+        if record.get("observation_id")
+    }
     observations = store.list_observations(
         status="candidate",
         limit=item_limit,
@@ -283,7 +343,11 @@ def build_review_queue(
         **scope_kwargs,
     )
     pending_items = [
-        _pending_item({**row, "_kind": "observation"}) for row in observations
+        _pending_item(
+            {**row, "_kind": "observation"},
+            triage_by_id.get(_int(row.get("id"))),
+        )
+        for row in observations
     ] + [_pending_item({**row, "_kind": "lesson"}) for row in lessons]
 
     facts = store.list_active_facts(
@@ -381,18 +445,30 @@ def build_review_queue(
     lessons_shown = len(lessons)
     pairs_scanned = _int(audit.get("pairs_scanned"))
     pairs_total = _int(audit.get("pairs_total"))
+    triage_obs = triage.get("observations") or {}
+    triage_scanned = _int(triage_obs.get("scanned"))
+    triage_total = _int(triage_obs.get("total"))
+    triage_partial = bool(
+        triage.get("partial") or triage_obs.get("partial")
+    )
     coverage = {
         "facts": {"shown": facts_shown, "total": facts_total},
         "pending": {"shown": pending_shown, "total": pending_total},
         "lessons": {"shown": lessons_shown, "total": lessons_total},
         "pairs": {"scanned": pairs_scanned, "total": pairs_total},
         "items": {"shown": len(shown_items), "total": total_items},
+        "triage": {
+            "scanned": triage_scanned,
+            "total": triage_total,
+            "partial": triage_partial,
+        },
         "partial": bool(
             bool(audit.get("truncated"))
             or facts_shown < facts_total
             or pending_shown < pending_total
             or lessons_shown < lessons_total
             or len(shown_items) < total_items
+            or triage_partial
         ),
     }
     return {
@@ -400,6 +476,8 @@ def build_review_queue(
         "items": shown_items,
         "counts": counts,
         "coverage": coverage,
+        "limits": limits,
+        "triage": triage,
         "audit": {
             "facts_scanned": _int(audit.get("facts_scanned")),
             "pairs_scanned": pairs_scanned,
