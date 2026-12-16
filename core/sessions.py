@@ -2691,10 +2691,14 @@ class SessionRecall:
                         )
                 if _table_exists(self._conn, "session_summaries"):
                     owner_rows.extend(
-                        ("", "", str(row["scope_id"] or ""))
+                        (
+                            str(row["peer_id"] or ""),
+                            str(row["workspace_id"] or ""),
+                            str(row["scope_id"] or ""),
+                        )
                         for row in self._conn.execute(
-                            "SELECT DISTINCT scope_id FROM session_summaries "
-                            "WHERE session_id = ?",
+                            "SELECT DISTINCT peer_id, workspace_id, scope_id "
+                            "FROM session_summaries WHERE session_id = ?",
                             (sid,),
                         ).fetchall()
                     )
