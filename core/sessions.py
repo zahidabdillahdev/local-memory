@@ -1346,6 +1346,11 @@ class SessionRecall:
         *,
         after_id: int = 0,
         limit: int = 200,
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
     ) -> list[dict[str, Any]]:
         """Return ordered turns with IDs for distillation provenance."""
 
@@ -1355,19 +1360,65 @@ class SessionRecall:
         if exists is None:
             return []
         limit = max(1, min(int(limit), 500))
+        sql = (
+            "SELECT id, role, content, created_at FROM events "
+            "WHERE session_id = ? AND id > ?"
+        )
+        params: list[Any] = [
+            str(session_id or ""),
+            max(0, int(after_id)),
+        ]
+        if peer_id:
+            sql += " AND peer_id = ?"
+            params.append(str(peer_id))
+        if workspace_id:
+            sql += " AND workspace_id = ?"
+            params.append(str(workspace_id))
+        scope_sql, scope_params = _scope_predicate(
+            "scope_id",
+            scope_id=scope_id,
+            scope_ids=scope_ids,
+            all_scopes=all_scopes,
+        )
+        sql += scope_sql + " ORDER BY id LIMIT ?"
+        params.extend(scope_params)
+        params.append(limit)
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT id, role, content, created_at FROM events "
-                "WHERE session_id = ? AND id > ? ORDER BY id LIMIT ?",
-                (str(session_id or ""), max(0, int(after_id)), limit),
-            ).fetchall()
+            rows = self._conn.execute(sql, tuple(params)).fetchall()
         return [dict(row) for row in rows]
 
-    def session_watermark(self, session_id: str) -> dict[str, Any]:
+    def session_watermark(
+        self,
+        session_id: str,
+        *,
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
+    ) -> dict[str, Any]:
         """Return a stable content/event watermark for one session."""
 
-        turns = self.session_turns(session_id, limit=500)
-        summary = self.get_summary(session_id) or {}
+        turns = self.session_turns(
+            session_id,
+            limit=500,
+            peer_id=peer_id,
+            workspace_id=workspace_id,
+            scope_id=scope_id,
+            scope_ids=scope_ids,
+            all_scopes=all_scopes,
+        )
+        summary = (
+            self.get_summary(
+                session_id,
+                peer_id=peer_id,
+                workspace_id=workspace_id,
+                scope_id=scope_id,
+                scope_ids=scope_ids,
+                all_scopes=all_scopes,
+            )
+            or {}
+        )
         payload = "\n".join(
             f"{item.get('id')}|{item.get('role')}|{item.get('content')}"
             for item in turns
@@ -1400,15 +1451,38 @@ class SessionRecall:
         )
 
     def get_summary(
-        self, session_id: str, *, include_deleted: bool = False
+        self,
+        session_id: str,
+        *,
+        include_deleted: bool = False,
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
     ) -> dict[str, Any] | None:
         sql = "SELECT * FROM session_summaries WHERE session_id = ?"
+        params: list[Any] = [str(session_id or "")]
+        if peer_id:
+            sql += " AND peer_id = ?"
+            params.append(str(peer_id))
+        if workspace_id:
+            sql += " AND workspace_id = ?"
+            params.append(str(workspace_id))
+        scope_sql, scope_params = _scope_predicate(
+            "scope_id",
+            scope_id=scope_id,
+            scope_ids=scope_ids,
+            all_scopes=all_scopes,
+        )
+        sql += scope_sql
+        params.extend(scope_params)
         if not include_deleted:
             sql += f" AND {_active_summary_sql('session_summaries')}"
         with self._lock:
             row = self._conn.execute(
                 sql,
-                (str(session_id or ""),),
+                tuple(params),
             ).fetchone()
         return dict(row) if row is not None else None
 

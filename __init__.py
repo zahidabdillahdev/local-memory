@@ -6660,6 +6660,13 @@ class LocalMemoryProvider(MemoryProvider):
         except (TypeError, ValueError):
             return _error("fact_id must be an integer")
         signal = str(args.get("signal") or "").strip().lower()
+        scope_kwargs: dict[str, Any] = {}
+        if hasattr(self, "_peer_id"):
+            scope_kwargs["peer_id"] = self._peer_id
+        if hasattr(self, "_workspace_id"):
+            scope_kwargs["workspace_id"] = self._workspace_id
+        if hasattr(self, "_scope_context") or hasattr(self, "_isolated_scope"):
+            scope_kwargs.update(self._mutation_scope_kwargs())
         try:
             record = self._store.record_feedback(
                 fact_id,
@@ -6667,6 +6674,7 @@ class LocalMemoryProvider(MemoryProvider):
                 query=str(args.get("query") or ""),
                 reason=str(args.get("reason") or ""),
                 source="agent",
+                **scope_kwargs,
             )
         except Exception as exc:
             return _error(str(exc))
@@ -6687,6 +6695,7 @@ class LocalMemoryProvider(MemoryProvider):
             scope_id=self._event_scope(),
             scope_ids=read_scope.get("scope_ids"),
             all_scopes=bool(read_scope.get("all_scopes", False)),
+            isolated_scope=str(getattr(self, "_isolated_scope", "") or ""),
         )
         return _json(
             Distiller(

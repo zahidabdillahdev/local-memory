@@ -31,6 +31,7 @@ does not create an account, and does not send telemetry.
 | A prompt-injected model calls an unadvertised legacy tool | The dispatcher rejects destructive and maintenance legacy names (`approve`, `reject`, `purge_session`, `inspect_fact`, `observations`, `pending`, `list`, `import_builtin`, `reindex`, `consolidate`, `promote`, `restore`, and `ask`/`profile`), while every remaining handler binds bare ids to the current peer, workspace, and scope; `inspect_fact` filters lineage and `purge_session`/approve/reject refuse out-of-scope ids |
 | A forged backup alters behavior when restored | Backup inspection opens with `trusted_schema=OFF` and rejects views, unknown triggers, and non-FTS5 virtual tables before restore; only local-memory's own triggers are accepted |
 | Stored text reaches a tool result without a warning | Prefetch output begins with the untrusted-data header, and search/list/search-events/search-sessions JSON results carry the same notice; suspicious text is still tagged rather than removed |
+| Operator feedback or distillation reaches another scope | `record_feedback` filters the fact lookup by peer/workspace/scope; `improve` applies the caller's scope filters to session summaries, turns, and watermarks, and isolated sessions cannot promote learnings outside their own scope |
 | Pinned human rules are deleted by an agent | The store raises a dedicated `PinnedFactError` subclass of `ValueError`; provider handlers map it to a `FACT_PINNED` error with the CLI unpin hint instead of relying on message text |
 | Hard forget deletes unpinned data irreversibly | `local_memory_forget` is advertised with `hard`/`purge_source`; pinned rules are protected, while unpinned data can be removed by a prompt-injected model—review tool exposure and backups accordingly |
 
@@ -70,4 +71,5 @@ does not create an account, and does not send telemetry.
 permissions, backup checksum status, schema state, orphaned rows, active
 optional LLM flags, and event-retention advisories. The test suite includes
 file-mode assertions, a raw-byte purge regression, secret-redaction checks,
-isolated-scope boundary tests, scoped legacy-handler tests, backup schema checks, and pinned-rule error tests.
+isolated-scope boundary tests, scoped legacy-handler tests, backup schema checks, operator feedback/distillation scope checks, and
+pinned-rule error tests.
