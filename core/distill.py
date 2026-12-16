@@ -12,8 +12,10 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Sequence
 
 try:
+    from .scoping import normalize_scope_id
     from .stages import StageReport, record_stage
 except ImportError:  # direct import from the plugin directory
+    from core.scoping import normalize_scope_id
     from core.stages import StageReport, record_stage
 
 _DURABLE_CUES = re.compile(
@@ -148,6 +150,7 @@ class DistillOptions:
     scope_id: str = ""
     scope_ids: Sequence[str] | None = None
     all_scopes: bool = False
+    isolated_scope: str = ""
 
 
 class Distiller:
@@ -166,12 +169,27 @@ class Distiller:
         self._llm = llm
         self._config = config or {}
 
+    @staticmethod
+    def _scope_filters(options: DistillOptions) -> dict[str, Any]:
+        return {
+            "peer_id": options.peer_id,
+            "workspace_id": options.workspace_id,
+            "scope_id": options.scope_id,
+            "scope_ids": options.scope_ids,
+            "all_scopes": options.all_scopes,
+        }
+
     def _candidate_sessions(self, options: DistillOptions) -> list[dict[str, Any]]:
+        filters = self._scope_filters(options)
         if options.session_id:
-            summary = self._sessions.get_summary(options.session_id)
+            summary = self._sessions.get_summary(
+                options.session_id, **filters
+            )
             if summary:
                 return [summary]
-            watermark = self._sessions.session_watermark(options.session_id)
+            watermark = self._sessions.session_watermark(
+                options.session_id, **filters
+            )
             if watermark.get("turns"):
                 return [
                     {
@@ -267,7 +285,9 @@ class Distiller:
             if not session_id:
                 continue
             try:
-                state = self._sessions.session_watermark(session_id)
+                state = self._sessions.session_watermark(
+                    session_id, **self._scope_filters(options)
+                )
                 turns = list(state.get("turns") or [])
                 watermark = str(state.get("watermark") or "")
                 previous = self._store.get_session_learning_watermark(
@@ -348,6 +368,17 @@ class Distiller:
                     )
                     reports.append(record_stage(self._store, report))
                     continue
+                target_scope = str(
+                    summary.get("scope_id") or options.scope_id or ""
+                )
+                if (
+                    options.isolated_scope
+                    and normalize_scope_id(target_scope)
+                    != normalize_scope_id(options.isolated_scope)
+                ):
+                    raise ValueError(
+                        "isolated session can only improve its own scope"
+                    )
                 if self._llm is not None:
                     llm_calls += 1
                 lessons, raw = self._call_llm(

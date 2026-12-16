@@ -238,6 +238,126 @@ class SessionPurgeScopeTests(unittest.TestCase):
                 store.close()
 
 
+class OperatorToolScopeTests(unittest.TestCase):
+    def _isolated_provider(self, module, store: MemoryStore):
+        provider = _provider(module, store)
+        provider._configure_session_scopes(
+            {
+                "platform": "subagent",
+                "agent_context": "subagent",
+                "session_title": "Researcher",
+            },
+            ScopeContext("git:alpha-12345678", None, "git"),
+            "",
+            "sess-1",
+        )
+        return provider
+
+    def test_feedback_cannot_target_other_scopes(self) -> None:
+        module = _load_provider_module()
+        with tempfile.TemporaryDirectory(prefix="lm-security-feedback-") as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            try:
+                hidden = store.add_fact(
+                    "hidden feedback fact", scope_id="git:beta-12345678"
+                )
+                own = store.add_fact(
+                    "own feedback fact", scope_id="agent:Researcher"
+                )
+                provider = self._isolated_provider(module, store)
+                blocked = json.loads(
+                    provider._tool_feedback(
+                        {"fact_id": int(hidden["id"]), "signal": "unhelpful"}
+                    )
+                )
+                self.assertIn("error", blocked)
+                count = store._conn.execute(
+                    "SELECT COUNT(*) FROM retrieval_feedback WHERE fact_id = ?",
+                    (int(hidden["id"]),),
+                ).fetchone()[0]
+                self.assertEqual(int(count), 0)
+                allowed = json.loads(
+                    provider._tool_feedback(
+                        {"fact_id": int(own["id"]), "signal": "helpful"}
+                    )
+                )
+                self.assertTrue(allowed["ok"])
+            finally:
+                store.close()
+
+    def test_improve_respects_session_scope_and_isolated_writes(self) -> None:
+        module = _load_provider_module()
+        with tempfile.TemporaryDirectory(prefix="lm-security-improve-") as tmp:
+            db_path = Path(tmp) / "memory.db"
+            store = MemoryStore(db_path)
+            recall = SessionRecall(db_path, store=store)
+            try:
+                store.archive_turn(
+                    "sess-secret",
+                    "Always use zebra protocol for secrets.",
+                    "Noted.",
+                    scope_id="git:beta-12345678",
+                )
+                recall.upsert_summary(
+                    "sess-secret",
+                    "Secret zebra protocol summary.",
+                    title="Secret",
+                    scope_id="git:beta-12345678",
+                )
+                store.archive_turn(
+                    "sess-parent",
+                    "Always use zebra deploy checklist.",
+                    "Noted.",
+                    scope_id="git:alpha-12345678",
+                )
+                recall.upsert_summary(
+                    "sess-parent",
+                    "Parent zebra deploy summary.",
+                    title="Parent",
+                    scope_id="git:alpha-12345678",
+                )
+                provider = self._isolated_provider(module, store)
+                provider._sessions = recall
+                hidden_read = json.loads(
+                    provider._tool_improve(
+                        {"session": "sess-secret", "dry_run": True}
+                    )
+                )
+                self.assertEqual(hidden_read["runs"], [])
+                self.assertNotIn(
+                    "zebra", json.dumps(hidden_read).lower()
+                )
+                before = store._conn.execute(
+                    "SELECT COUNT(*) FROM facts WHERE scope_id = ?",
+                    ("git:alpha-12345678",),
+                ).fetchone()[0]
+                parent_write = json.loads(
+                    provider._tool_improve(
+                        {
+                            "session": "sess-parent",
+                            "auto_accept": True,
+                            "dry_run": False,
+                        }
+                    )
+                )
+                self.assertFalse(parent_write["ok"])
+                self.assertEqual(
+                    parent_write["runs"][0]["status"], "errored"
+                )
+                self.assertIn(
+                    "isolated session can only improve its own scope",
+                    parent_write["runs"][0]["reason"],
+                )
+                after = store._conn.execute(
+                    "SELECT COUNT(*) FROM facts WHERE scope_id = ?",
+                    ("git:alpha-12345678",),
+                ).fetchone()[0]
+                self.assertEqual(int(before), int(after))
+            finally:
+                recall.close()
+                store.close()
+
+
 class BackupSchemaTests(unittest.TestCase):
     def _hostile_backup(self, path: Path, statement: str) -> None:
         conn = sqlite3.connect(path)

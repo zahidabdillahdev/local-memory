@@ -4690,6 +4690,11 @@ class MemoryStore:
         query: str = "",
         reason: str = "",
         source: str = "cli",
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
     ) -> dict[str, Any]:
         """Persist one operator/agent feedback signal for a fact."""
 
@@ -4706,9 +4711,23 @@ class MemoryStore:
         clean_query = redact_secrets(str(query or "").strip())[:500]
         clean_reason = redact_secrets(str(reason or "").strip())[:500]
         with self._lock:
-            row = self._conn.execute(
-                "SELECT id FROM facts WHERE id = ?", (int(fact_id),)
-            ).fetchone()
+            lookup = "SELECT id FROM facts WHERE id = ?"
+            lookup_params: list[Any] = [int(fact_id)]
+            if peer_id:
+                lookup += " AND peer_id = ?"
+                lookup_params.append(str(peer_id))
+            if workspace_id:
+                lookup += " AND workspace_id = ?"
+                lookup_params.append(str(workspace_id))
+            scope_sql, scope_params = _scope_predicate(
+                "scope_id",
+                scope_id=scope_id,
+                scope_ids=scope_ids,
+                all_scopes=all_scopes,
+            )
+            lookup += scope_sql
+            lookup_params.extend(scope_params)
+            row = self._conn.execute(lookup, tuple(lookup_params)).fetchone()
             if row is None:
                 raise ValueError(f"fact {fact_id} does not exist")
             with self._conn:
