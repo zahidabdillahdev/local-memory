@@ -226,9 +226,11 @@ Duplicates, no-ops, dry-runs, read-only commands, rejected/pending/quarantined
 observations, already-retired imports/facts, pinned facts, review keep/coexist,
 consolidation contradiction supersedes, restore/unsupersede, and explicit
 `maintain --links-backfill` queue no new jobs; there is no automatic backfill of
-older facts. TUI caveat: direct TUI add/edit actions do not yet queue evolution
-jobs, and TUI approve actions route through the helpers and enqueue with the
-default enabled config but cannot honor a disabled TUI config (Phase E).
+older facts. The TUI uses `MemoryTUI.config` for direct add/edit, its smoke
+helper, observation approval, session-learning promotion, and Review actions,
+so `proactive_evolution_enabled: false` queues nothing and enabled/default
+config queues one job per new active fact; `MemoryTUIApp` forwards runtime
+config and `config_path` to the model and keeps both aligned.
 `import --json` summaries and applied `review --merge --yes --json` results
 include `evolution_queued`.
 `stats --json` exposes top-level `evolution` (`jobs`, `links_by_relation`,
@@ -239,6 +241,12 @@ include `evolution_queued`.
 includes `job_health.evolve_fact`.
 Observability is read-only, schema stays v22, no new config keys, and existing
 keys and human output are unchanged.
+
+The TUI Review detail pane shows `triage_group`, `classification`, and
+`exact duplicate of fact #<id>` when present while keeping the queue actions
+line and the 200-row Review cap; its Health detail pane renders a compact
+`Evolution` section (jobs, link total/by relation, `facts_with_history`, latest
+timestamp) and `-` for missing keys.
 
 Back up/sync to Git or dotfiles deterministically:
 

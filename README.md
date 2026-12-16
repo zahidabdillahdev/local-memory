@@ -523,10 +523,20 @@ restore/unsupersede, and `maintain --links-backfill` queue no new jobs; there is
 no automatic backfill of older facts. `import --json` summaries and applied
 `review --merge --yes --json` results include an `evolution_queued` count.
 
-TUI write coverage is deferred to Phase E: direct TUI add/edit actions call
-`store.add_fact` without a config and do not queue evolution jobs, while TUI
-approve actions (direct or via Review) route through the core helpers, enqueue
-with the default enabled config, and cannot yet honor a disabled TUI config.
+The TUI uses `MemoryTUI.config` as its evolution config source: direct add/edit,
+the smoke helper, observation approval, session-learning promotion, and Review
+actions pass it to `store.add_fact` or the shared helpers, so
+`proactive_evolution_enabled: false` queues nothing and enabled/default config
+queues one job per new active fact. `MemoryTUIApp` forwards its runtime config
+and `config_path` into `MemoryTUI` and keeps both views aligned; pinned facts
+remain skipped. In the TUI, the Review detail pane shows `triage_group` and
+`classification` when present plus `exact duplicate of fact #<id>` when
+`duplicate_fact_id` exists, keeping the queue actions line, existing
+keybindings, empty/partial states, and the 200-row cap. The Health detail pane
+adds a compact `Evolution` section with `evolve_fact` jobs
+(queued/running/done/failed), link total and per-relation counts,
+`facts_with_history`, and the latest timestamp; missing keys render as `-`,
+and existing health lines and cache behavior are unchanged.
 
 Evolution health is read-only and adds no schema or config changes (schema
 stays v22):
@@ -593,8 +603,11 @@ harmful fact, and `a`/`x` approve or reject pending observations. In the Context
 tab, type a query and press Enter (or `ctrl+r`) to render the exact next-turn
 prefetch block, budget bars, historical gate, and selection/exclusion reasons.
 The budget field defaults to `prefetch_char_limit` and can be edited per preview.
-The Review and Pending tabs keep their explicit 200-row rendering cap; use the
-CLI `review --limit N` for larger queues.
+The Review detail pane displays triage metadata and exact-duplicate targets,
+and the Health tab includes an Evolution section for background evolution jobs,
+links, history, and latest activity. The Review and Pending tabs keep their
+explicit 200-row rendering cap; use the CLI `review --limit N` for larger
+queues.
 
 `hermes local-memory backup --restore latest` prints a restore plan without
 writing. Add `--to ./restored.db --yes` to write a side copy, or `--replace

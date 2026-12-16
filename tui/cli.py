@@ -101,13 +101,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.home = tmp
             runtime = resolve_runtime(args)
             db_path = Path(args.db).expanduser() if args.db else Path(tmp) / "smoke.db"
-            result = smoke_test(db_path)
+            result = smoke_test(
+                db_path,
+                home=runtime["home"],
+                config=runtime["config"],
+                config_path=runtime["config_path"],
+            )
             print(json.dumps(result, indent=2, ensure_ascii=False))
             return 0 if result.get("status") == "ok" else 1
     runtime = resolve_runtime(args)
     try:
         if args.smoke_test:
-            result = smoke_test(runtime["db_path"])
+            result = smoke_test(
+                runtime["db_path"],
+                home=runtime["home"],
+                config=runtime["config"],
+                config_path=runtime["config_path"],
+            )
             print(json.dumps(result, indent=2, ensure_ascii=False))
             return 0 if result.get("status") == "ok" else 1
 

@@ -31,12 +31,22 @@ independent of the package version and is called out explicitly.
   `store.merge_pending_observation`, and `store.import_bundle` /
   `core.portability.import_export`. `store.add_fact` gained an internal optional
   `evolution_config` keyword; production callers pass their config, while
-  direct `store.add_fact` calls without it remain opt-in (no job). TUI wiring
-  is deferred to Phase E: direct TUI add/edit actions call `store.add_fact`
-  without a config and enqueue nothing, while TUI approve actions (direct or
-  via Review) route through the core helpers, enqueue with the default enabled
-  config, and cannot yet honor a disabled TUI config; the TUI Health tab does
-  not render evolution counters yet.
+  direct `store.add_fact` calls without it remain opt-in (no job). The TUI now
+  uses `MemoryTUI.config` as the evolution config source: direct add/edit,
+  the smoke helper, observation approval, session-learning promotion, and
+  Review actions pass it to `store.add_fact` or the shared helpers, so
+  `proactive_evolution_enabled: false` queues nothing and enabled/default
+  config queues one job per new active fact. `MemoryTUIApp` forwards its
+  runtime config and `config_path` into `MemoryTUI` and keeps both views
+  aligned; pinned facts remain skipped.
+- The TUI Review detail pane shows `triage_group` and `classification` when
+  present, plus `exact duplicate of fact #<id>` when `duplicate_fact_id`
+  exists, while keeping the queue `actions` line, empty/partial coverage text,
+  existing keybindings, and the 200-row Review cap. The TUI Health detail pane
+  adds a compact `Evolution` section with `evolve_fact` jobs (queued/running/
+  done/failed), link total and per-relation counts, `facts_with_history`, and
+  the latest timestamp; missing keys render as `-`, and existing health lines
+  and cache behavior are unchanged.
 - Duplicates, no-ops, dry-runs, read-only commands, rejected/pending/
   quarantined observations, already-retired imports or facts, and pinned facts
   enqueue zero jobs. Review conflict `keep`/`coexist`, consolidation
