@@ -19,6 +19,64 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+
+def _normalize_trigger_sql(sql: Any) -> str:
+    return " ".join(str(sql or "").split())
+
+
+def _canonical_backup_triggers() -> dict[str, set[str]]:
+    """Return the trigger SQL definitions shipped with this version.
+
+    Names alone are not enough: a forged backup can reuse a legitimate trigger
+    name with a malicious body.  Generate the current definitions from the
+    schema constants so restores only accept trigger bodies we ship, while
+    still accepting the two pre-v22 update-trigger bodies from older backups.
+    """
+    try:
+        from .sessions import _SCHEMA as session_schema
+        from .store import SCHEMA_SQL as store_schema
+    except ImportError:  # direct import from the plugin directory
+        from core.sessions import _SCHEMA as session_schema
+        from core.store import SCHEMA_SQL as store_schema
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.executescript(store_schema)
+        conn.executescript(session_schema)
+        rows = conn.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type = 'trigger'"
+        ).fetchall()
+    finally:
+        conn.close()
+    allowed: dict[str, set[str]] = {}
+    for name, sql in rows:
+        allowed.setdefault(str(name), set()).add(_normalize_trigger_sql(sql))
+    allowed.setdefault("facts_au", set()).add(
+        _normalize_trigger_sql(
+            """
+            CREATE TRIGGER facts_au AFTER UPDATE ON facts BEGIN
+                INSERT INTO facts_fts (facts_fts, rowid, text, keywords, category)
+                VALUES ('delete', old.id, old.text, old.keywords, old.category);
+                INSERT INTO facts_fts (rowid, text, keywords, category)
+                VALUES (new.id, new.text, new.keywords, new.category);
+            END
+            """
+        )
+    )
+    allowed.setdefault("event_chunks_au", set()).add(
+        _normalize_trigger_sql(
+            """
+            CREATE TRIGGER event_chunks_au AFTER UPDATE ON event_chunks BEGIN
+                INSERT INTO event_chunks_fts (event_chunks_fts, rowid, content, role, session_id)
+                VALUES ('delete', old.id, old.content, old.role, old.session_id);
+                INSERT INTO event_chunks_fts (rowid, content, role, session_id)
+                VALUES (new.id, new.content, new.role, new.session_id);
+            END
+            """
+        )
+    )
+    return allowed
+
+
 # Triggers created by local-memory itself.  A backup containing other triggers
 # or views could alter or shadow behavior once restored as the live database.
 _ALLOWED_BACKUP_TRIGGERS = frozenset(
@@ -411,6 +469,21 @@ def inspect_backup(
             result["error"] = (
                 "backup contains unexpected triggers: "
                 + ", ".join(unknown_triggers)[:200]
+            )
+            return result
+        canonical_triggers = _canonical_backup_triggers()
+        forged_triggers = sorted(
+            str(row["name"])
+            for row in schema_rows
+            if row["type"] == "trigger"
+            and _normalize_trigger_sql(row["sql"])
+            not in canonical_triggers.get(str(row["name"]), set())
+        )
+        if forged_triggers:
+            result["status"] = "unexpected_schema_object"
+            result["error"] = (
+                "backup triggers differ from shipped definitions: "
+                + ", ".join(forged_triggers)[:200]
             )
             return result
         unsupported_virtual_tables = sorted(

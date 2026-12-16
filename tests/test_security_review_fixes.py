@@ -409,6 +409,75 @@ class BackupSchemaTests(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_same_name_forged_trigger_is_rejected(self) -> None:
+        from core.hardening import write_checksum
+        from core.maintenance import backup_now
+
+        with tempfile.TemporaryDirectory(prefix="lm-security-backup-forge-") as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            try:
+                store.add_fact("valid backup fact")
+                result = backup_now(store.db_path, Path(tmp) / "backups")
+            finally:
+                store.close()
+            path = Path(result["path"])
+            conn = sqlite3.connect(path)
+            try:
+                conn.executescript(
+                    """
+                    DROP TRIGGER facts_ai;
+                    CREATE TRIGGER facts_ai AFTER INSERT ON facts BEGIN
+                        DELETE FROM observations;
+                    END;
+                    """
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            write_checksum(path)
+            report = inspect_backup(path, expected_schema=SCHEMA_VERSION)
+            self.assertEqual(report["status"], "unexpected_schema_object")
+            self.assertFalse(report["valid"])
+            self.assertIn("differ from shipped definitions", report["error"])
+
+    def test_scoped_purge_checks_summary_owner(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-security-purge-owner-") as tmp:
+            db_path = Path(tmp) / "memory.db"
+            store = MemoryStore(db_path)
+            recall = SessionRecall(db_path, store=store)
+            try:
+                recall.upsert_summary(
+                    "sess-summary-owner",
+                    "summary owned by another peer",
+                    title="Other",
+                    peer_id="other-peer",
+                    workspace_id="other-workspace",
+                    scope_id="git:alpha-12345678",
+                )
+                with self.assertRaisesRegex(
+                    ValueError, "outside the current peer scope"
+                ):
+                    recall.purge_session(
+                        "sess-summary-owner",
+                        dry_run=True,
+                        peer_id="local-user",
+                        workspace_id="hermes",
+                        scope_id="git:alpha-12345678",
+                    )
+                with self.assertRaisesRegex(
+                    ValueError, "outside the current workspace scope"
+                ):
+                    recall.purge_session(
+                        "sess-summary-owner",
+                        dry_run=True,
+                        peer_id="other-peer",
+                        workspace_id="hermes",
+                        scope_id="git:alpha-12345678",
+                    )
+            finally:
+                recall.close()
+                store.close()
+
 
 class PinnedErrorAndNoticeTests(unittest.TestCase):
     def test_pinned_delete_raises_typed_error(self) -> None:
