@@ -366,17 +366,94 @@ the active one. The schema remains unchanged.
 | `proactive_evolution_lexical_min_similarity` | `0.40` | Lexical similarity floor used when semantic vectors are unavailable (FTS5 candidates) |
 | `proactive_evolution_refresh_summary` | `true` | Refresh summaries when older cross-session facts are refined or mitigated |
 
-After a successful write, `proactive_evolution_enabled` queues a deterministic
-`evolve_fact` job. It links the new fact to a few same-owner, same-scope
-neighbours with typed relations (`refines`, `supports`, `mitigates`, `related`)
-using vector similarity when available and FTS5-ranked lexical candidates
-otherwise; it respects the Zettelkasten degree cap and records the run in
-`fact_history`. `hermes local-memory maintain --links-backfill --dry-run`
-previews the same lexical backfill across active facts, and `--yes` creates
-only missing links so repeated runs are idempotent.
+After a new active fact commits, `proactive_evolution_enabled` queues a
+deterministic `evolve_fact` job through the shared post-write helper. It links
+the new fact to a few same-owner, same-scope neighbours with typed relations
+(`refines`, `supports`, `mitigates`, `related`) using vector similarity when
+available and FTS5-ranked lexical candidates otherwise; it respects the
+Zettelkasten degree cap and records the run in `fact_history`.
+`hermes local-memory maintain --links-backfill --dry-run` previews the same
+lexical backfill across active facts, and `--yes` creates only missing links so
+repeated runs are idempotent.
 If an older cross-session fact is refined or mitigated, a bounded
 `refresh_summary` job rebuilds that session's extractive summary — no LLM or
 network call is involved.
+
+### Evolution coverage and observability
+
+Provider, CLI, and core fact-create and supersede paths queue through one shared
+helper, `core/evolution.py: enqueue_fact_evolution(store, fact_id, *,
+config=None, session_id="", scope_id="")`. It checks
+`proactive_evolution_enabled` (default `true`), queues one `evolve_fact` job for
+each newly written fact only when it is active, non-pinned, and non-quarantined,
+and preserves the payload `{fact_id, source_session_id, scope}`. Queueing
+happens after the fact write commits; if it fails, the helper logs a warning and
+returns `False`, and the write still succeeds. Evolution remains
+background-only: no evolution links are generated inline, and the job handler's
+`evolve_fact_links` still skips pinned, retired, and quarantined facts.
+
+Covered paths:
+
+- Provider: `_store_fact_with_conflict` (agent add, record outcome,
+  auto-capture, built-in `MEMORY.md` add), `_tool_update`, `on_memory_write`
+  replace, extraction and Mem0 resolution, and `_tool_import_builtin`.
+- CLI: `add`, `record-outcome`, `resolve` (lesson promotion), `approve` (single
+  id and `--all`), `import-builtin`, `review --merge --yes`, and `import`.
+- Core/store: `store.record_outcome`, `store.promote_session_learning`,
+  `core.extraction.ObservationResolver`/`approve_observation`,
+  `core.resolution.apply_mem0_decisions` ADD/UPDATE,
+  `core.builtin_import.import_builtin_memories`,
+  `store.merge_pending_observation`, and `store.import_bundle` /
+  `core.portability.import_export`.
+
+`store.add_fact` is the low-level primitive: it queues only when given an
+`evolution_config`; production callers pass their loaded config, and the
+higher-level write helpers default to the enabled config when no mapping is
+passed. The TUI hook is deferred to Phase E: direct TUI add/edit actions call
+`store.add_fact` without a config (so they queue nothing), while TUI
+approve actions (direct or via Review) route through core helpers, enqueue with
+the default enabled config, and cannot yet honor
+`proactive_evolution_enabled: false`. The TUI Health tab does not display
+evolution counters yet.
+
+No jobs are queued for duplicates, no-ops, dry-runs, read-only commands,
+rejected/pending/quarantined observations, already-retired imports or facts,
+pinned facts, review conflict keep/coexist, consolidation contradiction
+supersedes (retiring an older fact in favor of the existing winner), `restore`,
+`unsupersede`, or explicit `maintain --links-backfill`. There is no automatic
+mass backfill of older facts. `import --json` summaries and applied
+`review --merge --yes --json` results include an `evolution_queued` count.
+
+Observability is read-only and adds no schema or config keys (schema stays
+v22):
+
+```bash
+hermes local-memory stats --json     # top-level evolution
+hermes local-memory health --json    # evolution + job_health.evolve_fact
+hermes local-memory status --json    # evolution via store.stats()
+```
+
+`store.evolution_health()` returns:
+
+- `jobs` — `{queued, running, done, failed}` counts for `kind="evolve_fact"`.
+- `links_by_relation` — active (`valid_to IS NULL`) `origin="evolution"` links
+  grouped by relation; `related`, `refines`, `supports`, and `mitigates` are
+  always present (zero-filled).
+- `facts_with_history` — distinct fact ids with
+  `fact_history.action="evolve"`; explicit `--links-backfill` also records this
+  history.
+- `latest_at` — latest of `latest_history_at` and `latest_job_finished_at`
+  (`done` jobs only), or `null` when neither exists.
+- `latest_history_at` and `latest_job_finished_at` — the two component
+  timestamps.
+
+`store.stats()` and `store.database_overview()` add top-level `evolution`;
+`store.job_health()` adds nested `evolve_fact` status counts while preserving
+its existing keys (`queued`, `running`, `done`, `failed`, `stale_running`,
+`oldest_queued_age_seconds`). `local_memory_stats` (backward-compatible handler)
+and `local_memory_health` (opt-in operator tool) expose `evolution`, and
+`local_memory_stats` also carries `job_health.evolve_fact`. Existing JSON keys
+and human output are unchanged.
 
 ### Maintenance triggers
 

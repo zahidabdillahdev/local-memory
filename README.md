@@ -502,6 +502,51 @@ Without `--stale`, existing `maintain` behavior is unchanged. `--by` and
 `--observations --resolve-exact-duplicates` cleanup; using either with any
 other `maintain` selection exits with code 2.
 
+### Post-write evolution coverage and observability
+
+Provider, CLI, and core fact-create and supersede paths share one background
+enqueue helper, `core/evolution.py: enqueue_fact_evolution`. It checks
+`proactive_evolution_enabled` (default `true`), queues one `evolve_fact` job
+for each newly written fact only when it is active, non-pinned, and
+non-quarantined, keeps the payload `{fact_id, source_session_id, scope}`, and
+keeps evolution background-only: writes do not generate evolution links inline,
+and the job handler still skips pinned, retired, or quarantined facts. Enqueue
+failures log a warning and never fail the already-committed fact write.
+Coverage includes provider add/update, record-outcome, auto-capture, built-in
+`MEMORY.md` add/replace, extraction/Mem0 resolution, approval flows, CLI `add`,
+`record-outcome`, `resolve` lesson promotion, `approve`, `import-builtin`,
+`review --merge --yes`, and `import`, plus the core outcome, learning, merge,
+and import helpers. Duplicates, no-ops, dry-runs, read-only commands,
+rejected/pending/quarantined observations, already-retired imports, pinned
+facts, review keep/coexist, consolidation contradiction supersedes,
+restore/unsupersede, and `maintain --links-backfill` queue no new jobs; there is
+no automatic backfill of older facts. `import --json` summaries and applied
+`review --merge --yes --json` results include an `evolution_queued` count.
+
+TUI write coverage is deferred to Phase E: direct TUI add/edit actions call
+`store.add_fact` without a config and do not queue evolution jobs, while TUI
+approve actions (direct or via Review) route through the core helpers, enqueue
+with the default enabled config, and cannot yet honor a disabled TUI config.
+
+Evolution health is read-only and adds no schema or config changes (schema
+stays v22):
+
+```bash
+hermes local-memory stats --json    # top-level evolution
+hermes local-memory health --json   # evolution + job_health.evolve_fact
+```
+
+`evolution` reports `jobs` (`{queued, running, done, failed}` for
+`evolve_fact`), `links_by_relation` (active `origin="evolution"` links by
+relation; `related`, `refines`, `supports`, and `mitigates` are always
+present), `facts_with_history` (distinct fact ids with
+`fact_history.action="evolve"`), `latest_at` (latest history or finished `done`
+job timestamp; `null` when none), and `latest_history_at` /
+`latest_job_finished_at`. `local_memory_stats` (backward-compatible handler) and
+the opt-in `local_memory_health` operator tool include `evolution`, and
+`local_memory_stats` also carries `job_health.evolve_fact`. Existing keys and
+human output are unchanged.
+
 Full option tables live in [docs/configuration.md](docs/configuration.md).
 
 ## Inspectable by Design
@@ -522,7 +567,7 @@ using the real widgets and rendering paths.
 | Command | What it does |
 |---|---|
 | `doctor [--json] [--fix] [--fix-orphans]` | Read-only diagnostics for runtime, release metadata, foreign keys, embedding backend, and database health. `--fix` repairs permissions/checksums/side rows; `--fix-orphans` explicitly removes orphan `event_chunks`. |
-| `stats [--json]` | Storage/schema sizes, memory breakdown, scopes, embedding coverage, feedback, top-recalled facts, and read-only health invariants. |
+| `stats [--json]` | Storage/schema sizes, memory breakdown, scopes, embedding coverage, feedback, top-recalled facts, and read-only health invariants; `--json` adds top-level `evolution` counters. |
 | `compact [--dry-run] [--vacuum] [--json]` | Remove orphan embeddings, optimize FTS5, checkpoint WAL, `PRAGMA optimize`, optional `VACUUM`. |
 | `maintain [--jobs] [--events] [--provenance] [--observations] [--resolve-exact-duplicates] [--stale] [--by ACTOR] [--reason TEXT] [--links-backfill] [--limit N] [--drift-audit] [--dry-run] [--yes] [--json]` | Preview (default) or apply explicit retention/cleanup: prune finished jobs, prune old/overflow events with summaries preserved, clear provenance refs whose target row was purged, revalidate pending observation conflict annotations (clearing only stale targets), optionally resolve exact-duplicate observations with `--observations --resolve-exact-duplicates`, preview or soft-archive stale facts with `--stale` (pinned facts skipped; `--by`/`--reason` select the audit actor and reason), backfill FTS-only evolution links idempotently, and run the read-only version/schema drift audit. `--by`/`--reason` require `--stale` or `--observations --resolve-exact-duplicates`. |
 | `dream [--dry-run\|--apply] [--full] [--json]` | Deterministic offline Zettelkasten pass: propose/apply links, queue conflict and duplicate audits, and report stale candidates. The default dry run is read-only; results and applied stage details report `candidates_scanned` and `full_scan`. |

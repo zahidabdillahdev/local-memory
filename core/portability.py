@@ -658,6 +658,7 @@ def import_export(
     source: str = "portable-import",
     peer_id: str = "",
     workspace_id: str = "",
+    evolution_config: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Import a JSONL export through the store's transactional path."""
 
@@ -670,6 +671,7 @@ def import_export(
         source=source,
         peer_id=peer_id,
         workspace_id=workspace_id,
+        evolution_config=evolution_config,
     )
     summary["file"] = str(Path(path).expanduser())
     summary["format_version"] = header.get("format_version")

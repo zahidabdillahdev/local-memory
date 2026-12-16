@@ -263,6 +263,7 @@ def _resolve_one(
     *,
     resolved_by: str = "local-user",
     resolution_reason: str = "",
+    evolution_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     from .extraction import approve_observation
     observation = store.get_observation(observation_id)
@@ -279,6 +280,7 @@ def _resolve_one(
         observation,
         actor=resolved_by,
         reason=resolution_reason,
+        evolution_config=evolution_config,
     )
 
 
@@ -354,6 +356,7 @@ def _approve(args: argparse.Namespace) -> int:
                         int(row["id"]),
                         resolved_by=str(getattr(args, "by", "local-user")),
                         resolution_reason=str(getattr(args, "reason", "")),
+                        evolution_config=config,
                     )
                     for row in rows
                 )
@@ -369,6 +372,7 @@ def _approve(args: argparse.Namespace) -> int:
                     int(args.id),
                     resolved_by=str(getattr(args, "by", "local-user")),
                     resolution_reason=str(getattr(args, "reason", "")),
+                    evolution_config=config,
                 ),
                 indent=2,
                 ensure_ascii=False,
@@ -397,7 +401,10 @@ def _resolve(args: argparse.Namespace) -> int:
                 )
             else:
                 result = store.promote_session_learning(
-                    int(args.id), resolved_by=by, resolution_reason=reason
+                    int(args.id),
+                    resolved_by=by,
+                    resolution_reason=reason,
+                    evolution_config=config,
                 )
         else:
             result = store.resolve_observation(
@@ -1171,6 +1178,7 @@ def _record_outcome(args: argparse.Namespace) -> int:
             evidence_exit_code=getattr(args, "exit_code", None),
             evidence_summary=str(getattr(args, "evidence", "") or ""),
             verified_by=str(getattr(args, "verified_by", "user") or "user"),
+            evolution_config=config,
         )
         print_json({"ok": result.get("status") in {"created", "duplicate", "superseded"}, **result})
         return 0 if result.get("status") in {"created", "duplicate", "superseded"} else 1
@@ -1235,6 +1243,7 @@ def _add(args: argparse.Namespace) -> int:
             evidence_exit_code=getattr(args, "exit_code", None),
             evidence_summary=str(getattr(args, "evidence", "") or ""),
             verified_by=str(getattr(args, "verified_by", "user") or "user"),
+            evolution_config=config,
         )
         if related_to is not None and result.get("id") is not None:
             relation = str(getattr(args, "relation", "") or "") or (
@@ -1317,6 +1326,7 @@ def _import_builtin(args: argparse.Namespace) -> int:
             dry_run=bool(args.dry_run),
             embed_fact=_embed_fact,
             duplicate_check=_duplicate_check,
+            evolution_config=config,
         )
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
@@ -2453,7 +2463,12 @@ def _review_merge_item_id(value: Any) -> int | None:
     return None
 
 
-def _review_merge(args: argparse.Namespace, db_path: Path) -> int:
+def _review_merge(
+    args: argparse.Namespace,
+    db_path: Path,
+    *,
+    config: dict[str, Any] | None = None,
+) -> int:
     from .render import print_json
     from .review import merge_pending_observation
     from .store import MemoryStore, ReadOnlyStore, SchemaVersionError
@@ -2503,6 +2518,7 @@ def _review_merge(args: argparse.Namespace, db_path: Path) -> int:
             merged_text,
             actor="cli-review",
             dry_run=dry_run,
+            evolution_config=config,
         )
     except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
         return _storage_error(args, "local-memory review --merge", exc)
@@ -2579,7 +2595,7 @@ def _review(args: argparse.Namespace) -> int:
     config = _config(home)
     db_path = Path(_db_path(home, config))
     if getattr(args, "merge", None) is not None:
-        return _review_merge(args, db_path)
+        return _review_merge(args, db_path, config=config)
     workspace = str(
         getattr(args, "workspace", None)
         or config.get("workspace_id")
@@ -3935,6 +3951,7 @@ def _import_archive(args: argparse.Namespace) -> int:
             scope_override=scope_override,
             dry_run=bool(args.dry_run),
             source="cli",
+            evolution_config=config,
         )
     except (OSError, ValueError) as exc:
         print(f"import failed: {exc}", file=sys.stderr)

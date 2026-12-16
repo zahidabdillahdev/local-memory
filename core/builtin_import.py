@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 try:
     from .store import redact_for_storage
@@ -49,9 +49,13 @@ def import_builtin_memories(
     dry_run: bool = False,
     embed_fact: Any = None,
     duplicate_check: Any = None,
+    evolution_config: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Import approved built-in entries, skipping duplicates and blocked text."""
     source = entries if entries is not None else load_builtin_entries()
+    config_for_evolution = (
+        evolution_config if evolution_config is not None else {}
+    )
     imported = 0
     skipped = 0
     rejected = 0
@@ -103,6 +107,7 @@ def import_builtin_memories(
                     workspace_id=workspace_id,
                     scope_id=scope_id,
                     trust_tier="external_tool",
+                    evolution_config=config_for_evolution,
                 )
             except ValueError as exc:
                 rejected += 1

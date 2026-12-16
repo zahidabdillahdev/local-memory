@@ -80,6 +80,7 @@ from .core.embeddings import (
     normalize_embedding_provider,
     resolve_secret_value,
 )
+from .core.evolution import enqueue_fact_evolution
 from .core.extraction import (
     EXTRACTION_INSTRUCTIONS,
     EXTRACTION_SCHEMA,
@@ -633,6 +634,7 @@ class LocalMemoryProvider(MemoryProvider):
                     if conflict_enabled
                     else None
                 ),
+                evolution_config=self._config,
             )
             self._last_recall_count = 0
             self._maybe_backup()
@@ -1029,26 +1031,15 @@ class LocalMemoryProvider(MemoryProvider):
         session_id: str = "",
         scope_id: str = "",
     ) -> None:
-        """Queue the deterministic post-write evolution pass (never inline)."""
+        """Delegate to the shared post-write evolution enqueue path."""
 
-        store = self._store
-        if not store or not bool(
-            self._config.get("proactive_evolution_enabled", True)
-        ):
-            return
-        try:
-            store.enqueue_job(
-                "evolve_fact",
-                {
-                    "fact_id": int(fact_id),
-                    "source_session_id": str(session_id or ""),
-                    "scope": str(scope_id or ""),
-                },
-            )
-        except Exception as exc:
-            logger.warning(
-                "local-memory: could not enqueue fact evolution: %s", exc
-            )
+        enqueue_fact_evolution(
+            self._store,
+            fact_id,
+            config=self._config,
+            session_id=session_id,
+            scope_id=scope_id,
+        )
 
     def _enqueue_summary_refresh(self, session_id: str) -> None:
         store = self._store
@@ -1843,6 +1834,7 @@ class LocalMemoryProvider(MemoryProvider):
             evidence_exit_code=evidence_exit_code,
             evidence_summary=evidence_summary,
             verified_by=verified_by,
+            evolution_config=self._config,
         )
         if result.get("id"):
             self._embed_fact(result.get("id"), result.get("text") or text)
@@ -1873,15 +1865,6 @@ class LocalMemoryProvider(MemoryProvider):
                 )
             except ValueError as exc:
                 result["link_error"] = str(exc)
-        if (
-            result.get("id") is not None
-            and result.get("status") in {"created", "superseded"}
-        ):
-            self._enqueue_fact_evolution(
-                int(result["id"]),
-                session_id=str(session_id or ""),
-                scope_id=str(scope_id or ""),
-            )
         return result
 
     def _find_duplicate_fact(
@@ -2124,6 +2107,7 @@ class LocalMemoryProvider(MemoryProvider):
             embed_fact=self._embed_fact,
             fallback=fallback,
             refresh=self._refresh_representation,
+            evolution_config=self._config,
         )
         logger.info(
             "local-memory: mem0 applied=%s fallbacks=%s changed=%s",
@@ -2205,6 +2189,7 @@ class LocalMemoryProvider(MemoryProvider):
                 if conflict_enabled
                 else None
             ),
+            evolution_config=self._config,
         )
         auto_accept_min = float(
             self._config.get("llm_auto_accept_min_confidence", 0.85)
@@ -4108,6 +4093,7 @@ class LocalMemoryProvider(MemoryProvider):
                     scope_id=scope_id,
                     source_session_id=self._session_id,
                     trust_tier="agent_extracted",
+                    evolution_config=self._config,
                 )
                 self._embed_fact(
                     result.get("id"), result.get("text") or content
@@ -5286,6 +5272,7 @@ class LocalMemoryProvider(MemoryProvider):
                 trust_tier="agent_extracted",
                 source_session_id=str(getattr(self, "_session_id", "") or ""),
                 reference_time=str(args.get("reference_time") or ""),
+                evolution_config=self._config,
             )
         except ValueError as exc:
             message = str(exc)
@@ -5786,6 +5773,7 @@ class LocalMemoryProvider(MemoryProvider):
                 "db": overview.get("db") or {},
                 "health": overview.get("health") or {},
                 "retrieval": overview.get("retrieval") or {},
+                "evolution": overview.get("evolution") or {},
                 "review": {
                     "counts": review_counts,
                     "coverage": queue.get("coverage") or {},
@@ -6513,6 +6501,7 @@ class LocalMemoryProvider(MemoryProvider):
             dry_run=bool(args.get("dry_run", False)),
             embed_fact=self._embed_fact,
             duplicate_check=self._find_duplicate_fact,
+            evolution_config=self._config,
         )
         return _json({"ok": True, **result})
 

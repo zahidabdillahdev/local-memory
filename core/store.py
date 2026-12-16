@@ -31,6 +31,10 @@ try:
         pack_vector,
         unpack_vector,
     )
+    from .evolution import (
+        EVOLUTION_LINK_RELATIONS,
+        enqueue_fact_evolution,
+    )
     from .fact_semantics import active_fact_sql as _active_fact_sql
     from .fact_semantics import fact_is_active, utc_now  # noqa: F401
     from .hardening import harden_database, normalize_unicode_text
@@ -59,6 +63,10 @@ except ImportError:  # direct import from the plugin directory
         embedding_index_coverage,
         pack_vector,
         unpack_vector,
+    )
+    from core.evolution import (
+        EVOLUTION_LINK_RELATIONS,
+        enqueue_fact_evolution,
     )
     from core.fact_semantics import active_fact_sql as _active_fact_sql
     from core.fact_semantics import fact_is_active, utc_now  # noqa: F401
@@ -1765,6 +1773,7 @@ class MemoryStore:
         evidence_exit_code: Any = None,
         evidence_summary: Any = "",
         verified_by: Any = "",
+        evolution_config: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         clean = redact_for_storage(text, field="fact text")
         if not clean:
@@ -2111,6 +2120,19 @@ class MemoryStore:
                 self._conn.rollback()
                 raise
 
+        # Queue background evolution only after the fact write has committed.
+        # ``None`` keeps the low-level primitive opt-in for callers without a
+        # runtime config (including direct test/TUI calls); production paths
+        # pass their config mapping (which may disable evolution).
+        if evolution_config is not None:
+            enqueue_fact_evolution(
+                self,
+                new_id,
+                config=evolution_config,
+                session_id=str(source_session_id or ""),
+                scope_id=str(scope_id or ""),
+            )
+
         return {
             "id": new_id,
             "status": "superseded" if old_id is not None else "created",
@@ -2176,6 +2198,7 @@ class MemoryStore:
         evidence_exit_code: Any = None,
         evidence_summary: Any = "",
         verified_by: Any = "user",
+        evolution_config: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         result = self.add_fact(
             text,
@@ -2195,6 +2218,9 @@ class MemoryStore:
             evidence_exit_code=evidence_exit_code,
             evidence_summary=evidence_summary,
             verified_by=verified_by,
+            evolution_config=(
+                evolution_config if evolution_config is not None else {}
+            ),
         )
         if (
             related_to is not None
@@ -4913,6 +4939,7 @@ class MemoryStore:
             "categories": categories,
             "oldest_active": oldest,
             "newest_active": newest,
+            "evolution": self.evolution_health(),
         }
 
     # -- operator overview & safe compaction ------------------------------
@@ -5107,6 +5134,7 @@ class MemoryStore:
             now=now,
         )
         coverage = float(coverage_detail["coverage"])
+        evolution = self.evolution_health()
         return {
             "db": {
                 "path": str(db_path),
@@ -5170,6 +5198,7 @@ class MemoryStore:
                     )
                 ),
             },
+            "evolution": evolution,
         }
 
     def wal_checkpoint(self, mode: str = "PASSIVE") -> dict[str, Any]:
@@ -5847,6 +5876,18 @@ class MemoryStore:
             oldest = self._conn.execute(
                 "SELECT MIN(run_after) FROM jobs WHERE status = 'queued'"
             ).fetchone()[0]
+            evolve_rows = self._conn.execute(
+                "SELECT status, COUNT(*) AS n FROM jobs "
+                "WHERE kind = 'evolve_fact' GROUP BY status"
+            ).fetchall()
+        evolve_fact = {
+            "queued": 0,
+            "running": 0,
+            "done": 0,
+            "failed": 0,
+        }
+        for row in evolve_rows:
+            evolve_fact[str(row["status"])] = int(row["n"] or 0)
         oldest_age = 0
         if oldest:
             try:
@@ -5858,6 +5899,70 @@ class MemoryStore:
             **counts,
             "stale_running": int(stale or 0),
             "oldest_queued_age_seconds": oldest_age,
+            "evolve_fact": evolve_fact,
+        }
+
+    def evolution_health(self) -> dict[str, Any]:
+        """Read-only counter snapshot for the background evolution pipeline.
+
+        Exposes ``evolve_fact`` jobs by status, active evolution links grouped by
+        relation, the number of distinct facts with evolution history, and the
+        latest evolution activity timestamp.  No schema or data is modified.
+        """
+
+        jobs = {"queued": 0, "running": 0, "done": 0, "failed": 0}
+        links_by_relation = {
+            str(relation): 0 for relation in EVOLUTION_LINK_RELATIONS
+        }
+        facts_with_history = 0
+        latest_history_at: str | None = None
+        latest_job_finished_at: str | None = None
+        with self._lock:
+            if self._table_exists("jobs"):
+                for row in self._conn.execute(
+                    "SELECT status, COUNT(*) AS n FROM jobs "
+                    "WHERE kind = 'evolve_fact' GROUP BY status"
+                ).fetchall():
+                    status = str(row["status"] or "")
+                    if status:
+                        jobs[status] = int(row["n"] or 0)
+                finished = self._conn.execute(
+                    "SELECT MAX(finished_at) AS latest FROM jobs "
+                    "WHERE kind = 'evolve_fact' AND status = 'done'"
+                ).fetchone()
+                if finished is not None and finished["latest"]:
+                    latest_job_finished_at = str(finished["latest"])
+            if self._table_exists("fact_links"):
+                for row in self._conn.execute(
+                    "SELECT relation, COUNT(*) AS n FROM fact_links "
+                    "WHERE origin = 'evolution' AND valid_to IS NULL "
+                    "GROUP BY relation"
+                ).fetchall():
+                    relation = str(row["relation"] or "")
+                    if relation:
+                        links_by_relation[relation] = int(row["n"] or 0)
+            if self._table_exists("fact_history"):
+                row = self._conn.execute(
+                    "SELECT COUNT(DISTINCT fact_id) AS facts, "
+                    "MAX(created_at) AS latest FROM fact_history "
+                    "WHERE action = 'evolve'"
+                ).fetchone()
+                if row is not None:
+                    facts_with_history = int(row["facts"] or 0)
+                    if row["latest"]:
+                        latest_history_at = str(row["latest"])
+        latest_candidates = [
+            value
+            for value in (latest_history_at, latest_job_finished_at)
+            if value
+        ]
+        return {
+            "jobs": jobs,
+            "links_by_relation": links_by_relation,
+            "facts_with_history": facts_with_history,
+            "latest_at": max(latest_candidates) if latest_candidates else None,
+            "latest_history_at": latest_history_at,
+            "latest_job_finished_at": latest_job_finished_at,
         }
 
     @staticmethod
@@ -6337,6 +6442,7 @@ class MemoryStore:
         actor: str = "cli-review",
         *,
         dry_run: bool = False,
+        evolution_config: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Merge one pending observation into a new fact and retire its target.
 
@@ -6736,6 +6842,13 @@ class MemoryStore:
             except Exception:
                 self._conn.rollback()
                 raise
+        evolution_queued = enqueue_fact_evolution(
+            self,
+            new_id,
+            config=evolution_config if evolution_config is not None else {},
+            session_id=source_session_id,
+            scope_id=obs_scope,
+        )
         return {
             "ok": True,
             "status": "merged",
@@ -6745,6 +6858,7 @@ class MemoryStore:
             "observation_id": numeric_observation_id,
             "target_fact_id": target_id,
             "fact_id": new_id,
+            "evolution_queued": evolution_queued,
             "merged_fact": {**proposal, "fact_id": new_id},
             "writes": build_writes(new_id),
             "resolution_row": {
@@ -8860,6 +8974,7 @@ class MemoryStore:
         *,
         resolved_by: str = "local-user",
         resolution_reason: str = "",
+        evolution_config: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         learning = self.get_session_learning(learning_id)
         if learning is None:
@@ -8901,6 +9016,9 @@ class MemoryStore:
             workspace_id=str(learning.get("workspace_id") or "hermes"),
             scope_id=str(learning.get("scope_id") or ""),
             trust_tier="agent_extracted",
+            evolution_config=(
+                evolution_config if evolution_config is not None else {}
+            ),
         )
         updated = self.update_session_learning(
             int(learning_id),
@@ -10161,6 +10279,7 @@ class MemoryStore:
         source: str = "portable-import",
         peer_id: str = "",
         workspace_id: str = "",
+        evolution_config: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Import an exported bundle transactionally with explicit policies.
 
@@ -10192,6 +10311,10 @@ class MemoryStore:
         id_map: dict[int, int] = {}
         pending_supersede: list[tuple[int, int]] = []
         stage_plan: list[dict[str, Any]] = []
+        new_facts: list[tuple[int, str, str]] = []
+        config_for_evolution = (
+            evolution_config if evolution_config is not None else {}
+        )
         facts = list(bundle.get("facts") or [])
         links = list(bundle.get("links") or [])
         outcomes = list(bundle.get("outcomes") or [])
@@ -10356,6 +10479,13 @@ class MemoryStore:
                         new_id = int(cursor.lastrowid)
                         id_map[source_id] = new_id
                         summary["imported"] += 1
+                        new_facts.append(
+                            (
+                                new_id,
+                                str(record.get("source_session_id") or ""),
+                                rec_scope,
+                            )
+                        )
                         old_superseded = record.get("superseded_by")
                         if old_superseded not in (None, ""):
                             try:
@@ -10604,6 +10734,19 @@ class MemoryStore:
         finally:
             self._lock.release()
 
+        evolution_queued = 0
+        if not dry_run and new_facts:
+            for new_id, source_session_id, fact_scope in new_facts:
+                if enqueue_fact_evolution(
+                    self,
+                    new_id,
+                    config=config_for_evolution,
+                    session_id=source_session_id,
+                    scope_id=fact_scope,
+                ):
+                    evolution_queued += 1
+        summary["evolution_queued"] = evolution_queued
+
         if dry_run:
             summary["staged_conflict"] = len(stage_plan)
         elif stage_plan:
@@ -10708,6 +10851,7 @@ class ReadOnlyStore:
     _table_exists = MemoryStore._table_exists
     schema_version = MemoryStore.schema_version
     database_overview = MemoryStore.database_overview
+    evolution_health = MemoryStore.evolution_health
     scope_stats = MemoryStore.scope_stats
     _fts_identity_counts = MemoryStore._fts_identity_counts
     _fill_scope_facts = MemoryStore._fill_scope_facts

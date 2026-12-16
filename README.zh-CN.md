@@ -294,7 +294,7 @@ TUI 和 trace 输出由带种子数据的演示数据库通过无头方式生成
 | 命令 | 功能 |
 |---|---|
 | `doctor [--json] [--fix] [--fix-orphans]` | 只读诊断；检查外键/孤立 chunk、向量后端与发布元数据。`--fix` 修复权限/校验和/侧表；`--fix-orphans` 显式清理孤立 `event_chunks`。 |
-| `stats [--json]` | 存储/schema 大小、记忆构成、作用域、向量覆盖率、反馈、最常召回事实，以及只读健康不变量。 |
+| `stats [--json]` | 存储/schema 大小、记忆构成、作用域、向量覆盖率、反馈、最常召回事实，以及只读健康不变量；`--json` 包含顶层 `evolution` 计数。 |
 | `compact [--dry-run] [--vacuum] [--json]` | 清理孤立向量、优化 FTS5、checkpoint WAL、`PRAGMA optimize`，可选 `VACUUM`。 |
 | `maintain [--jobs] [--events] [--provenance] [--observations] [--resolve-exact-duplicates] [--stale] [--by ACTOR] [--reason TEXT] [--links-backfill] [--limit N] [--drift-audit] [--dry-run] [--yes] [--json]` | 预览（默认）或执行显式保留/清理：裁剪已完成 job、按时间或上限裁剪事件（保留会话摘要）、清理目标行已被清除的来源引用、重新校验待处理观察的冲突标注（仅清除过期目标）、可选地解析完全重复观察（`--observations --resolve-exact-duplicates`）、以 dry-run 预览或软归档过期事实（`--stale`，跳过 pinned 事实；`--by`/`--reason` 指定审计操作者与原因）、幂等回填仅 FTS 的演化链接，并运行只读版本/schema 漂移审计。`--by`/`--reason` 仅适用于 `--stale` 或 `--observations --resolve-exact-duplicates`。 |
 | `session list\|show\|purge` | 列出/检查归档会话。`purge` 默认只读 dry-run；`--yes` 执行硬删除，`--include-facts` 同时删除来自或引用该会话的事实，`--json` 报告每张受影响表的计数。 |
@@ -367,6 +367,44 @@ hermes local-memory maintain --stale --yes --by operator --reason "quarterly cle
 
 不传 `--stale` 时，`maintain` 的既有行为不变。`--by`/`--reason` 只用于 `--stale`
 或既有的 `--observations --resolve-exact-duplicates`；否则以退出码 2 结束。
+
+### 写入后演化覆盖与可观测性
+
+provider、CLI 与核心层的事实创建/替代写入路径共用同一个后台入队助手
+`core/evolution.py: enqueue_fact_evolution`。它遵循 `proactive_evolution_enabled`
+（默认 `true`），只为活跃、非 pinned 且未被隔离的新事实入队一个 `evolve_fact` 作业，
+保持 payload 为 `{fact_id, source_session_id, scope}`，并保持演化在后台执行：写入路径
+不会在行内生成演化链接，作业处理器仍会跳过 pinned、已退休或已隔离的事实。入队失败只记录
+警告并返回 `False`，已经提交的事实写入不会失败。覆盖范围包括 provider 的 add/update、
+record-outcome、自动捕获、内置 `MEMORY.md` 添加/替换、抽取与 Mem0 决策、批准流程，
+CLI 的 `add`、`record-outcome`、`resolve` 课程提升、`approve`、`import-builtin`、
+`review --merge --yes`、`import`，以及核心层的 outcome、learning、merge 与 import 助手。
+重复项、空操作、dry-run、只读命令、被拒绝/待处理/被隔离观察、已退休的导入事实、pinned
+事实、review keep/coexist、consolidation 矛盾替代（退役较旧事实、保留既有胜者）、
+restore/unsupersede，以及显式
+`maintain --links-backfill` 都不会入队新作业；不会自动回填旧事实的演化。
+`import --json` 与已应用的 `review --merge --yes --json` 结果会附带
+`evolution_queued` 计数。
+
+TUI 写入覆盖推迟到 Phase E：TUI 直接 add/edit 调用 `store.add_fact` 时未传入配置参数，
+因此不会入队演化作业；TUI 的 approve 动作（直接批准或经 Review 批准）经由核心助手以
+默认启用配置入队，暂时无法遵循 TUI 中禁用的配置。
+
+演化健康检查是只读的，不新增 schema 或配置键（schema 仍为 v22）：
+
+```bash
+hermes local-memory stats --json    # 顶层 evolution
+hermes local-memory health --json   # evolution + job_health.evolve_fact
+```
+
+`evolution` 包含 `jobs`（`evolve_fact` 的 `{queued, running, done, failed}`）、
+`links_by_relation`（活跃 `origin="evolution"` 链接按关系计数，始终包含 `related`、
+`refines`、`supports`、`mitigates`）、`facts_with_history`
+（`fact_history.action="evolve"` 的去重事实 id 数）、`latest_at`（历史记录与已完成
+`done` 作业时间戳中的最新值；没有则为 `null`），以及 `latest_history_at` /
+`latest_job_finished_at`。`local_memory_stats`（向后兼容处理器）与可选的
+`local_memory_health` operator 工具也包含 `evolution`，`local_memory_stats` 还包含
+`job_health.evolve_fact`。既有键和人类可读输出保持不变。
 
 ## 删除会话
 

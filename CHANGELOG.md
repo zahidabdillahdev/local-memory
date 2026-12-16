@@ -6,6 +6,62 @@ independent of the package version and is called out explicitly.
 
 ## [Unreleased]
 
+### Evolution coverage and observability
+
+- Added a shared post-write enqueue helper,
+  `core/evolution.py: enqueue_fact_evolution(store, fact_id, *, config=None,
+  session_id="", scope_id="")`. It checks `proactive_evolution_enabled`
+  (default `true`), queues one `evolve_fact` job only for active, non-pinned,
+  non-quarantined facts, preserves the payload
+  `{fact_id, source_session_id, scope}`, and logs a warning and returns `False`
+  if enqueueing fails so the already-committed fact write never fails.
+  Evolution remains background-only: writes do not generate evolution links
+  inline, and the job handler's `evolve_fact_links` still skips pinned, retired,
+  and quarantined facts.
+- All provider, CLI, and core fact-create and supersede paths now queue one
+  `evolve_fact` job per new active fact: provider `_store_fact_with_conflict`
+  (agent add, record outcome, auto-capture, built-in `MEMORY.md` add),
+  `_tool_update`, and `on_memory_write` replace; CLI `add`, `record-outcome`,
+  `resolve` lesson promotion, `approve` (single and `--all`),
+  `import-builtin`, `review --merge --yes`, and `import`;
+  `store.record_outcome`, `store.promote_session_learning`,
+  `core.extraction.ObservationResolver`/`approve_observation`,
+  `core.resolution.apply_mem0_decisions` ADD/UPDATE,
+  `core.builtin_import.import_builtin_memories`,
+  `store.merge_pending_observation`, and `store.import_bundle` /
+  `core.portability.import_export`. `store.add_fact` gained an internal optional
+  `evolution_config` keyword; production callers pass their config, while
+  direct `store.add_fact` calls without it remain opt-in (no job). TUI wiring
+  is deferred to Phase E: direct TUI add/edit actions call `store.add_fact`
+  without a config and enqueue nothing, while TUI approve actions (direct or
+  via Review) route through the core helpers, enqueue with the default enabled
+  config, and cannot yet honor a disabled TUI config; the TUI Health tab does
+  not render evolution counters yet.
+- Duplicates, no-ops, dry-runs, read-only commands, rejected/pending/
+  quarantined observations, already-retired imports or facts, and pinned facts
+  enqueue zero jobs. Review conflict `keep`/`coexist`, consolidation
+  contradiction supersedes (retiring an older fact in favor of the existing
+  winner), `restore`, `unsupersede`, and explicit `maintain --links-backfill` do
+  not enqueue new jobs; there is no automatic backfill of older facts. Import
+  summaries (`import --json`) and applied `review --merge --yes --json` results
+  include an `evolution_queued` count.
+- Added read-only evolution observability with no schema change (stays v22) and
+  no new config keys. `store.evolution_health()` returns `jobs`
+  (`{queued, running, done, failed}` for `kind="evolve_fact"`),
+  `links_by_relation` (active `origin="evolution"` links by relation, with
+  `related`/`refines`/`supports`/`mitigates` always present),
+  `facts_with_history` (distinct fact ids with `fact_history.action="evolve"`,
+  including explicit backfill), `latest_at` (latest history or finished `done`
+  job timestamp; `null` when none), plus `latest_history_at` and
+  `latest_job_finished_at`. `stats()` and `database_overview()` add top-level
+  `evolution`; `job_health()` adds nested
+  `evolve_fact: {queued, running, done, failed}` while keeping its existing
+  keys. CLI `stats --json` and `health --json` expose `evolution` (plus
+  `job_health.evolve_fact` in `health --json`), `status --json` inherits it via
+  `store.stats()`, and the backward-compatible `local_memory_stats` handler
+  plus the opt-in `local_memory_health` operator tool include `evolution`.
+  Existing JSON keys and human output are unchanged.
+
 ### Stale fact lifecycle
 
 - Dream, review, and `maintain --stale` now share one deterministic stale
