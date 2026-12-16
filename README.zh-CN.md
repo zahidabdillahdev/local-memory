@@ -12,7 +12,7 @@
   Hermes Agent 的本地优先持久记忆 · 仅一个 SQLite 文件，本地优先存储，可选 LLM 功能
 </p>
 <p align="center">
-  <img src="https://img.shields.io/badge/RELEASE-V1.2.0-fabd2f?style=for-the-badge&labelColor=282828" alt="Release v1.2.0" />
+  <img src="https://img.shields.io/badge/RELEASE-V1.3.0-fabd2f?style=for-the-badge&labelColor=282828" alt="Release v1.3.0" />
   <img src="https://img.shields.io/badge/PYTHON-3.10%2B-d5c4a1?style=for-the-badge&labelColor=282828" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/STORAGE-SQLITE-504945?style=for-the-badge&labelColor=282828" alt="SQLite" />
   <img src="https://img.shields.io/badge/LICENSE-MIT-d5c4a1?style=for-the-badge&labelColor=282828" alt="MIT License" />
@@ -29,32 +29,31 @@
   <a href="#隐私安全与披露">安全</a>
 </p>
 
-**100% 免费开源（MIT）—— 不锁定云端、无配额、无遥测。**
+**免费开源（MIT）。没有云端锁定，也没有配额和遥测。**
 
 `local-memory` 是 [Hermes Agent](https://github.com/NousResearch/hermes-agent)
 的本地优先持久记忆插件。仅一个 SQLite 文件即可保存持久事实、脱敏后的会话轮次、
-会话摘要、可选向量、图谱边和检索反馈。召回路径确定、可审计，并且在热路径上
-完全不调用 LLM —— 本地存储不需要云账号、向量数据库、后台守护进程或模型下载；
-可选的冷路径 LLM 功能仅在启用时使用配置好的 Hermes 模型提供商（见下方披露）。
+会话摘要、可选向量、图谱边和检索反馈。召回路径确定且可审计，热路径上不调用 LLM。
+本地存储不需要云账号、向量数据库、后台守护进程或模型下载；可选的冷路径 LLM
+功能只在启用时使用配置好的 Hermes 模型提供商（见下方披露）。
 
-它面向希望让 Agent 记住信息、但不愿把记忆交给厂商的用户：所有数据都是你拥有的
-文件，每个结果都可追踪，每次写入都会经过重复、冲突和隔离检查。
+它面向希望让 Agent 记住信息、又不想把记忆交给厂商的用户。你拥有这个文件，每个
+结果都可以追溯，每次写入都会经过重复、冲突和隔离检查。
 
-- **默认 7 个 Agent 工具** —— 搜索、添加、更新、删除、结果反馈、会话、事件；不膨胀工具
-  schema，也不额外占用上下文。
-- **冷启动 <100 ms** —— 在本代码库实测：全新进程召回约 88 ms，`doctor` 约 61 ms；默认 FTS5
-  路径不会导入 `torch`、`numpy`、`rich` 或 `textual`；只有在启用语义召回做向量打分时，
+- **默认 7 个 Agent 工具**：搜索、添加、更新、删除、结果反馈、会话、事件。默认工具面保持在 7 个。
+- **冷启动 <100 ms**：在本代码库实测，全新进程召回约 88 ms，`doctor` 约 61 ms；默认 FTS5
+  路径不会导入 `torch`、`numpy`、`rich` 或 `textual`，只有在启用语义召回做向量打分时，
   NumPy 才会按需加载。
-- **轻量默认安装** —— 基础安装只声明 `textual`、`rich` 和 `numpy`；PyTorch、Transformers、
+- **轻量默认安装**：基础安装只声明 `textual`、`rich` 和 `numpy`；PyTorch、Transformers、
   Sentence-Transformers 通过可选 `local-embeddings` extra 安装，因此仅 FTS5 或 BYOK 安装
   不会下载本地向量栈。
-- **默认可检查** —— `trace`、`preview`、`quality`、`stats` 与 7 标签页 TUI 展示检索通道、分数、
+- **设计上可检查**：`trace`、`preview`、`quality`、`stats` 与 7 标签页 TUI 展示检索通道、分数、
   过滤条件、冲突和健康状态。
-- **可移植** —— JSONL/Markdown 导出与幂等导入，适合 Git 和 dotfiles 同步。
+- **可移植**：JSONL/Markdown 导出与幂等导入，适合 Git 和 dotfiles 同步。
 
 ## 使用 AI Agent 安装？
 
-把 Agent 指向机器可读的安装说明 —— 其中包含模式选择、确切的非交互命令、验证流程、
+把 Agent 指向机器可读的安装说明。其中包含模式选择、确切的非交互命令、验证流程、
 `doctor` 输出排查树以及 Agent 安全规则。可直接复制以下提示词：
 
 > 阅读
@@ -62,9 +61,9 @@
 > 并按照说明为我的 Hermes Agent 安装、配置并验证 local-memory。除非我明确要求语义召回，
 > 否则优先使用零下载的 FTS5 模式。
 
-- [llms.txt](llms.txt) —— Agent 安装指导：模式、命令、验证、排错与安全。
-- [CONTRIBUTING.md](CONTRIBUTING.md) —— 仓库不变量及编码 Agent 所需命令。
-- [docs/RECIPES.md](docs/RECIPES.md) —— 离线 FTS5、Ollama、BYOK 云服务、子 Agent/定时任务
+- [llms.txt](llms.txt)：Agent 安装指导，涵盖模式、命令、验证、排错与安全。
+- [CONTRIBUTING.md](CONTRIBUTING.md)：仓库不变量及编码 Agent 所需命令。
+- [docs/RECIPES.md](docs/RECIPES.md)：离线 FTS5、Ollama、BYOK 云服务、子 Agent/定时任务
   隔离和 Git/dotfiles 同步的可复制配方。
 
 ## 快速安装（Hermes 用户）
@@ -277,7 +276,7 @@ BytePlus ModelArk 路径仍可通过同一套 setup/config 接口使用，但不
 `hermes local-memory promote-scope <fact-id> --to global`（或 `project:<slug>`）提升有用
 的作用域事实；来源信息保留在 `fact_history` 中。
 
-## 默认可检查
+## 设计上可检查
 
 TUI 和 trace 输出由带种子数据的演示数据库通过无头方式生成，使用真实组件与渲染路径。
 
@@ -300,10 +299,10 @@ TUI 和 trace 输出由带种子数据的演示数据库通过无头方式生成
 | `session list\|show\|purge` | 列出/检查归档会话。`purge` 默认只读 dry-run；`--yes` 执行硬删除，`--include-facts` 同时删除来自或引用该会话的事实，`--json` 报告每张受影响表的计数。 |
 | `trace <query> [--json]` | 各通道分数、过滤决策、回退/embedding 状态。 |
 | `preview [query] [--scope SCOPE] [--budget CHARS] [--session ID] [--historical] [--json] [--raw]` | 只读、按终端宽度换行的下一轮精确 prefetch 预览，含分区预算条、历史门、活动/退休计数、排除与省略原因。空查询预览基线 Profile + Pinned；`--raw` 输出发送给 LLM 的逐字块。 |
-| `quality [--json]` | 召回质量指标、反馈计数、回退率、冲突。 |
-| `review [--json]` | 只读 Review Center 队列：待处理观察/课程、冲突对、有害反馈和过期事实。 |
+| `quality [--json]` | 召回质量指标、当前模式的采样/延迟/冷热指标、历史回退率、反馈计数、事实层面的未结冲突，以及待处理观察冲突。 |
+| `review [--limit N] [--facts-limit N] [--max-pairs N] [--json]` | 只读 Review Center 队列：带确定性 triage 分组的待处理观察/学习项、冲突对、有害反馈和过期事实。`--limit` 最多 5000 条（默认 60），`--facts-limit` 最多 2000；冲突对审计有自动上限，也可用 `--max-pairs` 显式截断。`--merge ITEM_ID --text-file PATH` 预览（默认）或配合 `--yes` 原子地把待处理观察合并成一个新事实并替代其目标；操作者记为 `cli-review`。 |
 | `backup [--force] [--list] [--verify [FILE]] [--restore FILE] [--to PATH\|--replace] [--dry-run] [--yes]` | 创建、列出、校验或恢复经校验的 SQLite 备份。恢复默认是 dry-run；`--replace` 需要 `--yes` 且会先生成经校验的安全备份。 |
-| `search <query> [--json]` | 支持作用域、时间过滤和证据元数据的混合搜索。 |
+| `search <query> [--related N] [--json]` | 支持作用域、时间过滤和证据元数据的混合搜索。`--related N` 为每条命中附加 0 到 5 条受限的关联事实（可选；默认 0）。 |
 | `export [--format jsonl\|markdown] [--output PATH] [--redact-secrets] [--redact-pii]` | 确定性的 0600 导出，适合 Git/dotfiles 同步。`--redact-pii` 只在导出输出和日志中掩码个人标识，绝不改写数据库。 |
 | `import PATH [--dry-run] [--conflict-policy POLICY]` | 幂等 JSONL 导入，冲突策略显式可控（`skip`、`stage`、`overwrite`；默认 `stage`）。 |
 | `tui` | 7 标签页终端界面：Review、Facts、Sessions、Pending、Health、Trash、Context Preview。 |
@@ -319,6 +318,46 @@ TUI 打开时位于 Facts，共有 7 个编号标签页：`1` Review、`2` Facts
 元数据与完全重复目标，Health 标签页包含后台演化作业、链接、历史与最新活动的
 `Evolution` 区块。Review 与 Pending 标签页保留显式 200 行渲染上限；更大队列请使用
 CLI `review --limit N`。
+
+### Review 队列完整性与完全重复清理
+
+`hermes local-memory review --limit N` 最多返回 5000 条队列项（默认 60）。例如队列里有
+235 条待处理观察时，使用 `--limit 500` 可以完整返回。`--facts-limit` 仍以 2000 为上限，
+冲突对审计保留自动上限，也可以用 `--max-pairs` 显式截断。`review --json` 增加顶层
+`limits` 区块（`item_limit`、`requested_item_limit`、`item_limit_capped`、
+`max_item_limit`、`facts_limit`、`requested_facts_limit`、`max_facts_limit`、
+`facts_limit_capped`），`coverage.partial` 继续报告任何未完成的扫描或呈现，人类可读
+输出会在请求的上限被截断时给出提示。TUI 仍保留显式的 200 行渲染上限。
+
+Review 输出包含由 `revalidate_observation_conflicts` 得出的确定性 `triage` 分组：
+`stale_annotation`、`exact_duplicate`、`annotated_conflict_candidate` 和
+`unannotated_pending_observation`。分组遵守 peer/workspace/scope 过滤，并划分扫描到的
+每条待处理观察；未标注观察如果规范化文本与自身边界内的活跃事实完全一致，就属于完全
+重复。过期标注与完全重复的重叠会记在 `overlap` 中，完全重复清理资格也包含这部分重叠。
+待处理观察项会带上 `triage_group`、`classification`、`cleanup_eligible` 与
+`duplicate_fact_id`，如果存在完全重复，人类可读输出会打印 triage 行和清理提示。候选
+triage 最多扫描最新的 5000 条观察，达到上限时会报告 `partial`；Review 的条目上限和
+清理资格分别报告。
+
+完全重复的观察可以通过显式选择性清理来解析：
+
+```bash
+hermes local-memory maintain --observations --resolve-exact-duplicates --dry-run
+hermes local-memory maintain --observations --resolve-exact-duplicates --yes \
+  --by operator --reason "cleaned duplicate candidates"
+```
+
+默认是 dry-run，只有 `--yes` 才会修改，且 `--dry-run` 优先于 `--yes`；使用
+`--resolve-exact-duplicates` 时必须同时指定 `--observations`，否则以退出码 2 结束。
+执行时只解析观察自身 peer/workspace/scope 边界内、规范化文本与活跃事实完全一致的候选：
+状态变为 `resolved`，`resolved_fact_id` 指向该活跃事实，`resolved_by`、
+`resolution_reason` 与 `resolved_at` 记录操作者（默认 `cli-maintain`）和原因（自定义
+`--reason` 会与追加的活跃事实 id 一起保留，形式为
+`exact duplicate of active fact #<id>`）。它不会创建、替代、修改或删除事实，不会批准
+或拒绝观察，不会写入冲突解决记录，并会清除已解析重复项上的冲突标注。既有的过期标注
+清理行为保持不变：不带新标志的 `maintain --observations --yes` 仍只清理过期标注；同时
+请求两者时，两套清理会一起运行。observations 动作会报告 `duplicate_cleanup` 与
+`resolved_duplicates`，人类可读输出显示符合条件数、已解析数和操作者。
 
 ### 过期事实生命周期
 
@@ -336,8 +375,8 @@ hermes local-memory maintain --stale --dry-run
 hermes local-memory maintain --stale --dry-run --json
 ```
 
-每次扫描最多 5000 条活跃事实（按 id 从小到大），并如实报告 `facts_scanned`、
-`facts_total` 与 `partial`，不会静默截断。符合条件的活跃事实会列出短原因（从未被召回、
+每次扫描最多 5000 条活跃事实（按 id 从小到大），并明确报告 `facts_scanned`、
+`facts_total` 与 `partial`；如果扫描受限，`partial` 会把它标出来。符合条件的活跃事实会列出短原因（从未被召回、
 年龄、importance）；人类可读输出包含扫描覆盖、符合条件与已归档数量、跳过原因计数
 （可读标签）、pinned 事实 id、逐条符合条件事实，以及 `partial` 标记；dry-run 以
 标准 `dry run` 页脚结束。其余事实通过
@@ -380,7 +419,7 @@ provider、CLI 与核心层的事实创建/替代写入路径共用同一个后�
 不会在行内生成演化链接，作业处理器仍会跳过 pinned、已退休或已隔离的事实。入队失败只记录
 警告并返回 `False`，已经提交的事实写入不会失败。覆盖范围包括 provider 的 add/update、
 record-outcome、自动捕获、内置 `MEMORY.md` 添加/替换、抽取与 Mem0 决策、批准流程，
-CLI 的 `add`、`record-outcome`、`resolve` 课程提升、`approve`、`import-builtin`、
+CLI 的 `add`、`record-outcome`、`resolve` 学习提升、`approve`、`import-builtin`、
 `review --merge --yes`、`import`，以及核心层的 outcome、learning、merge 与 import 助手。
 重复项、空操作、dry-run、只读命令、被拒绝/待处理/被隔离观察、已退休的导入事实、pinned
 事实、review keep/coexist、consolidation 矛盾替代（退役较旧事实、保留既有胜者）、
@@ -389,16 +428,12 @@ restore/unsupersede，以及显式
 `import --json` 与已应用的 `review --merge --yes --json` 结果会附带
 `evolution_queued` 计数。
 
-TUI 以 `MemoryTUI.config` 作为演化配置来源：直接 add/edit、smoke 助手、观察批准、
-课程提升与 Review 动作都会把该配置传给 `store.add_fact` 或共享助手，因此
-`proactive_evolution_enabled: false` 不会入队，启用/默认配置则为每个新活跃事实入队一个
-作业。`MemoryTUIApp` 将运行配置与 `config_path` 传入 `MemoryTUI` 并保持两者一致；
-pinned 事实仍会被跳过。TUI 的 Review 详情面板在存在时显示 `triage_group` 与
-`classification`，并在 `duplicate_fact_id` 存在时显示 `exact duplicate of fact #<id>`，
-同时保留队列的 actions 行、既有按键、空/部分覆盖状态以及 200 行上限。Health 详情面板
-新增紧凑的 `Evolution` 区块，展示 `evolve_fact` 作业（queued/running/done/failed）、
-链接总数与按关系计数、`facts_with_history` 及最新时间戳；缺失键显示为 `-`，既有健康
-行与缓存行为保持不变。
+TUI 中的 `proactive_evolution_enabled` 控制添加、编辑、批准观察、会话学习提升和 Review
+操作。使用默认值或 `true` 时，每个新的活跃事实入队一个演化作业；设为 `false` 时不会
+入队。pinned 事实始终跳过。Review 详情面板在存在时显示 triage 元数据与完全重复目标；
+Health 面板新增 `Evolution` 区块，展示 `evolve_fact` 作业计数、链接总数、
+`facts_with_history` 和最新时间戳，缺失值显示为 `-`。原有 Review 操作、按键、空/部分
+覆盖状态、健康行、缓存行为与 200 行上限保持不变。
 
 演化健康检查是只读的，不新增 schema 或配置键（schema 仍为 v22）：
 
@@ -461,11 +496,12 @@ Hermes Desktop 生命周期守卫等宿主会扫描命令和引用脚本中的�
 
 `hermes local-memory stats` 在 JSON 和人类可读输出中包含快速、只读的 `health` 段：
 
-- `orphaned_embeddings` —— 所属事实已不存在的向量行（由 `compact` 修复）。
-- `dangling_links` —— 指向缺失或非活跃事实的活跃图谱边。
-- `duplicate_active_facts` —— 同一作用域内规范化文本完全相同的活跃事实。
-- `fts_row_mismatch` —— 事实行数与 FTS5 索引文档数的差值。
-- `healthy` —— 仅当以上四项全部为 0 时为 true。
+- `orphaned_embeddings`：所属事实已不存在的向量行（由 `compact` 修复）。
+- `dangling_links`：指向缺失或非活跃事实的活跃图谱边。
+- `duplicate_active_facts`：同一作用域内规范化文本完全相同的活跃事实。
+- `fts_row_mismatch`：事实行数与 FTS5 索引文档数的差值。
+- `dangling_source_events`、`dangling_observation_facts`、`dangling_observation_events`：目标事件/事实已被清除的来源引用；可用 `maintain --provenance --dry-run` 预览清理。
+- `healthy`：以上全部计数都为 0 时才为 true。
 
 ## 安全与性能保证
 
@@ -476,8 +512,7 @@ Hermes Desktop 生命周期守卫等宿主会扫描命令和引用脚本中的�
 - **默认 7 个 Agent 工具：** 不新增默认 LLM 工具或上下文开销；运维能力留在 CLI/TUI。
 - **轻量导入：** 插件、记忆或状态路径不导入重型 ML/TUI 库，默认 FTS5 召回路径同样不导入；
   只有人类可读的 Rich CLI 渲染会延迟加载 Rich，NumPy 只在语义召回做向量打分时加载。
-- **冷启动 <100 ms：** 近期 QC 在本代码库实测 —— 全新进程召回约 88 ms、`doctor`
-  约 61 ms；单 SQLite 文件，无守护进程。
+- **冷启动 <100 ms：** 近期 QC 在本代码库实测，全新进程召回约 88 ms，`doctor` 约 61 ms；单 SQLite 文件，无守护进程。
 - **可移植：** 提交文件中不包含厂商身份、绝对路径或基准数据。
 
 ## 隐私、安全与披露
@@ -505,4 +540,4 @@ Hermes Desktop 生命周期守卫等宿主会扫描命令和引用脚本中的�
 
 ## 许可证
 
-MIT —— 见 [LICENSE](LICENSE)。`local-memory` 100% 免费开源，不需要账号、配额或强制云依赖。
+MIT。见 [LICENSE](LICENSE)。`local-memory` 免费开源，不需要账号、配额或强制云依赖。
