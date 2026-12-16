@@ -12,7 +12,7 @@
   Local-first persistent memory for Hermes Agent · One SQLite file, local-first storage, optional LLM features
 </p>
 <p align="center">
-  <img src="https://img.shields.io/badge/RELEASE-V1.2.0-fabd2f?style=for-the-badge&labelColor=282828" alt="Release v1.2.0" />
+  <img src="https://img.shields.io/badge/RELEASE-V1.3.0-fabd2f?style=for-the-badge&labelColor=282828" alt="Release v1.3.0" />
   <img src="https://img.shields.io/badge/PYTHON-3.10%2B-d5c4a1?style=for-the-badge&labelColor=282828" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/STORAGE-SQLITE-504945?style=for-the-badge&labelColor=282828" alt="SQLite" />
   <img src="https://img.shields.io/badge/LICENSE-MIT-d5c4a1?style=for-the-badge&labelColor=282828" alt="MIT License" />
@@ -30,7 +30,7 @@
   <a href="#privacy-security--disclosure">Security</a>
 </p>
 
-**100% Free & Open Source (MIT) — No Cloud Lock-in, No Quotas, No Telemetry.**
+**Free and open source (MIT). No cloud lock-in, quotas, or telemetry.**
 
 `local-memory` is a local-first persistent memory provider for
 [Hermes Agent](https://github.com/NousResearch/hermes-agent). One SQLite file
@@ -41,18 +41,18 @@ database, no daemon, and no model download; optional cold-path LLM features use
 the configured Hermes model provider only when enabled (see the disclosure below).
 
 It is built for people who want their agent to remember without handing memory
-to a vendor: everything is a file you own, every result is traceable, and every
-write goes through duplicate/conflict/quarantine checks.
+to a vendor. You own the file, every result is traceable, and every write goes
+through duplicate, conflict, and quarantine checks.
 
-- **7 default agent tools** — search, add, update, forget, outcomes, sessions, events. No tool-schema bloat.
-- **<100 ms cold start** — measured on this codebase: ~88 ms for a recall in a fresh process, ~61 ms for `doctor`; the default FTS5 path loads no `torch`, `numpy`, `rich`, or `textual`, and NumPy is imported lazily only for vector scoring when semantic recall is enabled.
-- **Lightweight default install** — the base install declares only `textual`, `rich`, and `numpy`; PyTorch, Transformers, and Sentence-Transformers are opt-in through the `local-embeddings` extra, so FTS5-only and BYOK installs never download the local embedding stack.
-- **Inspectable by design** — `trace`, `preview`, `quality`, `stats`, the `review` queue, and the 7-tab TUI expose channels, scores, gates, conflicts, and health; `preview` shows the exact next-turn block with section budgets and exclusions.
-- **Portable** — JSONL/Markdown export and idempotent import for Git and dotfiles sync.
+- **7 default agent tools**: search, add, update, forget, outcomes, sessions, events.
+- **<100 ms cold start**: measured on this codebase at about 88 ms for a recall in a fresh process and 61 ms for `doctor`; the default FTS5 path loads no `torch`, `numpy`, `rich`, or `textual`, and NumPy is imported lazily only for vector scoring when semantic recall is enabled.
+- **Lightweight default install**: the base install declares only `textual`, `rich`, and `numpy`; PyTorch, Transformers, and Sentence-Transformers are opt-in through the `local-embeddings` extra, so FTS5-only and BYOK installs never download the local embedding stack.
+- **Inspectable by design**: `trace`, `preview`, `quality`, `stats`, the `review` queue, and the 7-tab TUI expose channels, scores, gates, conflicts, and health; `preview` shows the exact next-turn block with section budgets and exclusions.
+- **Portable**: JSONL/Markdown export and idempotent import for Git and dotfiles sync.
 
 ## Using an AI Agent?
 
-Point your agent at the machine-readable onboarding file — it covers mode
+Point your agent at the machine-readable onboarding file. It covers mode
 selection, exact non-interactive commands, verification, a troubleshooting tree
 for `doctor` output, and agent safety rules. Copy-paste prompt:
 
@@ -62,9 +62,9 @@ for `doctor` output, and agent safety rules. Copy-paste prompt:
 > Agent. Prefer the zero-download FTS5 mode unless I explicitly ask for
 > semantic recall.
 
-- [llms.txt](llms.txt) — agent onboarding: modes, commands, verification, troubleshooting, safety.
-- [CONTRIBUTING.md](CONTRIBUTING.md) - repository invariants and required commands for changing the repo.
-- [docs/RECIPES.md](docs/RECIPES.md) — copy-paste recipes for offline FTS5, Ollama, BYOK cloud, subagent/cron isolation, and Git/dotfiles sync.
+- [llms.txt](llms.txt): agent onboarding, modes, commands, verification, troubleshooting, safety.
+- [CONTRIBUTING.md](CONTRIBUTING.md): repository invariants and required commands for changing the repo.
+- [docs/RECIPES.md](docs/RECIPES.md): copy-paste recipes for offline FTS5, Ollama, BYOK cloud, subagent/cron isolation, and Git/dotfiles sync.
 
 ## Quick Install (Hermes Users)
 
@@ -89,10 +89,9 @@ home where the first-run database does not exist yet, or when a configured local
 embedding cache has no importable backend) with **0 failures**. A mode switch
 never rewrites your facts; only new embeddings use a new backend.
 
-The default install is intentionally lightweight: Hermes installs only the
-plugin's base dependencies (`textual`, `rich`, and `numpy`). Local Hugging Face
-embeddings are an optional extra and are not downloaded unless you explicitly
-opt in.
+The default install stays lightweight: Hermes installs only the plugin's base
+dependencies (`textual`, `rich`, and `numpy`). Local Hugging Face embeddings are
+an optional extra and are not downloaded unless you explicitly opt in.
 
 ### Optional: semantic recall with your own key (BYOK)
 
@@ -332,13 +331,13 @@ provenance stays in `fact_history`.
 ### Related links on explicit search
 
 Explicit search can attach a bounded set of linked facts without changing the
-default payload. Pass `related_limit` (0–5; default 0) to the
+default payload. Pass `related_limit` (0 to 5; default 0) to the
 `local_memory_search` tool or `--related N` to `hermes local-memory search`.
 Each hit may include up to N `related` entries with `direction`
 (`outgoing`/`incoming`), `relation`, the neighbor's `id`, and a short `text`
 snippet. Links stay within same-owner, same-scope visibility and respect active
 link and temporal filters. The default `0` omits the field entirely, values are
-clamped to 0–5, and automatic prefetch never injects related links.
+clamped to 0 to 5, and automatic prefetch never injects related links.
 
 ### Count-or-time maintenance triggers
 
@@ -390,9 +389,8 @@ persist the same metrics in `StageReport` details and
 ### Review queue completeness and exact-duplicate cleanup
 
 `hermes local-memory review --limit N` returns up to 5000 queue items (default
-60). The old silent 200-item clamp is gone, so a queue such as 235 pending
-observations is returned whole at `--limit 500`. `--facts-limit` still caps at
-2000 and conflict pair auditing keeps its automatic cap; an explicit
+60). A queue with 235 pending observations is returned in full at
+`--limit 500`. `--facts-limit` still caps at 2000 and conflict pair auditing keeps its automatic cap; an explicit
 `--max-pairs` still truncates. `review --json` adds a top-level `limits` block
 (`item_limit`, `requested_item_limit`, `item_limit_capped`, `max_item_limit`,
 `facts_limit`, `requested_facts_limit`, `max_facts_limit`,
@@ -458,8 +456,8 @@ hermes local-memory maintain --stale --dry-run --json
 ```
 
 Each pass scans up to 5000 active facts (lowest ids first) and reports
-`facts_scanned`, `facts_total`, and `partial` truthfully instead of truncating
-silently. Eligible facts are listed with a short reason (never recalled, age,
+`facts_scanned`, `facts_total`, and `partial` so any bounded scan is visible.
+Eligible facts are listed with a short reason (never recalled, age,
 importance), and the human output prints scan coverage, eligible and archived
 counts, skip counts with readable labels, pinned ids, one line per eligible
 fact, and a `partial` marker when the scan is bounded; dry runs end with the
@@ -523,20 +521,15 @@ restore/unsupersede, and `maintain --links-backfill` queue no new jobs; there is
 no automatic backfill of older facts. `import --json` summaries and applied
 `review --merge --yes --json` results include an `evolution_queued` count.
 
-The TUI uses `MemoryTUI.config` as its evolution config source: direct add/edit,
-the smoke helper, observation approval, session-learning promotion, and Review
-actions pass it to `store.add_fact` or the shared helpers, so
-`proactive_evolution_enabled: false` queues nothing and enabled/default config
-queues one job per new active fact. `MemoryTUIApp` forwards its runtime config
-and `config_path` into `MemoryTUI` and keeps both views aligned; pinned facts
-remain skipped. In the TUI, the Review detail pane shows `triage_group` and
-`classification` when present plus `exact duplicate of fact #<id>` when
-`duplicate_fact_id` exists, keeping the queue actions line, existing
-keybindings, empty/partial states, and the 200-row cap. The Health detail pane
-adds a compact `Evolution` section with `evolve_fact` jobs
-(queued/running/done/failed), link total and per-relation counts,
-`facts_with_history`, and the latest timestamp; missing keys render as `-`,
-and existing health lines and cache behavior are unchanged.
+In the TUI, `proactive_evolution_enabled` governs add, edit, observation
+approval, session-learning promotion, and Review actions. With the default or
+`true`, each new active fact queues one evolution job; with `false`, no jobs are
+queued. Pinned facts are always skipped. The Review detail pane shows triage
+metadata and exact-duplicate targets when present. The Health detail pane adds
+an `Evolution` section with `evolve_fact` job counts, link totals,
+`facts_with_history`, and the latest timestamp; missing values render as `-`.
+Existing review actions, keybindings, empty and partial states, health lines,
+cache behavior, and the 200-row Review cap are unchanged.
 
 Evolution health is read-only and adds no schema or config changes (schema
 stays v22):
@@ -588,7 +581,7 @@ using the real widgets and rendering paths.
 | `quality [--json]` | Recall quality metrics, current-mode sample/latency/cold-warm metrics, historical fallback rate, feedback counts, fact-level open conflicts, and pending observation conflicts. |
 | `review [--limit N] [--facts-limit N] [--max-pairs N] [--json]` | Read-only Review Center queue: pending observations/lessons with deterministic triage groups, conflict pairs, harmful feedback, and stale facts. `--limit` accepts up to 5000 queue items (default 60); `--facts-limit` caps at 2000; conflict pair auditing keeps its automatic cap unless `--max-pairs` is given. `--merge ITEM_ID --text-file PATH` previews (default) or, with `--yes`, atomically merges a pending observation into one new fact that supersedes its target; actor `cli-review`. |
 | `backup [--force] [--list] [--verify [FILE]] [--restore FILE] [--to PATH\|--replace] [--dry-run] [--yes]` | Create, list, verify, or restore a checksum-verified SQLite backup. Restore is a dry run by default; `--replace` needs `--yes` and a verified pre-restore safety backup. |
-| `search <query> [--related N] [--json]` | FTS5 lexical search, plus semantic recall when enabled, with scopes, temporal filters, and evidence metadata. `--related N` attaches 0–5 bounded linked facts per hit (opt-in; default 0). |
+| `search <query> [--related N] [--json]` | FTS5 lexical search, plus semantic recall when enabled, with scopes, temporal filters, and evidence metadata. `--related N` attaches 0 to 5 bounded linked facts per hit (opt-in; default 0). |
 | `export [--format jsonl\|markdown] [--output PATH] [--redact-secrets] [--redact-pii]` | Deterministic 0600 export for Git/dotfiles sync. `--redact-pii` masks personal identifiers in export output and logs only, never in the database. |
 | `import PATH [--dry-run] [--conflict-policy POLICY]` | Idempotent JSONL import with explicit conflict policy (`skip`, `stage`, `overwrite`; default `stage`). |
 | `tui` | 7-tab terminal UI: Review, Facts, Sessions, Pending, Health, Trash, Context Preview. |
@@ -666,12 +659,12 @@ active profile, defaults to dry-run, and keeps the operation auditable.
 `hermes local-memory stats` includes a fast, read-only `health` section in
 JSON and human output:
 
-- `orphaned_embeddings` — embedding rows whose fact no longer exists (fixed by `compact`).
-- `dangling_links` — active graph links pointing at missing or inactive facts.
-- `duplicate_active_facts` — exact normalized-text duplicates in the same scope.
-- `fts_row_mismatch` — difference between fact rows and the FTS5 indexed-document count.
-- `dangling_source_events`, `dangling_observation_facts`, `dangling_observation_events` — provenance references whose target event/fact was purged; preview cleanup with `maintain --provenance --dry-run`.
-- `healthy` — true only when all counts above are zero.
+- `orphaned_embeddings`: embedding rows whose fact no longer exists (fixed by `compact`).
+- `dangling_links`: active graph links pointing at missing or inactive facts.
+- `duplicate_active_facts`: exact normalized-text duplicates in the same scope.
+- `fts_row_mismatch`: difference between fact rows and the FTS5 indexed-document count.
+- `dangling_source_events`, `dangling_observation_facts`, `dangling_observation_events`: provenance references whose target event/fact was purged; preview cleanup with `maintain --provenance --dry-run`.
+- `healthy`: true only when all counts above are zero.
 
 ## Security & performance guarantees
 
@@ -679,9 +672,9 @@ JSON and human output:
 - **Zero telemetry:** no analytics, remote config, accounts, or phone-home behavior.
 - **Zero-LLM hot path:** recall makes no LLM calls and no network calls beyond an explicitly configured embedding endpoint.
 - **Optional LLM cold path:** session summaries use the configured Hermes model provider by default (`session_summary_llm: true`); LLM extraction is off by default (`llm_extraction: false`). Set both to `false` for no LLM calls.
-- **Seven default agent tools:** no new default LLM tools or context bloat; operator features stay in the CLI/TUI. Opt-in `expose_operator_tools` adds explain/improve/feedback plus read-only health and review state.
+- **Seven default agent tools:** the default tool surface stays at seven; operator features stay in the CLI/TUI. Opt-in `expose_operator_tools` adds explain/improve/feedback plus read-only health and review state.
 - **Lightweight imports:** no heavy ML/TUI imports on plugin, remember, or status paths, and the default FTS5 recall path stays free of them; Rich is lazy-loaded only for human-rich CLI rendering, and NumPy loads only when semantic recall scores vectors.
-- **<100 ms cold start:** measured on this codebase during recent QC — ~88 ms recall, ~61 ms doctor in fresh processes; single SQLite file and no daemon.
+- **<100 ms cold start:** measured on this codebase during recent QC: about 88 ms for recall and 61 ms for `doctor` in fresh processes; single SQLite file and no daemon.
 - **Portable:** no vendor identity, absolute paths, or benchmark data in committed files.
 - **Quiet writes:** cron runs, scheduled heartbeats, and gateway notification turns are skipped; oversized turns are split at paragraph/sentence/word boundaries instead of raw mid-word slices.
 
@@ -708,5 +701,5 @@ Contributor setup: [CONTRIBUTING.md](CONTRIBUTING.md). Compatibility: [docs/COMP
 
 ## License
 
-MIT — see [LICENSE](LICENSE). `local-memory` is 100% free and open source, with
-no account, quota, or mandatory cloud dependency.
+MIT. See [LICENSE](LICENSE). `local-memory` is free and open source, with no
+account, quota, or mandatory cloud dependency.

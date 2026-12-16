@@ -148,7 +148,7 @@ class BrandingTests(unittest.TestCase):
             readme,
         )
         for badge in (
-            "RELEASE-V1.2.0-fabd2f",
+            "RELEASE-V1.3.0-fabd2f",
             "PYTHON-3.10%2B-d5c4a1",
             "STORAGE-SQLITE-504945",
             "LICENSE-MIT-d5c4a1",
@@ -156,7 +156,7 @@ class BrandingTests(unittest.TestCase):
             self.assertIn(badge, readme)
         self.assertEqual(readme.count("labelColor=282828"), 4)
         self.assertIn("Choose Your Mode in 10 Seconds", readme)
-        self.assertIn("100% Free & Open Source (MIT)", readme)
+        self.assertIn("Free and open source (MIT)", readme)
         self.assertIn("## Privacy, Security & Disclosure", readme)
         self.assertGreaterEqual(readme.count("```mermaid"), 2)
         self.assertIn("assets/architecture.svg", readme)

@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping improve `local-memory` — a local-first SQLite memory
+Thanks for helping improve `local-memory`, a local-first SQLite memory
 provider for Hermes Agent. Contributions of all sizes are welcome: bug reports,
 docs, tests, retrieval quality work, and new operator surface.
 
@@ -30,11 +30,10 @@ The CLI and headless TUI smoke test work without a running Hermes gateway.
 
 ## Repository invariants
 
-Nine architectural invariants define this project. Do not break them. A change
-that requires breaking one is out of scope unless a maintainer explicitly
-overrides it.
+Nine architectural invariants define this project. A change that requires
+breaking one is out of scope unless a maintainer explicitly overrides it.
 
-1. **Seven default agent tools, no bloat.** The advertised surface is exactly:
+1. **Seven default agent tools.** The advertised surface is exactly:
    `local_memory_add`, `local_memory_record_outcome`, `local_memory_search`,
    `local_memory_search_sessions`, `local_memory_search_events`,
    `local_memory_update`, `local_memory_forget`. New operator capabilities go to
@@ -168,9 +167,8 @@ PY
 
 ## Code standards
 
-The nine repository invariants above are the standards for this repository; a
-change that breaks one is out of scope, regardless of test results. The process
-guidance below covers expectations the invariants do not state.
+These invariants are the standards for this repository, regardless of test
+results. The guidance below covers expectations the invariants do not state.
 
 - Keep hot-path imports light. No TUI imports on plugin, remember, recall, or
   status paths and no heavy ML imports on the default FTS5 path; Rich stays
