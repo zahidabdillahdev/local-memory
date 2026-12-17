@@ -27,34 +27,34 @@
   <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
     
     <text x="158" y="41" fill="#ebdbb2" font-size="22" font-weight="700">local-memory · pipeline</text>
-    <text x="158" y="64" fill="#fabd2f" font-size="13">deterministic hot path · zero LLM · bounded context</text>
+    <text x="158" y="64" fill="#fabd2f" font-size="13">automatic prefetch · bounded context · background jobs</text>
 
     
     <rect x="888" y="28" width="180" height="32" rx="16" fill="#fabd2f" />
     <text x="978" y="49" fill="#282828" font-size="13" font-weight="700" text-anchor="middle">local-first · MIT</text>
 
     
-    <text x="32" y="118" fill="#fabd2f" font-size="13" font-weight="700">HOT PATH (EVERY TURN)</text>
+    <text x="32" y="118" fill="#fabd2f" font-size="13" font-weight="700">HOT PATH (AUTOMATIC PREFETCH)</text>
 
     <rect x="32" y="134" width="164" height="72" rx="10" fill="#3c3836" stroke="#fabd2f" stroke-width="2" />
-    <text x="114" y="164" fill="#fabd2f" font-size="14" font-weight="700" text-anchor="middle">query</text>
-    <text x="114" y="186" fill="#ebdbb2" font-size="11.5" text-anchor="middle">normalize · terms</text>
+    <text x="114" y="164" fill="#fabd2f" font-size="14" font-weight="700" text-anchor="middle">prompt</text>
+    <text x="114" y="186" fill="#ebdbb2" font-size="11.5" text-anchor="middle">skip trivial input</text>
 
     <rect x="224" y="134" width="348" height="72" rx="10" fill="#3c3836" stroke="#83a598" stroke-width="2" />
-    <text x="398" y="164" fill="#83a598" font-size="14" font-weight="700" text-anchor="middle">candidate pools</text>
-    <text x="398" y="186" fill="#ebdbb2" font-size="11.5" text-anchor="middle">FTS5 · vector · graph · temporal</text>
+    <text x="398" y="164" fill="#83a598" font-size="14" font-weight="700" text-anchor="middle">scoped recall</text>
+    <text x="398" y="186" fill="#ebdbb2" font-size="11.5" text-anchor="middle">lexical or hybrid · sessions · optional profile</text>
 
     <rect x="600" y="134" width="156" height="72" rx="10" fill="#3c3836" stroke="#b8bb26" stroke-width="2" />
-    <text x="678" y="164" fill="#b8bb26" font-size="14" font-weight="700" text-anchor="middle">RRF fusion</text>
-    <text x="678" y="186" fill="#ebdbb2" font-size="11.5" text-anchor="middle">calibrated ±0.09</text>
+    <text x="678" y="164" fill="#b8bb26" font-size="14" font-weight="700" text-anchor="middle">select facts</text>
+    <text x="678" y="186" fill="#ebdbb2" font-size="11.5" text-anchor="middle">trust · mirrors</text>
 
     <rect x="784" y="134" width="144" height="72" rx="10" fill="#3c3836" stroke="#fe8019" stroke-width="2" />
-    <text x="856" y="164" fill="#fe8019" font-size="14" font-weight="700" text-anchor="middle">gates</text>
-    <text x="856" y="186" fill="#ebdbb2" font-size="11.5" text-anchor="middle">tier · abstain</text>
+    <text x="856" y="164" fill="#fe8019" font-size="14" font-weight="700" text-anchor="middle">enrich</text>
+    <text x="856" y="186" fill="#ebdbb2" font-size="11.5" text-anchor="middle">pins · links</text>
 
     <rect x="956" y="134" width="112" height="72" rx="10" fill="#3c3836" stroke="#d3869b" stroke-width="2" />
-    <text x="1012" y="164" fill="#d3869b" font-size="14" font-weight="700" text-anchor="middle">trace</text>
-    <text x="1012" y="186" fill="#ebdbb2" font-size="11.5" text-anchor="middle">optional</text>
+    <text x="1012" y="164" fill="#d3869b" font-size="14" font-weight="700" text-anchor="middle">context</text>
+    <text x="1012" y="186" fill="#ebdbb2" font-size="11.5" text-anchor="middle">char budget</text>
 
     
     <line x1="196" y1="170" x2="221" y2="170" stroke="#ebdbb2" stroke-width="2" marker-end="url(#lm-arrow)" />
@@ -62,10 +62,10 @@
     <line x1="756" y1="170" x2="781" y2="170" stroke="#ebdbb2" stroke-width="2" marker-end="url(#lm-arrow)" />
     <line x1="928" y1="170" x2="953" y2="170" stroke="#ebdbb2" stroke-width="2" marker-end="url(#lm-arrow)" />
 
-    <text x="32" y="236" fill="#a89984" font-size="12.5">L1 session cards + L2 turn evidence → bounded context · zero network or LLM calls</text>
+    <text x="32" y="236" fill="#a89984" font-size="12.5">Profile + facts + L1 session cards + L2 turn evidence · no injection if nothing fits</text>
 
     
-    <text x="32" y="286" fill="#d3869b" font-size="13" font-weight="700">COLD PATH (OPT-IN · EXPLICIT)</text>
+    <text x="32" y="286" fill="#d3869b" font-size="13" font-weight="700">COLD PATH (BACKGROUND JOBS AND OPERATOR ACTIONS)</text>
 
     <rect x="32" y="302" width="192" height="72" rx="10" fill="#3c3836" stroke="#d3869b" stroke-width="2" />
     <text x="128" y="332" fill="#d3869b" font-size="14" font-weight="700" text-anchor="middle">improve</text>
@@ -81,7 +81,7 @@
 
     <rect x="665" y="302" width="192" height="72" rx="10" fill="#3c3836" stroke="#b8bb26" stroke-width="2" />
     <text x="761" y="332" fill="#b8bb26" font-size="14" font-weight="700" text-anchor="middle">dream</text>
-    <text x="761" y="354" fill="#ebdbb2" font-size="11" text-anchor="middle">offline zettelkasten</text>
+    <text x="761" y="354" fill="#ebdbb2" font-size="11" text-anchor="middle">link related facts</text>
 
     <rect x="876" y="302" width="192" height="72" rx="10" fill="#3c3836" stroke="#fe8019" stroke-width="2" />
     <text x="972" y="332" fill="#fe8019" font-size="14" font-weight="700" text-anchor="middle">export / import</text>
@@ -89,6 +89,6 @@
 
     
     <line x1="32" y1="402" x2="1068" y2="402" stroke="#504945" stroke-width="1" />
-    <text x="32" y="428" fill="#83a598" font-size="12.5">schema v22 · single SQLite WAL (0600) · opt-in cold path · MIT · zero telemetry</text>
+    <text x="32" y="428" fill="#83a598" font-size="12.5">Hybrid facts: RRF + anchors → signal gate → optional graph expansion → relative margin</text>
   </g>
 </svg>

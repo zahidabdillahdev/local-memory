@@ -27,7 +27,7 @@
   <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
     <!-- Title & Subtitle -->
     <text x="158" y="41" fill="#ebdbb2" font-size="22" font-weight="700">local-memory · architecture</text>
-    <text x="158" y="64" fill="#83a598" font-size="13">one SQLite file · zero cloud · deterministic hot path</text>
+    <text x="158" y="64" fill="#83a598" font-size="13">in-process provider · 7 default tools · one SQLite file</text>
 
     <!-- Top-right Pill -->
     <rect x="888" y="28" width="180" height="32" rx="16" fill="#fabd2f"/>
@@ -38,19 +38,19 @@
 
     <!-- Left Column -->
     <rect x="32" y="130" width="316" height="86" rx="10" fill="#3c3836" stroke="#83a598" stroke-width="2"/>
-    <text x="48" y="158" fill="#83a598" font-size="15" font-weight="700">Zero-Download</text>
-    <text x="48" y="180" fill="#ebdbb2" font-size="12.5">FTS5 + temporal + graph</text>
-    <text x="48" y="200" fill="#a89984" font-size="12">0 MB · 0 keys · 100% offline</text>
+    <text x="48" y="158" fill="#83a598" font-size="15" font-weight="700">Lexical search (default)</text>
+    <text x="48" y="180" fill="#ebdbb2" font-size="12.5">FTS5 with LIKE fallback</text>
+    <text x="48" y="200" fill="#a89984" font-size="12">No model download or API key</text>
 
     <rect x="32" y="234" width="316" height="86" rx="10" fill="#3c3836" stroke="#b8bb26" stroke-width="2"/>
-    <text x="48" y="262" fill="#b8bb26" font-size="15" font-weight="700">BYOK /v1/embeddings</text>
-    <text x="48" y="284" fill="#ebdbb2" font-size="12.5">OpenAI-compatible endpoints</text>
+    <text x="48" y="262" fill="#b8bb26" font-size="15" font-weight="700">Hybrid · BYOK</text>
+    <text x="48" y="284" fill="#ebdbb2" font-size="12.5">OpenAI-compatible /v1/embeddings</text>
     <text x="48" y="304" fill="#a89984" font-size="11">OpenRouter · OpenAI · Gemini · Ollama</text>
 
     <rect x="32" y="338" width="316" height="86" rx="10" fill="#3c3836" stroke="#d3869b" stroke-width="2"/>
-    <text x="48" y="366" fill="#d3869b" font-size="15" font-weight="700">Local Offline Embeddings</text>
-    <text x="48" y="388" fill="#ebdbb2" font-size="12.5">optional Qwen3 (air-gapped)</text>
-    <text x="48" y="408" fill="#a89984" font-size="12">via sentence-transformers</text>
+    <text x="48" y="366" fill="#d3869b" font-size="15" font-weight="700">Hybrid · local model</text>
+    <text x="48" y="388" fill="#ebdbb2" font-size="12.5">Qwen3 and other local models</text>
+    <text x="48" y="408" fill="#a89984" font-size="12">Offline after model download</text>
 
     <!-- Middle Column: SQLite -->
     <rect x="402" y="200" width="296" height="156" rx="12" fill="#282828" stroke="#fabd2f" stroke-width="3"/>
@@ -66,12 +66,12 @@
     <text x="768" y="184" fill="#ebdbb2" font-size="12.5">global · project:&lt;slug&gt;</text>
     <text x="768" y="207" fill="#ebdbb2" font-size="12.5">agent:&lt;name&gt;  (subagent)</text>
     <text x="768" y="230" fill="#ebdbb2" font-size="12.5">task:&lt;id&gt;  (cron / scheduled)</text>
-    <text x="768" y="262" fill="#83a598" font-size="11.5">read inheritance · no sibling leaks</text>
+    <text x="768" y="262" fill="#83a598" font-size="11.5">Inherited reads · isolated writes</text>
 
     <rect x="752" y="328" width="316" height="96" rx="10" fill="#3c3836" stroke="#d3869b" stroke-width="2"/>
     <text x="768" y="358" fill="#d3869b" font-size="15" font-weight="700">Operators</text>
     <text x="768" y="382" fill="#ebdbb2" font-size="12.5">CLI · 7-tab TUI · export/import</text>
-    <text x="768" y="404" fill="#a89984" font-size="12">stats · compact · trace · quality</text>
+    <text x="768" y="404" fill="#a89984" font-size="12">review · preview · trace · quality</text>
 
     <!-- Connectors -->
     <line x1="348" y1="173" x2="399" y2="242" stroke="#ebdbb2" stroke-width="2" marker-end="url(#lm-arrow)"/>
@@ -82,6 +82,6 @@
 
     <!-- Clean Footer -->
     <line x1="32" y1="458" x2="1068" y2="458" stroke="#504945" stroke-width="1"/>
-    <text x="32" y="486" fill="#b8bb26" font-size="12.5">100% free &amp; MIT · zero telemetry · zero LLM on hot path · 0600 DB &amp; backups</text>
+    <text x="32" y="486" fill="#b8bb26" font-size="12.5">No LLM calls during recall · network only for configured embedding endpoints · zero telemetry</text>
   </g>
 </svg>
