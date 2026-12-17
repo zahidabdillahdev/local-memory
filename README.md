@@ -5,9 +5,11 @@
   <img src="assets/icon.svg" alt="local-memory icon" width="104" />
 </p>
 <p align="center">
-  <img src="assets/banner-ascii.svg" alt="local-memory" width="620" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg" />
+    <img src="assets/banner-light.svg" alt="local-memory wordmark with a neural memory network" width="620" />
+  </picture>
 </p>
-<h1 align="center">local-memory</h1>
 <p align="center">
   Local-first persistent memory for Hermes Agent · One SQLite file, local-first storage, optional LLM features
 </p>
@@ -223,17 +225,33 @@ preserved.
 </p>
 
 ```mermaid
-flowchart LR
-    A[Hermes Agent<br/>hooks + 7 tools] --> B[local-memory plugin]
-    B --> C[(Single SQLite file<br/>WAL · 0600 · schema v22)]
-    B --> D[Recall pipeline]
-    D --> E[FTS5 BM25]
-    D --> F[Optional BYOK / Ollama vectors]
-    D --> G[Graph expansion]
-    D --> H[Bi-temporal filters]
-    E & F & G & H --> I[RRF + anchors + signal gate]
-    I --> J[evidence_tier / abstention_reason]
-    J --> K[Budgeted context injection]
+---
+config:
+  htmlLabels: false
+  flowchart:
+    curve: bumpY
+    nodeSpacing: 26
+    rankSpacing: 32
+    wrappingWidth: 270
+---
+flowchart TD
+    H[Hermes Agent<br/>Hooks + 7 default tools]:::entry --> P[local-memory<br/>In-process provider]:::core
+    P --> W[Capture turns<br/>Archive events and apply rules]:::read
+    P --> M[Memory tools<br/>Read and write scoped facts]:::read
+    P -.-> J[Background worker<br/>Queued extraction and upkeep]:::opt
+    W & M & J --> D[(Single SQLite file<br/>WAL · 0600 · schema v22)]:::core
+    D --> R[Read within scope<br/>Global · project · agent · task]:::read
+    R --> A[Automatic prefetch<br/>Facts, sessions and profile]:::read
+    R --> S[local_memory_search<br/>Lexical or hybrid fact search]:::read
+    A --> C[Prompt context<br/>Limited by character budget]:::result
+    S --> E[Results and evidence tier<br/>Reason if no match]:::result
+
+    classDef entry fill:#fabd2f,stroke:#282828,color:#282828,font-weight:bold
+    classDef core fill:#282828,stroke:#fabd2f,color:#fabd2f,stroke-width:2px
+    classDef read fill:#3c3836,stroke:#83a598,color:#ebdbb2,stroke-width:2px
+    classDef opt fill:#282828,stroke:#d3869b,color:#d3869b,stroke-width:2px
+    classDef result fill:#b8bb26,stroke:#282828,color:#282828,font-weight:bold
+    linkStyle default stroke:#a89984,stroke-width:2px
 ```
 
 The plugin owns no separate daemon or external scheduler. Hooks call it
@@ -245,20 +263,37 @@ Optional embeddings are external HTTP calls only when you configure them.
 ### Pipeline
 
 ```mermaid
+---
+config:
+  htmlLabels: false
+  flowchart:
+    curve: bumpY
+    nodeSpacing: 26
+    rankSpacing: 32
+    wrappingWidth: 270
+---
 flowchart TD
-    Q[Prompt or remember] --> S{Trivial / empty?}
-    S -- yes --> Z[Skip]
-    S -- no --> F1[query_terms + anchors]
-    F1 --> F2[FTS5 candidates]
-    F1 --> V[BYOK query vector]
-    F2 --> R[RRF + importance/recency/trust]
-    V --> R
-    R --> G[Signal gate + relative margin]
-    G --> T{evidence_tier}
-    T -- supported --> C[Inject facts]
-    T -- related --> C
-    T -- none --> N[abstain + reason]
-    C --> B[Hard char budget]
+    Q[Incoming prompt]:::entry --> T{{Trivial or empty?}}:::core
+    T -->|Yes| Z[Skip prefetch]:::opt
+    T -->|No| S[Resolve scope and history<br/>Try local or BYOK embedding if enabled]:::core
+    S --> L[Lexical · no query vector<br/>FTS5 with LIKE fallback]:::read
+    S --> V[Hybrid · query vector available<br/>FTS5 + vector candidates]:::opt
+    V --> F[Rank with RRF and anchors<br/>Apply signal gate]:::opt
+    F --> G[Optional graph expansion<br/>Apply relative margin]:::opt
+    L & G --> A[Select facts<br/>Check history, trust and mirrors]:::read
+    S --> U[Find session summaries<br/>Load profile when relevant]:::read
+    A & U --> K{{Any facts, sessions or profile?}}:::core
+    K -->|No| N[Return no context]:::opt
+    K -->|Yes| B[Include pins and linked facts<br/>Remove duplicates and fit to budget]:::read
+    B -->|Nothing fits| N
+    B -->|Content fits| C[Inject context<br/>Profile, facts and session evidence]:::result
+
+    classDef entry fill:#fabd2f,stroke:#282828,color:#282828,font-weight:bold
+    classDef core fill:#282828,stroke:#fabd2f,color:#fabd2f,stroke-width:2px
+    classDef read fill:#3c3836,stroke:#83a598,color:#ebdbb2,stroke-width:2px
+    classDef opt fill:#282828,stroke:#d3869b,color:#d3869b,stroke-width:2px
+    classDef result fill:#b8bb26,stroke:#282828,color:#282828,font-weight:bold
+    linkStyle default stroke:#a89984,stroke-width:2px
 ```
 
 <p align="center">

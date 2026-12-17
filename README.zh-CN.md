@@ -5,9 +5,11 @@
   <img src="assets/icon.svg" alt="local-memory 图标" width="104" />
 </p>
 <p align="center">
-  <img src="assets/banner-ascii.svg" alt="local-memory" width="620" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg" />
+    <img src="assets/banner-light.svg" alt="local-memory 字标与神经网络装饰" width="620" />
+  </picture>
 </p>
-<h1 align="center">local-memory</h1>
 <p align="center">
   Hermes Agent 的本地优先持久记忆 · 仅一个 SQLite 文件，本地优先存储，可选 LLM 功能
 </p>

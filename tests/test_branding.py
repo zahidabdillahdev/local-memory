@@ -67,6 +67,30 @@ class BrandingTests(unittest.TestCase):
         for color in ("#fabd2f", "#fe8019", "#ebdbb2", "#83a598", "#b8bb26"):
             self.assertIn(color, banner)
 
+    def test_wordmark_banner_is_gruvbox_animated_and_accessible(self) -> None:
+        import xml.etree.ElementTree as ET
+
+        light = ROOT / "assets" / "banner-light.svg"
+        dark = ROOT / "assets" / "banner-dark.svg"
+        light_text = light.read_text(encoding="utf-8")
+        dark_text = dark.read_text(encoding="utf-8")
+        for path, text in ((light, light_text), (dark, dark_text)):
+            ET.parse(path)
+            self.assertIn('viewBox="0 0 820 190"', text)
+            self.assertIn('aria-label="local-memory wordmark', text)
+            self.assertIn("<title>local-memory</title>", text)
+            # Wordmark is drawn as paths, not font-dependent <text>.
+            self.assertNotIn("<text", text)
+            self.assertIn("@keyframes pulse", text)
+            self.assertIn("@keyframes flow", text)
+            self.assertIn("prefers-reduced-motion", text)
+            self.assertNotIn("<script", text)
+            self.assertNotIn("<image", text)
+        for color in ("#3c3836", "#b57614", "#689d6a", "#bdae93"):
+            self.assertIn(color, light_text)
+        for color in ("#fbf1c7", "#fabd2f", "#8ec07c", "#665c54"):
+            self.assertIn(color, dark_text)
+
     def test_architecture_and_pipeline_diagrams_exist(self) -> None:
         architecture = (ROOT / "assets" / "architecture.svg").read_text(
             encoding="utf-8"
@@ -141,7 +165,10 @@ class BrandingTests(unittest.TestCase):
         self.assertTrue(readme.startswith('<p align="center">'))
         self.assertIn('src="assets/icon.svg"', readme)
         self.assertIn('width="104"', readme)
-        self.assertIn('src="assets/banner-ascii.svg"', readme)
+        self.assertIn('src="assets/banner-light.svg"', readme)
+        self.assertIn('srcset="assets/banner-dark.svg"', readme)
+        self.assertIn("prefers-color-scheme: dark", readme)
+        self.assertIn('alt="local-memory wordmark with a neural memory network"', readme)
         self.assertIn(
             "Local-first persistent memory for Hermes Agent · One SQLite file, "
             "local-first storage, optional LLM features",
