@@ -181,17 +181,33 @@ hermes plugins validate /path/to/local-memory --json
 </p>
 
 ```mermaid
-flowchart LR
-    A[Hermes Agent<br/>hooks + 7 tools] --> B[local-memory 插件]
-    B --> C[(单个 SQLite 文件<br/>WAL · 0600 · schema v22)]
-    B --> D[召回流水线]
-    D --> E[FTS5 BM25]
-    D --> F[可选 BYOK / Ollama 向量]
-    D --> G[图谱扩展]
-    D --> H[双时间过滤]
-    E & F & G & H --> I[RRF + 锚点 + 信号过滤]
-    I --> J[evidence_tier / abstention_reason]
-    J --> K[受预算约束的上下文注入]
+---
+config:
+  htmlLabels: false
+  flowchart:
+    curve: bumpY
+    nodeSpacing: 26
+    rankSpacing: 32
+    wrappingWidth: 270
+---
+flowchart TD
+    H["Hermes Agent<br/>Hooks + 7 个默认工具"]:::entry --> P["local-memory<br/>进程内 provider"]:::core
+    P --> W["捕获轮次<br/>归档事件并应用规则"]:::read
+    P --> M["记忆工具<br/>读写作用域内事实"]:::read
+    P -.-> J["后台 worker<br/>排队抽取与维护"]:::opt
+    W & M & J --> D[("单个 SQLite 文件<br/>WAL · 0600 · schema v22")]:::core
+    D --> R["在作用域内读取<br/>Global · project · agent · task"]:::read
+    R --> A["自动预取<br/>事实、会话与画像"]:::read
+    R --> S["local_memory_search<br/>词法或混合事实搜索"]:::read
+    A --> C["提示上下文<br/>受字符预算限制"]:::result
+    S --> E["结果与证据层级<br/>无匹配时说明原因"]:::result
+
+    classDef entry fill:#fabd2f,stroke:#282828,color:#282828,font-weight:bold
+    classDef core fill:#282828,stroke:#fabd2f,color:#fabd2f,stroke-width:2px
+    classDef read fill:#3c3836,stroke:#83a598,color:#ebdbb2,stroke-width:2px
+    classDef opt fill:#282828,stroke:#d3869b,color:#d3869b,stroke-width:2px
+    classDef result fill:#b8bb26,stroke:#282828,color:#282828,font-weight:bold
+    linkStyle default stroke:#a89984,stroke-width:2px
 ```
 
 插件没有守护进程，也没有后台服务。Hook 在进程内调用；所有持久状态只有一个带 WAL
@@ -200,20 +216,37 @@ flowchart LR
 ### 检索流水线
 
 ```mermaid
+---
+config:
+  htmlLabels: false
+  flowchart:
+    curve: bumpY
+    nodeSpacing: 26
+    rankSpacing: 32
+    wrappingWidth: 270
+---
 flowchart TD
-    Q[提问或写入] --> S{是否无意义 / 为空?}
-    S -- 是 --> Z[跳过]
-    S -- 否 --> F1[query_terms + 锚点]
-    F1 --> F2[FTS5 候选]
-    F1 --> V[BYOK 查询向量]
-    F2 --> R[RRF + 重要性/新近度/信任]
-    V --> R
-    R --> G[信号过滤 + 相对余量]
-    G --> T{evidence_tier}
-    T -- supported --> C[注入事实]
-    T -- related --> C
-    T -- none --> N[放弃并说明原因]
-    C --> B[硬性字符预算]
+    Q["收到的提示"]:::entry --> T{{"无意义或为空?"}}:::core
+    T -->|"是"| Z["跳过预取"]:::opt
+    T -->|"否"| S["解析作用域与历史<br/>如已启用则尝试本地或 BYOK 向量"]:::core
+    S --> L["词法 · 无查询向量<br/>FTS5 加 LIKE 回退"]:::read
+    S --> V["混合 · 有查询向量<br/>FTS5 + 向量候选"]:::opt
+    V --> F["RRF 与锚点排序<br/>应用信号过滤"]:::opt
+    F --> G["可选图谱扩展<br/>应用相对余量"]:::opt
+    L & G --> A["选择事实<br/>检查历史、信任与镜像"]:::read
+    S --> U["查找会话摘要<br/>相关时加载画像"]:::read
+    A & U --> K{{"有事实、会话或画像吗?"}}:::core
+    K -->|"否"| N["不返回上下文"]:::opt
+    K -->|"是"| B["加入 pinned 与链接事实<br/>去重并适配预算"]:::read
+    B -->|"没有内容能装下"| N
+    B -->|"内容能装下"| C["注入上下文<br/>画像、事实与会话证据"]:::result
+
+    classDef entry fill:#fabd2f,stroke:#282828,color:#282828,font-weight:bold
+    classDef core fill:#282828,stroke:#fabd2f,color:#fabd2f,stroke-width:2px
+    classDef read fill:#3c3836,stroke:#83a598,color:#ebdbb2,stroke-width:2px
+    classDef opt fill:#282828,stroke:#d3869b,color:#d3869b,stroke-width:2px
+    classDef result fill:#b8bb26,stroke:#282828,color:#282828,font-weight:bold
+    linkStyle default stroke:#a89984,stroke-width:2px
 ```
 
 <p align="center">
