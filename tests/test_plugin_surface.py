@@ -55,6 +55,13 @@ class PluginSurfaceTests(unittest.TestCase):
             },
         )
 
+    def test_system_prompt_guides_conflict_resolution(self) -> None:
+        provider = object.__new__(plugin.LocalMemoryProvider)
+        prompt = provider.system_prompt_block()
+        self.assertIn("Fact lines include their date.", prompt)
+        self.assertIn("When facts conflict, prefer the newer fact", prompt)
+        self.assertIn("verify before relying on an older one", prompt)
+
     def test_agent_tool_surface_is_small_and_stable(self) -> None:
         provider = object.__new__(plugin.LocalMemoryProvider)
         names = {schema["name"] for schema in provider.get_tool_schemas()}

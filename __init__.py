@@ -2763,6 +2763,8 @@ class LocalMemoryProvider(MemoryProvider):
             "decisions, or past history, call local_memory_search first.\n"
             "- For older conversations, call local_memory_search_sessions for summaries "
             "or local_memory_search_events for exact past wording.\n"
+            "- Fact lines include their date. When facts conflict, prefer the newer "
+            "fact and verify before relying on an older one.\n"
             "- When the user says 'ingat/remember/catat X', call local_memory_add with one "
             "short self-contained fact.\n"
             "- When the user says 'ubah/update/ganti X menjadi Y', first call "
