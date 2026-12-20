@@ -8,6 +8,12 @@ independent of the package version and is called out explicitly.
 
 ### Fixed
 
+- Profile prefetch no longer injects empty section headings. Cleanly shortened
+  profile bullets stay visible, explicit loss markers and overlong legacy
+  ellipsis lines are still dropped, headings without bullets are removed, and
+  inline `Label: value` sections from LLM-built profiles are preserved.
+  Suspicious profile bullets keep the `[!suspicious]` marker, and shortened
+  bullets no longer hide separate facts from the Facts section.
 - Fixed `local_memory_search_sessions` failing with a keyword error when
   semantic search was active; session summary search no longer receives
   fact-graph arguments it cannot accept.

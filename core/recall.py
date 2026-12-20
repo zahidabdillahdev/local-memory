@@ -344,7 +344,11 @@ _PROFILE_TRUNCATION_RE = re.compile(
 
 
 def _profile_item_keys(profile: str) -> list[str]:
-    """Normalized item text already surfaced in the included Profile block."""
+    """Normalized complete item text already surfaced in the Profile block.
+
+    Shortened bullets end with ``...`` and are skipped here: their prefix can
+    match several distinct facts, so they must not suppress full Facts lines.
+    """
 
     keys: list[str] = []
     for raw_line in str(profile or "").splitlines():
@@ -354,7 +358,7 @@ def _profile_item_keys(profile: str) -> list[str]:
         value = _PROFILE_TRUNCATION_RE.sub("", line[2:]).strip()
         value = re.sub(r"^\[pinned\]\s+", "", value, flags=re.IGNORECASE).strip()
         if value.endswith("..."):
-            value = value[:-3].rstrip()
+            continue
         key = normalize_text(value).casefold()
         if key:
             keys.append(key)
@@ -363,7 +367,7 @@ def _profile_item_keys(profile: str) -> list[str]:
 
 def _fact_in_profile(row: dict[str, Any], profile_keys: list[str]) -> bool:
     text = normalize_text(str(row.get("text") or "")).casefold()
-    if not text:
+    if not text or _suspicious_tag(row.get("text")):
         return False
     return any(
         text == key or text.startswith(key)
@@ -373,9 +377,41 @@ def _fact_in_profile(row: dict[str, Any], profile_keys: list[str]) -> bool:
 
 
 _PROFILE_TRUNCATED_LINE_RE = re.compile(
-    r"(?:\.\.\.|\[truncated(?:;\s*fact_id=\d+)?\])\s*$",
+    r"\[truncated(?:;\s*fact_id=\d+)?\]\s*$",
     re.IGNORECASE,
 )
+
+# The deterministic profile builder shortens long bullets to at most 163
+# characters with a trailing ellipsis. Anything longer that still claims to be
+# shortened came from an older or hand-edited cache and is not trustworthy.
+_MAX_ELLIPSIS_BULLET_CHARS = 200
+
+# LLM-built profiles use one ``Label: value`` line per section instead of
+# bullets; treat those inline values as content so they are never pruned.
+_PROFILE_INLINE_SECTION_RE = re.compile(r"^[^:\n]{1,60}:\s+\S")
+
+
+def _profile_line_is_content(line: str) -> bool:
+    """Return True for a bullet or an inline ``Label: value`` profile line."""
+
+    return line.startswith("- ") or bool(_PROFILE_INLINE_SECTION_RE.match(line))
+
+
+def _prune_empty_profile_sections(lines: list[str]) -> list[str]:
+    """Keep headings only when content follows, and drop an empty profile."""
+
+    if not any(_profile_line_is_content(line) for line in lines):
+        return []
+    kept: list[str] = []
+    for index, line in enumerate(lines):
+        if _profile_line_is_content(line):
+            kept.append(line)
+            continue
+        next_line = lines[index + 1] if index + 1 < len(lines) else ""
+        is_title = index == 0 and not line.endswith(":")
+        if is_title or _profile_line_is_content(next_line):
+            kept.append(line)
+    return kept
 
 
 def _profile_bullet_key(line: str) -> str:
@@ -396,12 +432,14 @@ def filter_profile_for_prefetch(
     mirror_texts: Sequence[str] | None = None,
     exclude_texts: Sequence[str] | None = None,
 ) -> str:
-    """Return complete, non-mirror Profile lines only.
+    """Return displayable, non-mirror Profile lines only.
 
-    Cached representations may predate dedupe/atomic rendering. A line that is
-    marked as truncated (``...`` or ``[truncated...]``) is not trustworthy and
-    is dropped rather than shown mid-sentence. Lines matching a current
-    builtin-memory mirror are filtered when ``skip_builtin_mirrors`` is on.
+    Shortened bullets that end with ``...`` are kept because the deterministic
+    profile builder produces them on purpose. Explicit loss markers such as
+    ``[truncated; fact_id=...]`` and overlong legacy ellipsis lines are dropped.
+    Lines matching a current builtin-memory mirror or an expired fact are
+    filtered too. Empty headings and an empty title are removed so prefetch
+    never injects a profile without bullets.
     """
 
     mirrors = [
@@ -421,6 +459,12 @@ def filter_profile_for_prefetch(
             continue
         if _PROFILE_TRUNCATED_LINE_RE.search(line):
             continue
+        if (
+            line.startswith("- ")
+            and line.endswith("...")
+            and len(line) > _MAX_ELLIPSIS_BULLET_CHARS
+        ):
+            continue
         bullet = _profile_bullet_key(line)
         if bullet and excluded:
             if any(
@@ -438,8 +482,14 @@ def filter_profile_for_prefetch(
                 for mirror in mirrors
             ):
                 continue
+        if (
+            line.startswith("- ")
+            and not line[2:].startswith(f"{SUSPICIOUS_TAG} ")
+            and _suspicious_tag(line)
+        ):
+            line = f"- {SUSPICIOUS_TAG} {line[2:]}"
         kept.append(line)
-    return "\n".join(kept)
+    return "\n".join(_prune_empty_profile_sections(kept))
 
 
 def _take_lines(
@@ -487,9 +537,14 @@ def _take_profile_lines(
             continue
         selected.append(line)
         used += cost
+    selected = _prune_empty_profile_sections(selected)
     if not selected:
         return [], 0
-    return ([heading] if heading else []) + selected, used
+    used = sum(1 + len(line) for line in selected)
+    if heading:
+        used += 1 + len(heading)
+        return [heading, *selected], used
+    return selected, used
 
 
 def build_prefetch_block(
