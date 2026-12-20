@@ -256,6 +256,25 @@ class EvalTests(unittest.TestCase):
             self.assertLessEqual(row["count"], 2)
             self.assertEqual(row["rank"], 1)
 
+    def test_eval_prefetch_fetch_covers_large_limits(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            db_path = Path(temp) / "memory.db"
+            store = MemoryStore(db_path)
+            try:
+                for index in range(14):
+                    store.add_fact(
+                        f"User suka kopi varian {index}", category="user_pref"
+                    )
+            finally:
+                store.close()
+            result = run_cases(
+                db_path,
+                [Case("kopi", "kopi varian", kind="prefetch", prefetch_limit=12)],
+                k=5,
+            )
+            row = result["cases"][0]
+            self.assertEqual(row["count"], 12)
+
 
 if __name__ == "__main__":
     unittest.main()

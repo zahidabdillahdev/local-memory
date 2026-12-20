@@ -234,8 +234,9 @@ CONFIG_SCHEMA = ProviderConfigSchema(
             kind=KIND_BOOL,
             default="true",
             description=(
-                "Append linked neighbor facts during prefetch; disable to keep "
-                "recall to directly matched facts only."
+                "Append linked neighbor facts during prefetch; disable to skip "
+                "that one-hop expansion (associative graph recall is "
+                "controlled by associative_recall_enabled)."
             ),
             inline=True,
             group="Retrieval",

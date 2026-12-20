@@ -181,6 +181,11 @@ def run_cases(
     peak_ram_bytes: int | None = None
 
     def retrieve(case: Case) -> tuple[list[dict[str, Any]], list[float], dict[str, str] | None]:
+        case_fetch_k = fetch_k
+        if case.kind == "prefetch":
+            case_fetch_k = max(
+                fetch_k, min(50, max(1, int(case.prefetch_limit)) * 3)
+            )
         query_vector: list[float] = []
         embed_error: dict[str, str] | None = None
         if index is not None:
@@ -200,7 +205,7 @@ def run_cases(
                 results = sessions.search_summaries_hybrid(
                     case.query,
                     vector_scores=scores,
-                    limit=fetch_k,
+                    limit=case_fetch_k,
                     scope_id=case.scope_id,
                     scope_ids=case.scope_ids,
                     min_match_score=min_match_score,
@@ -209,7 +214,7 @@ def run_cases(
             else:
                 results = sessions.search_summaries(
                     case.query,
-                    limit=fetch_k,
+                    limit=case_fetch_k,
                     scope_id=case.scope_id,
                     scope_ids=case.scope_ids,
                 )
@@ -229,7 +234,7 @@ def run_cases(
                 results = store.search_hybrid(
                     case.query,
                     vector_scores=scores,
-                    limit=fetch_k,
+                    limit=case_fetch_k,
                     category=case.category,
                     scope_id=case.scope_id,
                     scope_ids=case.scope_ids,
@@ -246,7 +251,7 @@ def run_cases(
                 results = store.search_hybrid(
                     case.query,
                     vector_scores=None,
-                    limit=fetch_k,
+                    limit=case_fetch_k,
                     category=case.category,
                     scope_id=case.scope_id,
                     scope_ids=case.scope_ids,
@@ -262,7 +267,7 @@ def run_cases(
             else:
                 results = store.search(
                     case.query,
-                    limit=fetch_k,
+                    limit=case_fetch_k,
                     category=case.category,
                     scope_id=case.scope_id,
                     scope_ids=case.scope_ids,

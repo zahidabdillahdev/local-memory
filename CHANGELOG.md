@@ -30,7 +30,8 @@ independent of the package version and is called out explicitly.
   match (`prefetch_relative_floor`, default `0.6`; `0` disables). Lexical-only
   prefetch is unchanged.
 - Linked-fact expansion during prefetch can be turned off with
-  `prefetch_expand_linked` for stricter recall.
+  `prefetch_expand_linked` for stricter recall; hybrid associative graph
+  recall stays controlled by `associative_recall_enabled`.
 - Recall evaluation now supports `prefetch` cases with `prefetch_limit` and
   `prefetch_relative_floor`, plus a `prefetch_noise` group with distractor
   facts.

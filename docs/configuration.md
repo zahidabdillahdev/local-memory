@@ -11,8 +11,8 @@ Environment variables in `db_path` are expanded.
 | `db_path` | `local_memory.db` | SQLite database path |
 | `prefetch_limit` | `5` | Maximum facts injected per turn |
 | `prefetch_relative_floor` | `0.6` | Prefetch drops facts scoring below this fraction of the best match; `0` disables |
-| `prefetch_expand_linked` | `true` | Prefetch appends linked neighbor facts; `false` keeps recall to directly matched facts |
-| `session_prefetch_limit` | `5` | Base maximum session summaries injected per turn; adaptive expansion may add up to two when scores stay close (never more than 5); `0` disables |
+| `prefetch_expand_linked` | `true` | Prefetch appends linked neighbor facts; `false` skips that one-hop expansion (hybrid associative graph recall stays controlled by `associative_recall_enabled`) |
+| `session_prefetch_limit` | `5` | Base maximum session summaries injected per turn; adaptive expansion may add up to two, up to 5 total, without reducing a larger configured base; `0` disables |
 | `prefetch_char_limit` | `6000` | Character budget for the recall block |
 | `session_summary_chars` | `300` | L1 summary characters per session |
 | `session_card_chars` | `250` | L1 card characters per session |

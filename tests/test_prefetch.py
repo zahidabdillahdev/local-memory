@@ -426,6 +426,31 @@ class PrefetchRelevanceGateTests(unittest.TestCase):
         self.assertIn("Weak noise note", block)
         self.assertNotIn("Other noise note", block)
 
+    def test_relative_floor_ignores_filtered_mirror_candidates(self) -> None:
+        module = _load_provider_module()
+        rows = [
+            {
+                **self._fact_row(1, "Mirror preference note", 0.70),
+                "source": "builtin-memory",
+            },
+            self._fact_row(2, "Local useful fact", 0.41),
+        ]
+        provider = self._make_provider(module, rows, config={"prefetch_limit": 5})
+        block = provider.prefetch("apa preferensi saya?")
+        self.assertIn("Local useful fact", block)
+        self.assertNotIn("Mirror preference note", block)
+
+    def test_config_schema_and_reader_include_prefetch_gate(self) -> None:
+        module = _load_provider_module()
+        provider = module.LocalMemoryProvider()
+        keys = {item["key"] for item in provider.get_config_schema()}
+        self.assertIn("prefetch_relative_floor", keys)
+        self.assertIn("prefetch_expand_linked", keys)
+        with tempfile.TemporaryDirectory(prefix="lm-prefetch-config-") as temp:
+            fields = provider.read_config_fields(str(Path(temp)))
+            self.assertEqual(fields["values"]["prefetch_relative_floor"], 0.6)
+            self.assertTrue(fields["values"]["prefetch_expand_linked"])
+
     def test_linked_expansion_toggle_controls_prefetch(self) -> None:
         module = _load_provider_module()
         rows = [

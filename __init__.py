@@ -3421,6 +3421,14 @@ class LocalMemoryProvider(MemoryProvider):
                 )
         except Exception:
             logger.debug("local-memory: fact prefetch failed", exc_info=True)
+        min_trust = float(self._config.get("min_trust", 0.3))
+        facts = select_facts(
+            facts,
+            limit=max(1, len(facts)),
+            min_trust=min_trust,
+            skip_builtin_mirrors=skip_mirrors,
+            skip_builtin_imports=skip_imports,
+        )
         try:
             relative_floor = float(
                 self._config.get("prefetch_relative_floor", 0.6)
@@ -3628,7 +3636,6 @@ class LocalMemoryProvider(MemoryProvider):
                 logger.debug("local-memory: profile prefetch failed", exc_info=True)
         profile_ms = (time.perf_counter() - profile_started) * 1000.0
 
-        min_trust = float(self._config.get("min_trust", 0.3))
         facts = select_facts(
             facts,
             limit=limit,
@@ -7142,6 +7149,27 @@ class LocalMemoryProvider(MemoryProvider):
                 "maximum": 20000,
             },
             {
+                "key": "prefetch_relative_floor",
+                "description": (
+                    "Drop prefetched facts scoring below this fraction of the "
+                    "best match; 0 disables."
+                ),
+                "type": "number",
+                "default": 0.6,
+                "minimum": 0,
+                "maximum": 1,
+                "step": 0.05,
+            },
+            {
+                "key": "prefetch_expand_linked",
+                "description": (
+                    "Append linked neighbor facts during prefetch; disable to "
+                    "skip one-hop expansion."
+                ),
+                "type": "boolean",
+                "default": True,
+            },
+            {
                 "key": "skip_builtin_imports",
                 "description": (
                     "Skip imported MEMORY.md/USER.md facts in prefetch while "
@@ -8019,6 +8047,8 @@ class LocalMemoryProvider(MemoryProvider):
                 "db_path": config["db_path"],
                 "prefetch_limit": config["prefetch_limit"],
                 "prefetch_char_limit": config["prefetch_char_limit"],
+                "prefetch_relative_floor": config["prefetch_relative_floor"],
+                "prefetch_expand_linked": config["prefetch_expand_linked"],
                 "skip_builtin_mirrors": config["skip_builtin_mirrors"],
                 "skip_builtin_imports": config["skip_builtin_imports"],
                 "session_prefetch_limit": config["session_prefetch_limit"],
