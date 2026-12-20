@@ -100,6 +100,7 @@ from .core.promotion import (
 )
 from .core.recall import HEADER as UNTRUSTED_HEADER
 from .core.recall import (
+    apply_relative_score_floor,
     build_prefetch_block,
     filter_profile_for_prefetch,
     is_profile_query,
@@ -3420,6 +3421,19 @@ class LocalMemoryProvider(MemoryProvider):
                 )
         except Exception:
             logger.debug("local-memory: fact prefetch failed", exc_info=True)
+        try:
+            relative_floor = float(
+                self._config.get("prefetch_relative_floor", 0.6)
+            )
+        except (TypeError, ValueError):
+            relative_floor = 0.6
+        before_floor = len(facts)
+        facts = apply_relative_score_floor(facts, ratio=relative_floor)
+        trace["prefetch_relative_floor"] = {
+            "ratio": relative_floor,
+            "before": before_floor,
+            "after": len(facts),
+        }
         facts = self._with_historical_facts(
             facts,
             query,
@@ -3669,11 +3683,14 @@ class LocalMemoryProvider(MemoryProvider):
                 seen_ids.add(row_id)
                 merged_facts.append(row)
             facts = merged_facts
-        facts = self._expand_linked_facts(
-            facts,
-            read_scope=read_scope,
-            min_trust=min_trust,
-        )
+        expand_linked = bool(self._config.get("prefetch_expand_linked", True))
+        if expand_linked:
+            facts = self._expand_linked_facts(
+                facts,
+                read_scope=read_scope,
+                min_trust=min_trust,
+            )
+        trace["linked_expansion"] = {"enabled": expand_linked}
 
         try:
             budget = int(

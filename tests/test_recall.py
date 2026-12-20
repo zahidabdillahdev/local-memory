@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from core.config import _coerce_config
 from core.recall import (
+    apply_relative_score_floor,
     build_prefetch_block,
     filter_profile_for_prefetch,
     is_profile_query,
@@ -69,6 +70,25 @@ class RecallTests(unittest.TestCase):
             rows, limit=1, min_trust=0.3, skip_builtin_mirrors=True
         )
         self.assertEqual([row["text"] for row in selected], ["lokal satu"])
+
+    def test_apply_relative_score_floor_drops_weak_candidates(self) -> None:
+        rows = [
+            {"id": 1, "match_score": 0.90},
+            {"id": 2, "match_score": 0.80},
+            {"id": 3, "match_score": 0.50},
+            {"id": 4, "match_score": 0.20},
+        ]
+        kept = apply_relative_score_floor(rows, ratio=0.6)
+        self.assertEqual([row["id"] for row in kept], [1, 2])
+        self.assertEqual(len(apply_relative_score_floor(rows, ratio=0.0)), 4)
+
+    def test_apply_relative_score_floor_keeps_unscored_rows(self) -> None:
+        lexical = [{"id": 1}, {"id": 2}]
+        self.assertEqual(apply_relative_score_floor(lexical, ratio=0.6), lexical)
+        single = [{"id": 1, "match_score": 0.90}]
+        self.assertEqual(apply_relative_score_floor(single, ratio=0.6), single)
+        zero = [{"id": 1, "match_score": 0.0}, {"id": 2, "match_score": 0.0}]
+        self.assertEqual(len(apply_relative_score_floor(zero, ratio=0.6)), 2)
 
 
     def test_header_frames_memory_as_untrusted(self) -> None:

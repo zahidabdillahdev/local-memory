@@ -69,6 +69,47 @@ def select_facts(
     return selected
 
 
+def apply_relative_score_floor(
+    rows: Sequence[dict[str, Any]],
+    *,
+    ratio: float = 0.6,
+    score_key: str = "match_score",
+) -> list[dict[str, Any]]:
+    """Drop rows scoring far below the best candidate.
+
+    Prefetch applies this after hybrid ranking so a tail of weakly related
+    facts does not fill the remaining slots. When any row has no numeric score
+    (lexical-only searches, historical additions), all rows are returned
+    unchanged so existing behavior is preserved.
+    """
+
+    rows_list = list(rows)
+    try:
+        effective_ratio = float(ratio)
+    except (TypeError, ValueError):
+        effective_ratio = 0.6
+    if effective_ratio <= 0.0 or len(rows_list) < 2:
+        return rows_list
+    scores: list[float] = []
+    for row in rows_list:
+        value = row.get(score_key)
+        if value is None:
+            return rows_list
+        try:
+            scores.append(float(value))
+        except (TypeError, ValueError):
+            return rows_list
+    top = max(scores)
+    if top <= 0.0:
+        return rows_list
+    floor = top * min(1.0, max(0.0, effective_ratio))
+    return [
+        row
+        for row, score in zip(rows_list, scores, strict=True)
+        if score >= floor
+    ]
+
+
 SUSPICIOUS_TAG = "[!suspicious]"
 
 
@@ -831,6 +872,7 @@ __all__ = [
     "HEADER",
     "TURN_EVIDENCE_MAX_CHARS",
     "TURN_EVIDENCE_MIN_SCORE",
+    "apply_relative_score_floor",
     "build_prefetch_block",
     "is_profile_query",
     "select_facts",

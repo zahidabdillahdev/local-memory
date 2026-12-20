@@ -4,11 +4,14 @@ Usage:
     python3 -m core.eval_recall --db /path/to/local_memory.db --cases cases.json
 
 The case file is a JSON list of objects with ``query`` and ``expected``. Optional
-fields: ``kind`` (``fact``, ``session``, or ``negative``), ``category`` (fact
-category filter), ``group`` (scenario label for reporting), and ``forbidden``
-(string or list of strings that must not appear in the top results). Negative
-cases may omit ``expected`` and are checked against ``forbidden`` and, when
-embeddings are enabled, the negative score threshold.
+fields: ``kind`` (``fact``, ``session``, ``prefetch``, or ``negative``),
+``category`` (fact category filter), ``group`` (scenario label for reporting),
+and ``forbidden`` (string or list of strings that must not appear in the top
+results). Negative cases may omit ``expected`` and are checked against
+``forbidden`` and, when embeddings are enabled, the negative score threshold.
+``prefetch`` cases run the hybrid search, the relative score floor, and the
+prefetch selection limit; optional fields ``prefetch_limit`` and
+``prefetch_relative_floor`` override the defaults.
 """
 
 from __future__ import annotations
@@ -27,12 +30,12 @@ from typing import Any, Iterable
 
 try:  # package import when run as a plugin module
     from .embeddings import EmbeddingIndex, build_embedder
-    from .recall import is_profile_query
+    from .recall import apply_relative_score_floor, is_profile_query, select_facts
     from .sessions import SessionRecall
     from .store import MemoryStore
 except ImportError:  # direct script run
     from core.embeddings import EmbeddingIndex, build_embedder
-    from core.recall import is_profile_query
+    from core.recall import apply_relative_score_floor, is_profile_query, select_facts
     from core.sessions import SessionRecall
     from core.store import MemoryStore
 
@@ -41,7 +44,7 @@ except ImportError:  # direct script run
 class Case:
     query: str
     expected: str
-    kind: str = "fact"  # fact | session | negative
+    kind: str = "fact"  # fact | session | prefetch | negative
     category: str | None = None
     group: str = "general"
     forbidden: tuple[str, ...] = ()
@@ -53,6 +56,8 @@ class Case:
     min_vector: float | None = None
     as_of: str = ""
     belief_as_of: str = ""
+    prefetch_limit: int = 5
+    prefetch_relative_floor: float | None = None
 
 
 def _haystack(row: dict[str, Any]) -> str:
@@ -265,6 +270,20 @@ def run_cases(
                     as_of=case.as_of,
                     belief_as_of=case.belief_as_of,
                 )
+        if case.kind == "prefetch":
+            ratio = (
+                0.6
+                if case.prefetch_relative_floor is None
+                else float(case.prefetch_relative_floor)
+            )
+            results = apply_relative_score_floor(results, ratio=ratio)
+            results = select_facts(
+                results,
+                limit=max(1, int(case.prefetch_limit)),
+                min_trust=0.3,
+                skip_builtin_mirrors=True,
+                skip_builtin_imports=True,
+            )
         return results, query_vector, embed_error
 
     try:
@@ -548,6 +567,12 @@ def _load_cases(path: str | Path) -> list[Case]:
                 ),
                 as_of=str(item.get("as_of") or ""),
                 belief_as_of=str(item.get("belief_as_of") or ""),
+                prefetch_limit=int(item.get("prefetch_limit") or 5),
+                prefetch_relative_floor=(
+                    float(item["prefetch_relative_floor"])
+                    if item.get("prefetch_relative_floor") is not None
+                    else None
+                ),
             )
         )
     return cases

@@ -190,6 +190,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "db_path": "local_memory.db",
     "prefetch_limit": 5,
     "prefetch_char_limit": 6000,
+    "prefetch_relative_floor": 0.6,
+    "prefetch_expand_linked": True,
     "skip_builtin_mirrors": True,
     "skip_builtin_imports": True,
     "session_prefetch_limit": 5,
@@ -435,6 +437,15 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
             1000, min(20000, int(float(config.get("prefetch_char_limit", 6000)))))
     except (TypeError, ValueError):
         result["prefetch_char_limit"] = 6000
+    try:
+        result["prefetch_relative_floor"] = max(
+            0.0, min(1.0, float(config.get("prefetch_relative_floor", 0.6)))
+        )
+    except (TypeError, ValueError):
+        result["prefetch_relative_floor"] = 0.6
+    result["prefetch_expand_linked"] = _coerce_bool(
+        config.get("prefetch_expand_linked"), True
+    )
     result["skip_builtin_mirrors"] = _coerce_bool(
         config.get("skip_builtin_mirrors"), True
     )
