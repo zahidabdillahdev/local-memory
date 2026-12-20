@@ -8147,7 +8147,7 @@ def register(ctx: Any) -> None:
     ctx.register_auxiliary_task(
         "local_memory_representation",
         display_name="Local memory profile representation",
-        description="Build the daily structured Honcho-style user profile.",
+        description="Build the daily structured local-memory user profile representation.",
         defaults={"timeout": 45},
     )
     ctx.register_auxiliary_task(

@@ -18,6 +18,7 @@ from core.accel import optional_numpy  # noqa: E402
 from core.embeddings import (  # noqa: E402
     EmbeddingIndex,
     HashEmbeddingProvider,
+    bump_embedding_cache_epoch,
     pack_vector,
     unpack_vector,
 )
@@ -231,6 +232,19 @@ class EmbeddingIndexCacheTests(unittest.TestCase):
         finally:
             recall.close()
 
+    def test_embedding_cache_budget_falls_back_to_sql_scan(self) -> None:
+        vectors = self._fill(96)
+        self.index._vector_cache.max_rows = 1
+        query = vectors[0]
+        result = self.index.scores(query, "fact", limit=5)
+        self.assertIn("1", result)
+        stats = self.index.vector_cache_stats()
+        self.assertEqual(stats["builds"], 0)
+        self.assertEqual(stats["skipped_keys"], 1)
+        again = self.index.scores(query, "fact", limit=5)
+        self.assertIn("1", again)
+        self.assertEqual(self.index.vector_cache_stats()["builds"], 0)
+
     def test_quantized_storage_reduces_size_and_keeps_recall(self) -> None:
         vectors = _unit_vectors(140, 64, seed=29)
         queries = _unit_vectors(20, 64, seed=31)
@@ -273,6 +287,28 @@ class EmbeddingIndexCacheTests(unittest.TestCase):
                     candidate.close()
         finally:
             reference.close()
+
+
+class CacheEpochTests(unittest.TestCase):
+    class _FailingConnection:
+        def __init__(self, exc: Exception) -> None:
+            self._exc = exc
+
+        def execute(self, *_args: object, **_kwargs: object) -> object:
+            raise self._exc
+
+    def test_missing_meta_table_is_ignored(self) -> None:
+        bump_embedding_cache_epoch(
+            self._FailingConnection(sqlite3.OperationalError("no such table: meta"))
+        )
+
+    def test_real_epoch_errors_are_not_swallowed(self) -> None:
+        with self.assertRaises(sqlite3.OperationalError):
+            bump_embedding_cache_epoch(
+                self._FailingConnection(
+                    sqlite3.OperationalError("database is locked")
+                )
+            )
 
 
 @unittest.skipUnless(NUMPY is not None, "numpy not installed")
