@@ -185,6 +185,10 @@ class BrandingTests(unittest.TestCase):
         self.assertIn("Choose Your Mode in 10 Seconds", readme)
         self.assertIn("Free and open source (MIT)", readme)
         self.assertIn("## Privacy, Security & Disclosure", readme)
+        self.assertGreaterEqual(readme.count("```mermaid"), 3)
+        self.assertIn("flowchart TD", readme)
+        self.assertIn("erDiagram", readme)
+        self.assertIn("## Schema v22", readme)
         self.assertIn("assets/architecture.svg", readme)
         self.assertIn("assets/pipeline.svg", readme)
         self.assertIn("hermes local-memory doctor", readme)
@@ -330,6 +334,8 @@ class BrandingTests(unittest.TestCase):
         self.assertIn("简体中文", chinese)
         self.assertIn("hermes plugins install", chinese)
         self.assertIn("git clone", chinese)
+        self.assertGreaterEqual(chinese.count("```mermaid"), 3)
+        self.assertIn("erDiagram", chinese)
 
     def test_public_docs_have_no_repository_placeholders(self) -> None:
         for relative in (
