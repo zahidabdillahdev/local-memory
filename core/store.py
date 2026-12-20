@@ -10181,12 +10181,16 @@ class MemoryStore:
                         )
 
                     cached_scores = None
-                    candidate_id_set = set(candidate_ids)
-                    existing_candidate_ids = [
-                        int(fact_id)
-                        for fact_id in candidates
-                        if int(fact_id) in candidate_id_set
-                    ]
+                    existing_ids = {
+                        int(fact_id) for fact_id in candidates
+                    }
+                    existing_candidate_ids: list[int] = []
+                    if existing_ids:
+                        existing_candidate_ids = [
+                            int(owner_id)
+                            for owner_id in candidate_ids
+                            if int(owner_id) in existing_ids
+                        ]
                     if not narrow_cold:
                         cached_scores = self._turn_vector_cache.search(
                             vector_key,
