@@ -17,6 +17,7 @@ import argparse
 import json
 import math
 import re
+import resource
 import sys
 import time
 import tracemalloc
@@ -47,6 +48,9 @@ class Case:
     scope_id: str = ""
     scope_ids: tuple[str, ...] | None = None
     include_superseded: bool = False
+    associative_enabled: bool = False
+    min_match_score: float | None = None
+    min_vector: float | None = None
     as_of: str = ""
     belief_as_of: str = ""
 
@@ -91,11 +95,22 @@ def _duplicate_counts(results: list[dict[str, Any]]) -> tuple[int, int]:
 
 def _has_provenance(row: dict[str, Any]) -> bool:
     return bool(
-        row.get("source")
-        or row.get("source_event_id")
+        row.get("source_event_id")
         or row.get("source_session_id")
         or row.get("session_id")
     )
+
+
+def _has_source_label(row: dict[str, Any]) -> bool:
+    return bool(row.get("source"))
+
+
+def _process_peak_rss_bytes() -> int | None:
+    try:
+        usage = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    except (AttributeError, OSError, ValueError):
+        return None
+    return usage if sys.platform == "darwin" else usage * 1024
 
 
 def _percentile(values: list[float], percentile: float) -> float | None:
@@ -194,6 +209,16 @@ def run_cases(
                     scope_ids=case.scope_ids,
                 )
         else:
+            effective_min_match = (
+                min_match_score
+                if case.min_match_score is None
+                else float(case.min_match_score)
+            )
+            effective_min_vector = (
+                min_vector
+                if case.min_vector is None
+                else float(case.min_vector)
+            )
             if index is not None and query_vector:
                 scores = index.scores(query_vector, "fact", limit=50)
                 results = store.search_hybrid(
@@ -204,9 +229,27 @@ def run_cases(
                     scope_id=case.scope_id,
                     scope_ids=case.scope_ids,
                     include_superseded=case.include_superseded,
+                    associative_enabled=case.associative_enabled,
                     profile_intent=is_profile_query(case.query),
-                    min_match_score=min_match_score,
-                    min_vector=min_vector,
+                    min_match_score=effective_min_match,
+                    min_vector=effective_min_vector,
+                    user_pref_min_vector=user_pref_min_vector,
+                    as_of=case.as_of,
+                    belief_as_of=case.belief_as_of,
+                )
+            elif case.associative_enabled:
+                results = store.search_hybrid(
+                    case.query,
+                    vector_scores=None,
+                    limit=fetch_k,
+                    category=case.category,
+                    scope_id=case.scope_id,
+                    scope_ids=case.scope_ids,
+                    include_superseded=case.include_superseded,
+                    associative_enabled=True,
+                    profile_intent=is_profile_query(case.query),
+                    min_match_score=effective_min_match,
+                    min_vector=effective_min_vector,
                     user_pref_min_vector=user_pref_min_vector,
                     as_of=case.as_of,
                     belief_as_of=case.belief_as_of,
@@ -235,6 +278,9 @@ def run_cases(
             duplicate_count, duplicate_total = _duplicate_counts(results)
             token_count = sum(_estimate_tokens(_haystack(row)) for row in results)
             provenance_count = sum(1 for row in results if _has_provenance(row))
+            source_label_count = sum(
+                1 for row in results if _has_source_label(row)
+            )
             if case.kind == "negative":
                 checks: list[bool] = []
                 if case.forbidden:
@@ -273,6 +319,7 @@ def run_cases(
                     "duplicate_count": duplicate_count,
                     "duplicate_total": duplicate_total,
                     "provenance_count": provenance_count,
+                    "source_label_count": source_label_count,
                     "token_count": token_count,
                     "latency_ms": round(elapsed_ms, 3),
                     "top": (results[0].get("text") or results[0].get("title") or "")[:120]
@@ -330,6 +377,10 @@ def run_cases(
     provenance_total = sum(row["provenance_count"] for row in rows)
     evidence_coverage = (
         provenance_total / total_results if total_results else None
+    )
+    source_label_total = sum(row["source_label_count"] for row in rows)
+    source_label_coverage = (
+        source_label_total / total_results if total_results else None
     )
     token_total = sum(row["token_count"] for row in rows)
     tokens_per_recall = token_total / len(rows) if rows else 0.0
@@ -425,13 +476,19 @@ def run_cases(
         "evidence_coverage": (
             round(evidence_coverage, 3) if evidence_coverage is not None else None
         ),
+        "source_label_coverage": (
+            round(source_label_coverage, 3)
+            if source_label_coverage is not None
+            else None
+        ),
         "tokens_per_recall": round(tokens_per_recall, 1),
         "latency_p50_ms": _percentile(latencies, 50),
         "latency_p95_ms": _percentile(latencies, 95),
         "warm_latency_p50_ms": _percentile(warm_latencies, 50),
         "warm_latency_p95_ms": _percentile(warm_latencies, 95),
         "db_bytes": _db_bytes(db_path),
-        "peak_ram_bytes": peak_ram_bytes,
+        "python_peak_bytes": peak_ram_bytes,
+        "process_peak_rss_bytes": _process_peak_rss_bytes(),
         "groups": groups,
         "embedding_errors": errors,
     }
@@ -478,6 +535,17 @@ def _load_cases(path: str | Path) -> list[Case]:
                 scope_id=str(item.get("scope_id") or ""),
                 scope_ids=scope_ids,
                 include_superseded=bool(item.get("include_superseded", False)),
+                associative_enabled=bool(item.get("associative_enabled", False)),
+                min_match_score=(
+                    float(item["min_match_score"])
+                    if item.get("min_match_score") is not None
+                    else None
+                ),
+                min_vector=(
+                    float(item["min_vector"])
+                    if item.get("min_vector") is not None
+                    else None
+                ),
                 as_of=str(item.get("as_of") or ""),
                 belief_as_of=str(item.get("belief_as_of") or ""),
             )
@@ -604,6 +672,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"duplicate_rate={result['duplicate_rate']}")
     if result["evidence_coverage"] is not None:
         print(f"evidence_coverage={result['evidence_coverage']}")
+    if result["source_label_coverage"] is not None:
+        print(f"source_label_coverage={result['source_label_coverage']}")
     print(
         f"tokens_per_recall={result['tokens_per_recall']}  "
         f"latency_p50_ms={result['latency_p50_ms']}  "
@@ -615,7 +685,9 @@ def main(argv: list[str] | None = None) -> int:
             f"warm_latency_p95_ms={result['warm_latency_p95_ms']}"
         )
     print(
-        f"db_bytes={result['db_bytes']}  peak_ram_bytes={result['peak_ram_bytes']}"
+        f"db_bytes={result['db_bytes']}  "
+        f"python_peak_bytes={result['python_peak_bytes']}  "
+        f"process_peak_rss_bytes={result['process_peak_rss_bytes']}"
     )
     if result.get("embedding_errors"):
         print(f"embedding_errors={len(result['embedding_errors'])}")
