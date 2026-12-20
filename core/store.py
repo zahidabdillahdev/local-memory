@@ -25,6 +25,7 @@ try:
     from .choices import CATEGORIES, LINK_RELATIONS, OUTCOME_STATUSES
     from .embeddings import (
         EMBEDDING_TABLE_SQL,
+        bump_embedding_cache_epoch,
         chunk_embedding_coverage,
         cosine,
         embedding_index_coverage,
@@ -56,6 +57,7 @@ try:
     from .vector_search import (
         VECTOR_FORMAT_FLOAT32,
         EventChunkMetadataCache,
+        VectorCacheBudgetExceeded,
         VectorMatrixCache,
         build_vector_matrix,
         encode_vector,
@@ -66,6 +68,7 @@ except ImportError:  # direct import from the plugin directory
     from core.choices import CATEGORIES, LINK_RELATIONS, OUTCOME_STATUSES
     from core.embeddings import (
         EMBEDDING_TABLE_SQL,
+        bump_embedding_cache_epoch,
         chunk_embedding_coverage,
         cosine,
         embedding_index_coverage,
@@ -96,6 +99,7 @@ except ImportError:  # direct import from the plugin directory
     from core.vector_search import (
         VECTOR_FORMAT_FLOAT32,
         EventChunkMetadataCache,
+        VectorCacheBudgetExceeded,
         VectorMatrixCache,
         build_vector_matrix,
         encode_vector,
@@ -106,6 +110,10 @@ logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 22
 MAX_FACT_CHARS = 8000
+# In-memory event-chunk vector cache budget.  Above this the search falls back
+# to the filtered SQL scan instead of retaining a large matrix.
+EVENT_CHUNK_VECTOR_MAX_ROWS = 50_000
+EVENT_CHUNK_VECTOR_MAX_BYTES = 64 * 1024 * 1024
 # Bounded page size for observation/session-learning lists.  Review surfaces
 # request larger pages than the historical 200-row UI cap; ordinary callers
 # still pass their own small limits.
@@ -1259,7 +1267,11 @@ class MemoryStore:
             str(self.db_path), check_same_thread=False, timeout=5.0
         )
         self._turn_vector_cache = VectorMatrixCache(
-            self._conn, name="event_chunks", lock=self._lock
+            self._conn,
+            name="event_chunks",
+            lock=self._lock,
+            max_rows=EVENT_CHUNK_VECTOR_MAX_ROWS,
+            max_bytes=EVENT_CHUNK_VECTOR_MAX_BYTES,
         )
         self._turn_metadata_cache = EventChunkMetadataCache(
             self._conn, name="event_chunk_metadata", lock=self._lock
@@ -2811,6 +2823,7 @@ class MemoryStore:
                 "DELETE FROM embeddings WHERE owner_type = 'fact' AND owner_id = ?",
                 (str(int(fact_id)),),
             )
+            bump_embedding_cache_epoch(self._conn)
             metadata: dict[str, Any] = {
                 "reason": redact_secrets(str(reason or ""))
             }
@@ -5374,6 +5387,8 @@ class MemoryStore:
                             "AND CAST(owner_id AS INTEGER) NOT IN "
                             "(SELECT id FROM facts)"
                         )
+                        if cursor.rowcount:
+                            bump_embedding_cache_epoch(self._conn)
                     report["orphaned_embeddings_removed"] = max(
                         0, int(cursor.rowcount or 0)
                     )
@@ -5388,6 +5403,8 @@ class MemoryStore:
                                     "WHERE COALESCE(model, '') <> ?",
                                     (str(embedding_model),),
                                 )
+                                if cursor.rowcount:
+                                    bump_embedding_cache_epoch(self._conn)
                             report["stale_embedding_vectors_removed"] = max(
                                 0, int(cursor.rowcount or 0)
                             )
@@ -8750,6 +8767,8 @@ class MemoryStore:
                 (fact_id, fact_id),
             ),
         }
+        if purged["embeddings"]:
+            bump_embedding_cache_epoch(self._conn)
         if purge_source and source_event_id is not None:
             source_event_id = int(source_event_id)
             purged.update(
@@ -10069,19 +10088,21 @@ class MemoryStore:
                             str(row["session_id"]) for row in deleted_rows
                         ]
                     except sqlite3.Error:
+                        metadata_snapshot = None
                         deleted_sessions = []
-                    candidate_ids = metadata_snapshot.candidate_ids(
-                        session_id=session_id,
-                        role=role,
-                        embedding_model=str(embedding_model or ""),
-                        peer_id=peer_id,
-                        workspace_id=workspace_id,
-                        scope_id=scope_id,
-                        scope_ids=scope_ids,
-                        all_scopes=all_scopes,
-                        deleted_session_ids=deleted_sessions,
-                    ).tolist()
-                else:
+                    if metadata_snapshot is not None:
+                        candidate_ids = metadata_snapshot.candidate_ids(
+                            session_id=session_id,
+                            role=role,
+                            embedding_model=str(embedding_model or ""),
+                            peer_id=peer_id,
+                            workspace_id=workspace_id,
+                            scope_id=scope_id,
+                            scope_ids=scope_ids,
+                            all_scopes=all_scopes,
+                            deleted_session_ids=deleted_sessions,
+                        ).tolist()
+                if metadata_snapshot is None:
                     id_sql = (
                         "SELECT c.id FROM event_chunks c "
                         "JOIN events e ON e.id = c.event_id "
@@ -10095,12 +10116,55 @@ class MemoryStore:
                 if not candidate_ids:
                     accelerated = True
                 else:
+                    vector_key = ("event_chunks", len(query_values))
+                    cache_warm = self._turn_vector_cache.has(vector_key)
+                    metadata_total = (
+                        metadata_snapshot.rows
+                        if metadata_snapshot is not None
+                        else 0
+                    )
+                    narrow_cold = bool(
+                        metadata_snapshot is not None
+                        and not cache_warm
+                        and len(candidate_ids) * 4 < max(1, metadata_total)
+                    )
 
                     def chunk_loader() -> tuple[list[str], Any] | None:
+                        max_rows = (
+                            self._turn_vector_cache.max_rows
+                            or EVENT_CHUNK_VECTOR_MAX_ROWS
+                        )
+                        max_bytes = (
+                            self._turn_vector_cache.max_bytes
+                            or EVENT_CHUNK_VECTOR_MAX_BYTES
+                        )
+                        row_budget = min(
+                            max_rows,
+                            max(
+                                1,
+                                max_bytes // max(1, len(query_values) * 4),
+                            ),
+                        )
                         with self._lock:
+                            count_row = self._conn.execute(
+                                "SELECT COUNT(*) AS n FROM event_chunks "
+                                "WHERE embedding IS NOT NULL"
+                            ).fetchone()
+                            count = (
+                                int(count_row["n"] or 0)
+                                if count_row is not None
+                                else 0
+                            )
+                            if count > row_budget:
+                                raise VectorCacheBudgetExceeded(
+                                    "event chunk vector cache needs "
+                                    f"{count} rows, budget is {row_budget}"
+                                )
                             vector_rows = self._conn.execute(
                                 "SELECT id, embedding, embedding_dim "
-                                "FROM event_chunks WHERE embedding IS NOT NULL"
+                                "FROM event_chunks WHERE embedding IS NOT NULL "
+                                "LIMIT ?",
+                                (row_budget,),
                             ).fetchall()
                         return build_vector_matrix(
                             vector_rows,
@@ -10111,13 +10175,15 @@ class MemoryStore:
                             strict=False,
                         )
 
-                    cached_scores = self._turn_vector_cache.search(
-                        ("event_chunks", len(query_values)),
-                        chunk_loader,
-                        query_values,
-                        candidate_ids=candidate_ids,
-                        limit=vector_pool,
-                    )
+                    cached_scores = None
+                    if not narrow_cold:
+                        cached_scores = self._turn_vector_cache.search(
+                            vector_key,
+                            chunk_loader,
+                            query_values,
+                            candidate_ids=candidate_ids,
+                            limit=vector_pool,
+                        )
                     if cached_scores is not None:
                         accelerated = True
                         if cached_scores:
@@ -10158,7 +10224,13 @@ class MemoryStore:
                 ) + filters
                 with self._lock:
                     rows = self._conn.execute(sql, tuple(params)).fetchall()
-                if numpy is not None and len(rows) > 32:
+                if (
+                    numpy is not None
+                    and len(rows) > 32
+                    and len(rows) <= EVENT_CHUNK_VECTOR_MAX_ROWS
+                    and len(rows) * len(query_values) * 4
+                    <= EVENT_CHUNK_VECTOR_MAX_BYTES
+                ):
                     valid_rows: list[Any] = []
                     vectors: list[Any] = []
                     for row in rows:
