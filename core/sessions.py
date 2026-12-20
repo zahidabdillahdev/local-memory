@@ -91,6 +91,8 @@ except ImportError:  # direct import from the plugin directory
 
 BACKFILL_MARKER = "state_backfill_v1"
 MAX_EVENT_CHARS = 500
+MIN_EVENT_CHARS = 100
+MAX_EVENT_CHARS_LIMIT = 2000
 MAX_SUMMARY_CHARS = 1000
 
 _SCHEMA = """
@@ -205,6 +207,16 @@ def _snippet(text: Any, limit: int = MAX_EVENT_CHARS) -> str:
     if len(value) <= limit:
         return value
     return value[: max(0, limit - 3)].rstrip() + "..."
+
+
+def clamp_event_chars(value: Any) -> int:
+    """Clamp a caller-requested event snippet length to the safe range."""
+
+    try:
+        limit = int(value)
+    except (TypeError, ValueError):
+        limit = MAX_EVENT_CHARS
+    return max(MIN_EVENT_CHARS, min(limit, MAX_EVENT_CHARS_LIMIT))
 
 
 def _normalize_session_id(session_id: Any) -> str:
@@ -1179,6 +1191,7 @@ class SessionRecall:
         query: str,
         *,
         limit: int = 8,
+        max_chars: int = MAX_EVENT_CHARS,
         session_id: str = "",
         role: str = "",
         peer_id: str = "",
@@ -1225,17 +1238,23 @@ class SessionRecall:
         params.append(limit)
         with self._lock:
             rows = self._conn.execute(sql, params).fetchall()
-        return [
-            {
-                "id": int(row["id"]),
-                "session_id": row["session_id"],
-                "role": row["role"],
-                "created_at": row["created_at"],
-                "snippet": _snippet(row["content"]),
-                "rank": float(row["rank"]),
-            }
-            for row in rows
-        ]
+        snippet_chars = clamp_event_chars(max_chars)
+        results: list[dict[str, Any]] = []
+        for row in rows:
+            content = str(row["content"] or "")
+            normalized_length = len(" ".join(content.split()))
+            results.append(
+                {
+                    "id": int(row["id"]),
+                    "session_id": row["session_id"],
+                    "role": row["role"],
+                    "created_at": row["created_at"],
+                    "snippet": _snippet(content, limit=snippet_chars),
+                    "truncated": normalized_length > snippet_chars,
+                    "rank": float(row["rank"]),
+                }
+            )
+        return results
 
     # -- session summaries -------------------------------------------------
 
