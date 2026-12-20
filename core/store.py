@@ -55,6 +55,7 @@ try:
     from .turn_index import build_event_chunks
     from .vector_search import (
         VECTOR_FORMAT_FLOAT32,
+        EventChunkMetadataCache,
         VectorMatrixCache,
         build_vector_matrix,
         encode_vector,
@@ -94,6 +95,7 @@ except ImportError:  # direct import from the plugin directory
     from core.turn_index import build_event_chunks
     from core.vector_search import (
         VECTOR_FORMAT_FLOAT32,
+        EventChunkMetadataCache,
         VectorMatrixCache,
         build_vector_matrix,
         encode_vector,
@@ -1259,6 +1261,9 @@ class MemoryStore:
         self._turn_vector_cache = VectorMatrixCache(
             self._conn, name="event_chunks", lock=self._lock
         )
+        self._turn_metadata_cache = EventChunkMetadataCache(
+            self._conn, name="event_chunk_metadata", lock=self._lock
+        )
         try:
             self._conn.row_factory = sqlite3.Row
             configure_connection(self._conn, foreign_keys=True)
@@ -1715,6 +1720,11 @@ class MemoryStore:
         """Return in-memory turn-vector cache counters (diagnostics/tests)."""
 
         return self._turn_vector_cache.stats()
+
+    def vector_metadata_cache_stats(self) -> dict[str, Any]:
+        """Return event-chunk metadata cache counters (diagnostics/tests)."""
+
+        return self._turn_metadata_cache.stats()
 
     def __enter__(self) -> "MemoryStore":
         return self
@@ -8788,6 +8798,9 @@ class MemoryStore:
         purged["facts"] = self._delete_count(
             "DELETE FROM facts WHERE id = ?", (fact_id,)
         )
+        if purged.get("event_chunks_deleted") or purged.get("events_deleted"):
+            self._turn_vector_cache.invalidate()
+            self._turn_metadata_cache.invalidate()
         return purged
 
     # -- v20 stage reports and gated session learnings ---------------------
@@ -9925,6 +9938,7 @@ class MemoryStore:
                     )
                     embedded += 1
             self._turn_vector_cache.invalidate()
+            self._turn_metadata_cache.invalidate()
         return {
             "status": status,
             "embedded": embedded,
@@ -10027,14 +10041,57 @@ class MemoryStore:
             numpy = _optional_numpy()
             accelerated = False
             if numpy is not None:
-                id_sql = (
-                    "SELECT c.id FROM event_chunks c "
-                    "JOIN events e ON e.id = c.event_id "
-                    "WHERE c.embedding IS NOT NULL"
-                ) + filters
-                with self._lock:
-                    id_rows = self._conn.execute(id_sql, tuple(params)).fetchall()
-                candidate_ids = [int(row["id"]) for row in id_rows]
+                candidate_ids: list[int] = []
+
+                def metadata_loader() -> list[Any] | None:
+                    limit = self._turn_metadata_cache.max_rows + 1
+                    with self._lock:
+                        return self._conn.execute(
+                            "SELECT c.id, c.session_id, c.role, c.embedding_model, "
+                            "e.peer_id, e.workspace_id, e.scope_id "
+                            "FROM event_chunks c "
+                            "JOIN events e ON e.id = c.event_id "
+                            "WHERE c.embedding IS NOT NULL "
+                            "ORDER BY c.id LIMIT ?",
+                            (limit,),
+                        ).fetchall()
+
+                metadata_snapshot = self._turn_metadata_cache.get_or_build(
+                    metadata_loader
+                )
+                if metadata_snapshot is not None:
+                    try:
+                        with self._lock:
+                            deleted_rows = self._conn.execute(
+                                "SELECT session_id FROM deleted_sessions"
+                            ).fetchall()
+                        deleted_sessions = [
+                            str(row["session_id"]) for row in deleted_rows
+                        ]
+                    except sqlite3.Error:
+                        deleted_sessions = []
+                    candidate_ids = metadata_snapshot.candidate_ids(
+                        session_id=session_id,
+                        role=role,
+                        embedding_model=str(embedding_model or ""),
+                        peer_id=peer_id,
+                        workspace_id=workspace_id,
+                        scope_id=scope_id,
+                        scope_ids=scope_ids,
+                        all_scopes=all_scopes,
+                        deleted_session_ids=deleted_sessions,
+                    ).tolist()
+                else:
+                    id_sql = (
+                        "SELECT c.id FROM event_chunks c "
+                        "JOIN events e ON e.id = c.event_id "
+                        "WHERE c.embedding IS NOT NULL"
+                    ) + filters
+                    with self._lock:
+                        id_rows = self._conn.execute(
+                            id_sql, tuple(params)
+                        ).fetchall()
+                    candidate_ids = [int(row["id"]) for row in id_rows]
                 if not candidate_ids:
                     accelerated = True
                 else:
