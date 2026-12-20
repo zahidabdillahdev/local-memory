@@ -172,31 +172,37 @@ class EmbeddingIndexCacheTests(unittest.TestCase):
         self.assertEqual(updated["999"], 1.0)
         self.assertEqual(self.index.vector_cache_stats()["builds"], 2)
 
-    def test_external_connection_change_invalidates_with_data_version(self) -> None:
+    def test_external_connection_change_invalidates_cache(self) -> None:
         vectors = self._fill(96)
         query = vectors[0]
         self.index.scores(query, "fact", limit=5)
-        other = sqlite3.connect(self.db_path)
+        other = EmbeddingIndex(self.db_path, self.embedder)
         try:
-            with other:
-                other.execute(
-                    "INSERT INTO embeddings (owner_type, owner_id, model, dim, vector, norm, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        "fact",
-                        "9999",
-                        self.embedder.model,
-                        32,
-                        pack_vector(query),
-                        1.0,
-                        "2026-12-20T00:00:00+00:00",
-                    ),
-                )
+            other.upsert("fact", 9999, query)
         finally:
             other.close()
         updated = self.index.scores(query, "fact", limit=5)
         self.assertIn("9999", updated)
         self.assertGreaterEqual(self.index.vector_cache_stats()["builds"], 2)
+
+    def test_unrelated_external_commit_keeps_warm_cache(self) -> None:
+        vectors = self._fill(96)
+        query = vectors[0]
+        self.index.scores(query, "fact", limit=5)
+        outside = sqlite3.connect(self.db_path)
+        try:
+            with outside:
+                outside.execute(
+                    "INSERT INTO meta (key, value) VALUES ('outside_probe', '1') "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+                )
+        finally:
+            outside.close()
+        again = self.index.scores(query, "fact", limit=5)
+        self.assertTrue(again)
+        stats = self.index.vector_cache_stats()
+        self.assertEqual(stats["builds"], 1)
+        self.assertGreaterEqual(stats["hits"], 1)
 
     def test_quantized_storage_reduces_size_and_keeps_recall(self) -> None:
         vectors = _unit_vectors(140, 64, seed=29)
@@ -434,6 +440,56 @@ class EventChunkCacheTests(unittest.TestCase):
         )
         self.assertIsNone(byte_cache.get_or_build(lambda: rows[:1]))
         self.assertTrue(byte_cache.stats()["skipped"])
+
+    def test_narrow_cold_search_skips_full_vector_cache(self) -> None:
+        self._add_chunks(90)
+        query = _unit_vectors(1, 16, seed=41)[0]
+        result = self.store.search_turn_chunks(
+            "",
+            query_vector=query,
+            limit=3,
+            session_id="s0",
+            embedding_model=self.embedder.model,
+        )
+        self.assertTrue(result)
+        self.assertEqual(result[0]["session_id"], "s0")
+        self.assertEqual(self.store.vector_cache_stats()["builds"], 0)
+        self.assertEqual(self.store.vector_metadata_cache_stats()["builds"], 1)
+
+    def test_vector_cache_budget_falls_back_to_filtered_scan(self) -> None:
+        self._add_chunks(90)
+        self.store._turn_vector_cache.max_rows = 1
+        query = _unit_vectors(1, 16, seed=41)[0]
+        first = self.store.search_turn_chunks(
+            "", query_vector=query, limit=3, embedding_model=self.embedder.model
+        )
+        self.assertTrue(first)
+        stats = self.store.vector_cache_stats()
+        self.assertEqual(stats["builds"], 0)
+        self.assertEqual(stats["skipped_keys"], 1)
+        second = self.store.search_turn_chunks(
+            "", query_vector=query, limit=3, embedding_model=self.embedder.model
+        )
+        self.assertTrue(second)
+        self.assertEqual(self.store.vector_cache_stats()["builds"], 0)
+
+    def test_deleted_session_read_error_fails_closed(self) -> None:
+        self._add_chunks(30)
+        query = _unit_vectors(1, 16, seed=41)[0]
+        self.store.search_turn_chunks(
+            "", query_vector=query, limit=3, embedding_model=self.embedder.model
+        )
+        with self.store._conn:
+            self.store._conn.execute(
+                "ALTER TABLE deleted_sessions RENAME TO deleted_sessions_gone"
+            )
+        with self.assertRaises(sqlite3.Error):
+            self.store.search_turn_chunks(
+                "",
+                query_vector=query,
+                limit=3,
+                embedding_model=self.embedder.model,
+            )
 
     def test_backfill_invalidates_turn_cache(self) -> None:
         self._add_chunks(1)

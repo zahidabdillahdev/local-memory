@@ -464,6 +464,31 @@ CREATE INDEX IF NOT EXISTS idx_embeddings_owner
     ON embeddings (owner_type, model);
 """
 
+EMBEDDING_CACHE_EPOCH_KEY = "embedding_cache_epoch"
+
+
+def bump_embedding_cache_epoch(conn: sqlite3.Connection) -> None:
+    """Advance the cross-connection embedding cache token inside a transaction.
+
+    The vector cache still watches ``PRAGMA data_version``, but unrelated
+    commits on other connections (for example recall metrics) must not discard
+    a warm matrix.  Writers call this helper so the cache can tell whether the
+    ``embeddings`` table actually changed.
+    """
+
+    try:
+        row = conn.execute(
+            "SELECT value FROM meta WHERE key = ?", (EMBEDDING_CACHE_EPOCH_KEY,)
+        ).fetchone()
+        current = int(row[0] or 0) if row is not None else 0
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (EMBEDDING_CACHE_EPOCH_KEY, str(current + 1)),
+        )
+    except (sqlite3.Error, TypeError, ValueError):
+        pass
+
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
 
 
@@ -2035,8 +2060,18 @@ class EmbeddingIndex:
             configure_connection(self._conn)
             with self._lock, self._conn:
                 self._conn.executescript(EMBEDDING_TABLE_SQL)
+                try:
+                    self._conn.execute(
+                        "INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)",
+                        (EMBEDDING_CACHE_EPOCH_KEY, "0"),
+                    )
+                except sqlite3.Error:
+                    pass
             self._vector_cache = VectorMatrixCache(
-                self._conn, name="embeddings", lock=self._lock
+                self._conn,
+                name="embeddings",
+                lock=self._lock,
+                change_token=self._embedding_cache_epoch,
             )
             self._dimension_mismatch = False
             self._model_changed = False
@@ -2110,6 +2145,9 @@ class EmbeddingIndex:
         except sqlite3.Error:
             return default
         return str(row["value"]) if row is not None else default
+
+    def _embedding_cache_epoch(self) -> str:
+        return self._get_meta(EMBEDDING_CACHE_EPOCH_KEY, "")
 
     def _set_meta(self, key: str, value: Any) -> None:
         with self._lock, self._conn:
@@ -2271,6 +2309,7 @@ class EmbeddingIndex:
                     now,
                 ),
             )
+            bump_embedding_cache_epoch(self._conn)
         self._vector_cache.invalidate()
 
     def get(
@@ -2327,6 +2366,8 @@ class EmbeddingIndex:
         with self._lock, self._conn:
             cursor = self._conn.execute(sql, tuple(params))
             cleared = int(cursor.rowcount or 0)
+            if cleared:
+                bump_embedding_cache_epoch(self._conn)
         self._vector_cache.invalidate()
         if model_name == self.model and not owner_type:
             self._dimension_mismatch = False
@@ -2348,6 +2389,8 @@ class EmbeddingIndex:
                 "DELETE FROM embeddings WHERE model <> ?", (self.model,)
             )
             cleared = int(cursor.rowcount or 0)
+            if cleared:
+                bump_embedding_cache_epoch(self._conn)
         self._vector_cache.invalidate()
         return cleared
 
@@ -2370,6 +2413,8 @@ class EmbeddingIndex:
                 ):
                     self._conn.execute("DELETE FROM meta WHERE key = ?", (key,))
             cleared = int(cursor.rowcount or 0)
+            if cleared:
+                bump_embedding_cache_epoch(self._conn)
         self._vector_cache.invalidate()
         if not owner_type:
             self._dimension_mismatch = False

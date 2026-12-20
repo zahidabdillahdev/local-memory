@@ -306,6 +306,10 @@ class VectorSnapshot:
         return {self.ids[int(index)]: float(scores[int(index)]) for index in order}
 
 
+class VectorCacheBudgetExceeded(RuntimeError):
+    """Raised by a loader when a vector snapshot would exceed its budget."""
+
+
 class VectorMatrixCache:
     """Small cache of normalized vector snapshots with automatic invalidation."""
 
@@ -316,12 +320,20 @@ class VectorMatrixCache:
         name: str = "vectors",
         lock: threading.RLock | None = None,
         max_snapshots: int = 8,
+        max_rows: int | None = None,
+        max_bytes: int | None = None,
+        change_token: Callable[[], Any] | None = None,
     ) -> None:
         self._conn = conn
         self._name = str(name)
         self._lock = lock or threading.RLock()
         self._max_snapshots = max(1, int(max_snapshots))
+        self.max_rows = int(max_rows) if max_rows is not None else None
+        self.max_bytes = int(max_bytes) if max_bytes is not None else None
+        self._change_token = change_token
+        self._change_token_value: Any = None
         self._snapshots: OrderedDict[Any, VectorSnapshot] = OrderedDict()
+        self._skipped: dict[Any, int | None] = {}
         self._data_version: int | None = None
         self._generation = 0
         self._hits = 0
@@ -335,6 +347,14 @@ class VectorMatrixCache:
             return None
         return int(row[0]) if row is not None else None
 
+    def _read_change_token(self) -> Any:
+        if self._change_token is None:
+            return None
+        try:
+            return self._change_token()
+        except Exception:
+            return None
+
     def _refresh_data_version(self) -> None:
         current = self._read_data_version()
         if (
@@ -343,13 +363,24 @@ class VectorMatrixCache:
             and self._data_version is not None
             and current != self._data_version
         ):
+            token = self._read_change_token()
+            if (
+                self._change_token is not None
+                and token is not None
+                and token == self._change_token_value
+            ):
+                self._data_version = current
+                return
             self._snapshots.clear()
+            self._skipped.clear()
         self._data_version = current
 
     def invalidate(self) -> None:
         with self._lock:
             self._generation += 1
             self._snapshots.clear()
+            self._skipped.clear()
+            self._change_token_value = None
             self._data_version = None
 
     def has(self, key: Any) -> bool:
@@ -369,8 +400,19 @@ class VectorMatrixCache:
                 self._hits += 1
                 self._snapshots.move_to_end(key)
                 return snapshot
+            if (
+                key in self._skipped
+                and self._data_version is not None
+                and self._skipped[key] == self._data_version
+            ):
+                return None
             self._misses += 1
-            loaded = loader()
+            token_before = self._read_change_token()
+            try:
+                loaded = loader()
+            except VectorCacheBudgetExceeded:
+                self._skipped[key] = self._data_version
+                return None
             if loaded is None:
                 return None
             ids, matrix = loaded
@@ -385,9 +427,20 @@ class VectorMatrixCache:
                 return None
             if dim <= 0:
                 return None
+            if (
+                self.max_rows is not None
+                and int(matrix.shape[0]) > self.max_rows
+            ) or (
+                self.max_bytes is not None
+                and int(matrix.nbytes) > self.max_bytes
+            ):
+                self._skipped[key] = self._data_version
+                return None
             snapshot = VectorSnapshot(ids, matrix, dim)
             self._builds += 1
             self._snapshots[key] = snapshot
+            if self._change_token is not None:
+                self._change_token_value = token_before
             while len(self._snapshots) > self._max_snapshots:
                 self._snapshots.popitem(last=False)
             return snapshot
@@ -416,6 +469,9 @@ class VectorMatrixCache:
                 "misses": self._misses,
                 "builds": self._builds,
                 "generation": self._generation,
+                "skipped_keys": len(self._skipped),
+                "max_rows": self.max_rows,
+                "max_bytes": self.max_bytes,
                 "snapshots": [
                     {
                         "rows": snapshot.rows,
