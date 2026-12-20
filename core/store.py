@@ -47,12 +47,16 @@ try:
         derive_evidence_metadata,
         evidence_coverage,
         extract_query_anchors,
+        fact_evidence_metadata,
+        fact_signal_metadata,
         fused_rrf,
         is_indonesian_query,
         passes_signal_gate,
+        select_evidence_rows,
         semantic_fallback_admits,
     )
     from .stale import stale_skip_reason
+    from .temporal import is_historical_query
     from .turn_index import build_event_chunks
     from .vector_search import (
         VECTOR_FORMAT_FLOAT32,
@@ -91,12 +95,16 @@ except ImportError:  # direct import from the plugin directory
         derive_evidence_metadata,
         evidence_coverage,
         extract_query_anchors,
+        fact_evidence_metadata,
+        fact_signal_metadata,
         fused_rrf,
         is_indonesian_query,
         passes_signal_gate,
+        select_evidence_rows,
         semantic_fallback_admits,
     )
     from core.stale import stale_skip_reason
+    from core.temporal import is_historical_query
     from core.turn_index import build_event_chunks
     from core.vector_search import (
         VECTOR_FORMAT_FLOAT32,
@@ -2943,6 +2951,8 @@ class MemoryStore:
         as_of: str = "",
         belief_as_of: str = "",
         recorded_as_of: str = "",
+        diagnostics: bool = False,
+        token_budget: int | None = None,
     ) -> list[dict[str, Any]]:
         terms = query_terms(query)
         if not terms:
@@ -2988,8 +2998,12 @@ class MemoryStore:
                     belief_as_of=belief_as_of,
                 )
 
-            if rows and record_recall:
-                ids = [int(row["id"]) for row in rows]
+            raw_rows = [dict(row) for row in rows]
+            selected, _selection_stats = select_evidence_rows(
+                raw_rows, limit=limit, token_budget=token_budget
+            )
+            if selected and record_recall:
+                ids = [int(row["id"]) for row in selected]
                 placeholders = ",".join("?" for _ in ids)
                 now = utc_now()
                 with self._conn:
@@ -2999,7 +3013,27 @@ class MemoryStore:
                         (now, *ids),
                     )
 
-        return self._decorate_outcomes([dict(row) for row in rows])
+        historical_query = is_historical_query(query)
+        if diagnostics:
+            bm25_ranks = {
+                int(row["id"]): index
+                for index, row in enumerate(raw_rows, start=1)
+                if row.get("id") is not None
+            }
+            for row in selected:
+                fact_id = int(row.get("id") or 0)
+                evidence = fact_evidence_metadata(row)
+                row["signals"] = fact_signal_metadata(
+                    row,
+                    keyword_rank=bm25_ranks.get(fact_id),
+                    temporal_match=(
+                        bool(evidence.get("superseded"))
+                        if historical_query
+                        else None
+                    ),
+                )
+                row["evidence"] = evidence
+        return self._decorate_outcomes(selected)
 
     def search_hybrid(
         self,
@@ -3042,6 +3076,8 @@ class MemoryStore:
         recorded_as_of: str = "",
         stats_out: dict[str, Any] | None = None,
         trace_out: dict[str, Any] | None = None,
+        diagnostics: bool = False,
+        token_budget: int | None = None,
     ) -> list[dict[str, Any]]:
         """Two-stage hybrid FTS5 + vector search.
 
@@ -3650,7 +3686,10 @@ class MemoryStore:
         elif float(min_match_score) > 0.0 or float(min_vector) > 0.0:
             scored = apply_relative_margin(scored)
         scored.sort(key=lambda row: row["match_score"], reverse=True)
-        selected = scored[:limit]
+        selected, selection_stats = select_evidence_rows(
+            scored, limit=limit, token_budget=token_budget
+        )
+        historical_query = is_historical_query(query)
         if trace_out is not None:
             if not scored:
                 for candidate in trace_candidates:
@@ -3662,6 +3701,10 @@ class MemoryStore:
                     "candidate_count": candidate_count,
                     "passed": len(scored),
                     "gate_dropped": max(0, candidate_count - len(scored)),
+                    "duplicates_dropped": selection_stats["duplicates_dropped"],
+                    "budget_dropped": selection_stats["budget_dropped"],
+                    "tokens": selection_stats["tokens"],
+                    "historical_query": historical_query,
                     "selected_ids": [int(row["id"]) for row in selected],
                     "selected_scores": [
                         {
@@ -3693,9 +3736,40 @@ class MemoryStore:
                         if multilingual
                         else 0.0
                     ),
+                    "duplicates_dropped": selection_stats["duplicates_dropped"],
+                    "budget_dropped": selection_stats["budget_dropped"],
+                    "tokens": selection_stats["tokens"],
+                    "historical_query": historical_query,
                     **metadata,
                 }
             )
+        if diagnostics:
+            graph_ranks: dict[int, int] = {}
+            if associative_trace:
+                ordered_graph = sorted(
+                    associative_trace,
+                    key=lambda item: float(item.get("graph_score") or 0.0),
+                    reverse=True,
+                )
+                graph_ranks = {
+                    int(item["fact_id"]): index
+                    for index, item in enumerate(ordered_graph, start=1)
+                }
+            for row in selected:
+                fact_id = int(row.get("id") or 0)
+                evidence = fact_evidence_metadata(row)
+                row["signals"] = fact_signal_metadata(
+                    row,
+                    keyword_rank=bm25_rank.get(fact_id),
+                    semantic_rank=vector_rank.get(fact_id),
+                    graph_rank=graph_ranks.get(fact_id),
+                    temporal_match=(
+                        bool(evidence.get("superseded"))
+                        if historical_query
+                        else None
+                    ),
+                )
+                row["evidence"] = evidence
         if selected:
             ids = [int(row["id"]) for row in selected]
             placeholders = ",".join("?" for _ in ids)

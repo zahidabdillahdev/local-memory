@@ -1387,6 +1387,10 @@ def _search(args: argparse.Namespace) -> int:
             print(f"local-memory search: {exc}", file=sys.stderr)
             return 2
         historical = bool(getattr(args, "historical", False)) or bool(as_of)
+        diagnostics = bool(getattr(args, "diagnostics", False))
+        token_budget = getattr(args, "token_budget", None)
+        if token_budget is not None:
+            token_budget = max(1, int(token_budget))
         vector_scores: dict[str, float] = {}
         if index is not None and embedder is not None:
             try:
@@ -1438,6 +1442,8 @@ def _search(args: argparse.Namespace) -> int:
                     config.get("search_min_match_score", 0.20)
                 ),
                 min_vector=float(config.get("relevance_min_vector", 0.30)),
+                diagnostics=diagnostics,
+                token_budget=token_budget,
             )
         else:
             rows = store.search(
@@ -1450,6 +1456,8 @@ def _search(args: argparse.Namespace) -> int:
                 include_superseded=historical,
                 as_of=as_of,
                 belief_as_of=belief_as_of,
+                diagnostics=diagnostics,
+                token_budget=token_budget,
             )
         related_limit = 0
         try:
@@ -4551,6 +4559,18 @@ def register_cli(subparser: Any) -> None:
         "--historical",
         action="store_true",
         help="include superseded facts for past-state questions",
+    )
+    search.add_argument(
+        "--diagnostics",
+        action="store_true",
+        help="include per-result ranking signals and evidence metadata",
+    )
+    search.add_argument(
+        "--token-budget",
+        type=int,
+        default=None,
+        metavar="TOKENS",
+        help="limit total tokens returned across selected results",
     )
     search.add_argument(
         "--related",
