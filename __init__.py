@@ -4406,6 +4406,22 @@ class LocalMemoryProvider(MemoryProvider):
                             "maximum": 20,
                             "default": 5,
                         },
+                        "diagnostics": {
+                            "type": "boolean",
+                            "default": False,
+                            "description": (
+                                "Attach per-result ranking signals and evidence "
+                                "provenance/validity metadata."
+                            ),
+                        },
+                        "token_budget": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": (
+                                "Optional total token budget across selected "
+                                "results; deduplication still applies first."
+                            ),
+                        },
                         "category": {
                             "type": "string",
                             "enum": sorted(CATEGORIES),
@@ -5432,6 +5448,19 @@ class LocalMemoryProvider(MemoryProvider):
         except (TypeError, ValueError):
             related_limit = 0
         related_limit = max(0, min(5, related_limit))
+        diagnostics = bool(args.get("diagnostics", False))
+        raw_token_budget = args.get("token_budget")
+        token_budget: int | None = None
+        if raw_token_budget not in (None, ""):
+            try:
+                token_budget = max(1, int(raw_token_budget))
+            except (TypeError, ValueError):
+                return _error_meta(
+                    "token_budget must be an integer",
+                    code="INVALID_ARGUMENT",
+                    field="token_budget",
+                    hint="Pass a positive integer token budget or omit it.",
+                )
         category = args.get("category") or None
         read_scope = self._read_scope_kwargs(
             all_scopes=bool(args.get("all_scopes", False)),
@@ -5490,6 +5519,8 @@ class LocalMemoryProvider(MemoryProvider):
                 ),
                 min_vector=float(self._config.get("relevance_min_vector", 0.30)),
                 stats_out=evidence_stats,
+                diagnostics=diagnostics,
+                token_budget=token_budget,
             )
         else:
             rows = self._store.search(  # type: ignore[union-attr]
@@ -5502,6 +5533,8 @@ class LocalMemoryProvider(MemoryProvider):
                 include_superseded=historical,
                 as_of=as_of,
                 belief_as_of=belief_as_of,
+                diagnostics=diagnostics,
+                token_budget=token_budget,
             )
         if not as_of and not belief_as_of:
             rows = self._with_historical_facts(

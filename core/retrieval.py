@@ -406,6 +406,177 @@ def derive_evidence_metadata(
     }
 
 
+def evidence_source_kind(source: Any) -> str:
+    """Classify provenance as direct user input, agent-derived, or other."""
+
+    normalized = str(source or "").strip().lower()
+    if not normalized:
+        return "other"
+    tokens = {token for token in re.findall(r"[a-z0-9]+", normalized) if token}
+    if normalized in {"user", "human", "cli", "manual", "direct_user", "user_direct"}:
+        return "user"
+    if "user" in tokens and "agent" not in tokens:
+        return "user"
+    if tokens & {
+        "agent",
+        "llm",
+        "auto",
+        "session",
+        "checkpoint",
+        "backfill",
+        "builtin",
+        "extraction",
+        "outcome",
+    }:
+        return "agent"
+    return "other"
+
+
+def fact_evidence_metadata(row: dict[str, Any]) -> dict[str, Any]:
+    """Return deterministic provenance and validity fields for a fact row."""
+
+    superseded = bool(
+        row.get("superseded_at")
+        or row.get("superseded_by")
+        or row.get("supersede_reason")
+    )
+    flagged_stale = bool(row.get("flagged_stale"))
+    quarantined = bool(row.get("quarantine_reason"))
+    return {
+        "source": str(row.get("source") or ""),
+        "source_kind": evidence_source_kind(row.get("source")),
+        "valid": not (superseded or flagged_stale or quarantined),
+        "superseded": superseded,
+        "flagged_stale": flagged_stale,
+        "quarantined": quarantined,
+        "pinned": bool(row.get("pinned")),
+        "valid_from": row.get("valid_from"),
+        "valid_to": row.get("valid_to"),
+        "source_event_id": row.get("source_event_id"),
+        "source_session_id": row.get("source_session_id"),
+    }
+
+
+def fact_signal_metadata(
+    row: dict[str, Any],
+    *,
+    keyword_rank: int | None = None,
+    semantic_rank: int | None = None,
+    graph_rank: int | None = None,
+    temporal_match: bool | None = None,
+) -> dict[str, Any]:
+    """Return per-result ranking signals without changing ranking itself."""
+
+    return {
+        "semantic_rank": semantic_rank,
+        "keyword_rank": keyword_rank,
+        "graph_rank": graph_rank,
+        "temporal_match": temporal_match,
+        "vector_score": row.get("vector_score"),
+        "bm25_score": row.get("bm25_score"),
+        "rrf_score": row.get("rrf_score"),
+        "anchor_score": row.get("anchor_score"),
+        "graph_score": row.get("graph_score"),
+        "match_score": row.get("match_score"),
+    }
+
+
+def estimate_context_tokens(text: Any) -> int:
+    """Small dependency-free token estimate for context budgeting."""
+
+    return len(re.findall(r"\w+", str(text or ""), flags=re.UNICODE))
+
+
+def _normalized_fact_text(row: dict[str, Any]) -> str:
+    return " ".join(
+        re.findall(r"\w+", str(row.get("text") or "").lower(), flags=re.UNICODE)
+    )
+
+
+def _fact_token_set(row: dict[str, Any]) -> set[str]:
+    return set(
+        re.findall(r"\w+", str(row.get("text") or "").lower(), flags=re.UNICODE)
+    )
+
+
+def select_evidence_rows(
+    rows: Sequence[dict[str, Any]],
+    *,
+    limit: int,
+    token_budget: int | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Deduplicate near-identical facts and optionally enforce a token budget.
+
+    The input order is preserved, so scores and ranking are untouched.  Exact
+    normalized duplicates and token-set Jaccard >= 0.90 duplicates (for facts
+    with at least four content tokens) are skipped.  When a duplicate is
+    invalid/superseded and the later candidate is valid, the valid row replaces
+    it without changing the selected position.
+    """
+
+    budget = max(1, int(token_budget)) if token_budget is not None else None
+    selected: list[dict[str, Any]] = []
+    selected_norms: list[str] = []
+    selected_tokens: list[set[str]] = []
+    selected_costs: list[int] = []
+    tokens_used = 0
+    duplicates_dropped = 0
+    budget_dropped = 0
+
+    for row in rows:
+        if len(selected) >= max(1, int(limit)):
+            break
+        normalized = _normalized_fact_text(row)
+        tokens = _fact_token_set(row)
+        duplicate_index: int | None = None
+        for index, existing_norm in enumerate(selected_norms):
+            if normalized and normalized == existing_norm:
+                duplicate_index = index
+                break
+            existing_tokens = selected_tokens[index]
+            if len(tokens) < 4 or len(existing_tokens) < 4:
+                continue
+            union = tokens | existing_tokens
+            if union and len(tokens & existing_tokens) / len(union) >= 0.90:
+                duplicate_index = index
+                break
+        if duplicate_index is not None:
+            duplicates_dropped += 1
+            replacement = row
+            existing_row = selected[duplicate_index]
+            existing_meta = fact_evidence_metadata(existing_row)
+            candidate_meta = fact_evidence_metadata(replacement)
+            if existing_meta["valid"] or not candidate_meta["valid"]:
+                continue
+            cost = estimate_context_tokens(replacement.get("text"))
+            if (
+                budget is not None
+                and tokens_used - selected_costs[duplicate_index] + cost > budget
+            ):
+                continue
+            tokens_used = tokens_used - selected_costs[duplicate_index] + cost
+            selected[duplicate_index] = replacement
+            selected_norms[duplicate_index] = normalized
+            selected_tokens[duplicate_index] = tokens
+            selected_costs[duplicate_index] = cost
+            continue
+        cost = estimate_context_tokens(row.get("text"))
+        if budget is not None and tokens_used + cost > budget:
+            budget_dropped += 1
+            continue
+        selected.append(row)
+        selected_norms.append(normalized)
+        selected_tokens.append(tokens)
+        selected_costs.append(cost)
+        tokens_used += cost
+
+    return selected, {
+        "duplicates_dropped": duplicates_dropped,
+        "budget_dropped": budget_dropped,
+        "tokens": tokens_used,
+    }
+
+
 def apply_relative_margin(
     rows: list[dict[str, Any]], *, margin: float = RELATIVE_SCORE_MARGIN
 ) -> list[dict[str, Any]]:
@@ -709,13 +880,18 @@ __all__ = [
     "answer_type_requirements",
     "answer_type_satisfied",
     "apply_relative_margin",
+    "estimate_context_tokens",
+    "evidence_source_kind",
     "extract_query_anchors",
+    "fact_evidence_metadata",
+    "fact_signal_metadata",
     "derive_evidence_metadata",
     "fused_rrf",
     "has_expansion_intent",
     "has_specific_anchor",
     "is_indonesian_query",
     "passes_signal_gate",
+    "select_evidence_rows",
     "semantic_fallback_admits",
     "query_coverage",
     "rrf_component",
