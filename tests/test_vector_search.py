@@ -505,7 +505,9 @@ class EventChunkCacheTests(unittest.TestCase):
         self.assertIsNone(byte_cache.get_or_build(lambda: rows[:1]))
         self.assertTrue(byte_cache.stats()["skipped"])
 
-    def _add_text_match_competition(self) -> list[float]:
+    def _add_text_match_competition(
+        self, *, high_model: str = "m", target_model: str = "m"
+    ) -> list[float]:
         dim = 32
         query = [0.0] * dim
         query[0] = 1.0
@@ -547,7 +549,7 @@ class EventChunkCacheTests(unittest.TestCase):
                         now,
                         f"ch{index}",
                         pack_vector(query),
-                        "m",
+                        high_model,
                         dim,
                     ),
                 )
@@ -581,7 +583,7 @@ class EventChunkCacheTests(unittest.TestCase):
                     now,
                     "chtarget",
                     pack_vector(target_vector),
-                    "m",
+                    target_model,
                     dim,
                 ),
             )
@@ -611,6 +613,19 @@ class EventChunkCacheTests(unittest.TestCase):
         self.assertTrue(result)
         self.assertEqual(result[0]["session_id"], "target")
         self.assertGreater(result[0]["vector_score"], 0.5)
+
+    def test_old_model_text_match_not_scored_with_filtered_model(self) -> None:
+        query = self._add_text_match_competition(
+            high_model="m2", target_model="m1"
+        )
+        result = self.store.search_turn_chunks(
+            "needle",
+            query_vector=query,
+            limit=1,
+            embedding_model="m2",
+        )
+        self.assertTrue(result)
+        self.assertTrue(result[0]["session_id"].startswith("high-"))
 
     def test_narrow_cold_search_skips_full_vector_cache(self) -> None:
         self._add_chunks(90)
