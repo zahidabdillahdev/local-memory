@@ -10181,6 +10181,9 @@ class MemoryStore:
                         )
 
                     cached_scores = None
+                    existing_candidate_ids = [
+                        int(fact_id) for fact_id in candidates
+                    ]
                     if not narrow_cold:
                         cached_scores = self._turn_vector_cache.search(
                             vector_key,
@@ -10191,6 +10194,19 @@ class MemoryStore:
                         )
                     if cached_scores is not None:
                         accelerated = True
+                        if existing_candidate_ids:
+                            existing_scores = self._turn_vector_cache.search(
+                                vector_key,
+                                chunk_loader,
+                                query_values,
+                                candidate_ids=existing_candidate_ids,
+                                limit=len(existing_candidate_ids),
+                            )
+                            if existing_scores:
+                                for owner_id, score in existing_scores.items():
+                                    existing = candidates.get(int(owner_id))
+                                    if existing is not None and score > 0.0:
+                                        existing["_vector_score"] = float(score)
                         if cached_scores:
                             top_ids = [int(owner_id) for owner_id in cached_scores]
                             placeholders = ",".join("?" for _ in top_ids)
@@ -10301,7 +10317,13 @@ class MemoryStore:
                                     )
                                 for index, row in enumerate(valid_rows):
                                     score = max(0.0, float(scores[index]))
-                                    if score > 0.0:
+                                    if score <= 0.0:
+                                        continue
+                                    row_id = int(row["id"])
+                                    existing = candidates.get(row_id)
+                                    if existing is not None:
+                                        existing["_vector_score"] = score
+                                    else:
                                         best_rows.append((score, dict(row)))
                         else:
                             for row in rows:
@@ -10315,7 +10337,13 @@ class MemoryStore:
                                 except Exception:
                                     continue
                                 score = max(0.0, cosine(query_vector, vector))
-                                if score > 0.0:
+                                if score <= 0.0:
+                                    continue
+                                row_id = int(item["id"])
+                                existing = candidates.get(row_id)
+                                if existing is not None:
+                                    existing["_vector_score"] = score
+                                else:
                                     best_rows.append((score, item))
                         if len(best_rows) > vector_pool:
                             best_rows.sort(

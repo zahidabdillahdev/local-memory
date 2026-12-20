@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -503,6 +504,113 @@ class EventChunkCacheTests(unittest.TestCase):
         )
         self.assertIsNone(byte_cache.get_or_build(lambda: rows[:1]))
         self.assertTrue(byte_cache.stats()["skipped"])
+
+    def _add_text_match_competition(self) -> list[float]:
+        dim = 32
+        query = [0.0] * dim
+        query[0] = 1.0
+        target_vector = [0.0] * dim
+        target_vector[0] = 0.8
+        target_vector[1] = 0.6
+        now = "2026-12-20T00:00:00+00:00"
+        with self.store._conn:
+            for index in range(40):
+                session_id = f"high-{index}"
+                content = f"unrelated filler {index}"
+                event = self.store._conn.execute(
+                    "INSERT INTO events (session_id, turn_id, role, content, content_hash, "
+                    "peer_id, workspace_id, scope_id, source, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        session_id,
+                        f"t{index}",
+                        "user",
+                        content,
+                        f"h{index}",
+                        "local-user",
+                        "hermes",
+                        "",
+                        "turn",
+                        now,
+                    ),
+                )
+                self.store._conn.execute(
+                    "INSERT INTO event_chunks (event_id, session_id, chunk_index, role, "
+                    "content, created_at, content_hash, embedding, embedding_model, embedding_dim) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        event.lastrowid,
+                        session_id,
+                        0,
+                        "user",
+                        content,
+                        now,
+                        f"ch{index}",
+                        pack_vector(query),
+                        "m",
+                        dim,
+                    ),
+                )
+            event = self.store._conn.execute(
+                "INSERT INTO events (session_id, turn_id, role, content, content_hash, "
+                "peer_id, workspace_id, scope_id, source, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "target",
+                    "target-turn",
+                    "user",
+                    "needle target",
+                    "htarget",
+                    "local-user",
+                    "hermes",
+                    "",
+                    "turn",
+                    now,
+                ),
+            )
+            self.store._conn.execute(
+                "INSERT INTO event_chunks (event_id, session_id, chunk_index, role, "
+                "content, created_at, content_hash, embedding, embedding_model, embedding_dim) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    event.lastrowid,
+                    "target",
+                    0,
+                    "user",
+                    "needle target",
+                    now,
+                    "chtarget",
+                    pack_vector(target_vector),
+                    "m",
+                    dim,
+                ),
+            )
+        return query
+
+    def test_text_match_outside_vector_pool_keeps_score_without_numpy(self) -> None:
+        query = self._add_text_match_competition()
+        with mock.patch("core.store._optional_numpy", return_value=None):
+            result = self.store.search_turn_chunks(
+                "needle",
+                query_vector=query,
+                limit=1,
+                embedding_model="m",
+            )
+        self.assertTrue(result)
+        self.assertEqual(result[0]["session_id"], "target")
+        self.assertGreater(result[0]["vector_score"], 0.5)
+
+    def test_text_match_outside_vector_pool_keeps_score_with_numpy(self) -> None:
+        query = self._add_text_match_competition()
+        result = self.store.search_turn_chunks(
+            "needle",
+            query_vector=query,
+            limit=1,
+            embedding_model="m",
+        )
+        self.assertTrue(result)
+        self.assertEqual(result[0]["session_id"], "target")
+        self.assertGreater(result[0]["vector_score"], 0.5)
 
     def test_narrow_cold_search_skips_full_vector_cache(self) -> None:
         self._add_chunks(90)
