@@ -1451,19 +1451,50 @@ def _search(args: argparse.Namespace) -> int:
                 adaptive_weights=adaptive_weights,
             )
         else:
-            rows = store.search(
-                query,
-                limit=limit,
-                category=args.category,
-                peer_id=args.peer,
-                workspace_id=workspace,
-                **scope,
-                include_superseded=historical,
-                as_of=as_of,
-                belief_as_of=belief_as_of,
-                diagnostics=diagnostics,
-                token_budget=token_budget,
+            effective_min_match = float(
+                config.get("search_min_match_score", 0.20)
             )
+            effective_min_vector = float(
+                config.get("relevance_min_vector", 0.30)
+            )
+            temporal_weight = float(
+                config.get("temporal_arm_weight", 0.0) or 0.0
+            )
+            if adaptive_weights:
+                rows = store.search_hybrid(
+                    query,
+                    vector_scores=None,
+                    limit=limit,
+                    category=args.category,
+                    peer_id=args.peer,
+                    workspace_id=workspace,
+                    **scope,
+                    include_superseded=historical,
+                    as_of=as_of,
+                    belief_as_of=belief_as_of,
+                    profile_intent=is_profile_query(query),
+                    user_pref_min_vector=effective_min_vector,
+                    min_match_score=effective_min_match,
+                    min_vector=effective_min_vector,
+                    diagnostics=diagnostics,
+                    token_budget=token_budget,
+                    temporal_weight=temporal_weight,
+                    adaptive_weights=True,
+                )
+            else:
+                rows = store.search(
+                    query,
+                    limit=limit,
+                    category=args.category,
+                    peer_id=args.peer,
+                    workspace_id=workspace,
+                    **scope,
+                    include_superseded=historical,
+                    as_of=as_of,
+                    belief_as_of=belief_as_of,
+                    diagnostics=diagnostics,
+                    token_budget=token_budget,
+                )
         related_limit = 0
         try:
             related_limit = max(

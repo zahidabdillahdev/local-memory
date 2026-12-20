@@ -382,7 +382,11 @@ def classify_temporal_intent(
     if not text:
         return TemporalIntent()
     ref = _as_utc(reference_date or datetime.now(timezone.utc))
-    window = parse_temporal_window(text, ref)
+    try:
+        window = parse_temporal_window(text, ref)
+    except (OverflowError, ValueError, TypeError):
+        window = None
+    explicit_historical = is_historical_query(text)
     if _CHANGE_QUERY_RE.search(text):
         return TemporalIntent(
             kind="change",
@@ -392,7 +396,9 @@ def classify_temporal_intent(
             reason="change cue",
         )
     if window is not None:
-        historical = window.start.date() < ref.date()
+        historical = (
+            explicit_historical or window.start.date() < ref.date()
+        )
         return TemporalIntent(
             kind="date_range",
             historical=historical,
@@ -400,7 +406,7 @@ def classify_temporal_intent(
             window=window,
             reason="temporal window",
         )
-    if is_historical_query(text):
+    if explicit_historical:
         return TemporalIntent(
             kind="historical",
             historical=True,

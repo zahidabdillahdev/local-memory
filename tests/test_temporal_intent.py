@@ -45,6 +45,15 @@ class TemporalIntentTests(unittest.TestCase):
         self.assertEqual(general.kind, "general")
         self.assertFalse(general.historical)
 
+    def test_handles_out_of_range_dates_and_preserves_historical_cue(self) -> None:
+        ref = datetime(2024, 6, 15, tzinfo=timezone.utc)
+        huge = classify_temporal_intent("1000000000 days ago", ref)
+        self.assertIsNotNone(huge)
+        before_today = classify_temporal_intent(
+            "What database did we use before today?", ref
+        )
+        self.assertTrue(before_today.historical)
+
     def test_fact_temporal_score_respects_intent_and_window(self) -> None:
         ref = datetime(2024, 6, 15, tzinfo=timezone.utc)
         historical = classify_temporal_intent("what did we use before?", ref)
@@ -108,6 +117,27 @@ class TemporalStoreTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.store.close()
         self._temp.cleanup()
+
+    def test_search_rows_include_event_dates_for_temporal_scoring(self) -> None:
+        self.store.add_fact(
+            "Event date fact",
+            source="user",
+            occurred_at="2024-06-10T10:00:00+00:00",
+            learned_at="2024-06-11T10:00:00+00:00",
+        )
+        rows = self.store.search_hybrid(
+            "event date fact",
+            limit=5,
+            min_match_score=0.0,
+            min_vector=0.0,
+        )
+        self.assertTrue(rows)
+        self.assertEqual(
+            rows[0].get("occurred_at"), "2024-06-10T10:00:00+00:00"
+        )
+        self.assertEqual(
+            rows[0].get("learned_at"), "2024-06-11T10:00:00+00:00"
+        )
 
     def test_temporal_weight_boosts_historical_evidence(self) -> None:
         old = self.store.add_fact(
