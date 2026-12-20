@@ -124,6 +124,34 @@ class EvidenceRetrievalTests(unittest.TestCase):
         self.assertEqual(selected[0]["id"], 2)
         self.assertTrue(selected[0]["pinned"])
 
+    def test_pinned_replacement_evicts_other_rows_to_fit_budget(self) -> None:
+        rows = [
+            {
+                "id": 1,
+                "text": "satu dua tiga empat lima enam tujuh delapan sembilan sepuluh",
+                "pinned": False,
+                "source": "user",
+            },
+            {
+                "id": 2,
+                "text": "alpha beta gamma delta epsilon zeta eta theta iota kappa",
+                "pinned": False,
+                "source": "user",
+            },
+            {
+                "id": 3,
+                "text": (
+                    "satu dua tiga empat lima enam tujuh delapan sembilan "
+                    "sepuluh sebelas"
+                ),
+                "pinned": True,
+                "source": "user",
+            },
+        ]
+        selected, stats = select_evidence_rows(rows, limit=2, token_budget=20)
+        self.assertEqual([row["id"] for row in selected], [3])
+        self.assertLessEqual(stats["tokens"], 20)
+
     def test_stale_first_result_is_replaced_after_limit_fills(self) -> None:
         rows = [
             {

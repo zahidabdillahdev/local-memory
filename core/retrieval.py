@@ -679,11 +679,34 @@ def select_evidence_rows(
             cost = estimate_row_tokens(row)
             if (
                 budget is not None
-                and not candidate_pinned
                 and tokens_used - selected_costs[duplicate_index] + cost
                 > budget
             ):
-                continue
+                if not candidate_pinned:
+                    continue
+                while (
+                    len(selected) > 1
+                    and tokens_used - selected_costs[duplicate_index] + cost
+                    > budget
+                ):
+                    evict_index = len(selected) - 1
+                    if evict_index == duplicate_index:
+                        evict_index -= 1
+                    if evict_index < 0:
+                        break
+                    tokens_used -= selected_costs[evict_index]
+                    del selected[evict_index]
+                    del selected_norms[evict_index]
+                    del selected_tokens[evict_index]
+                    del selected_negations[evict_index]
+                    del selected_costs[evict_index]
+                    if evict_index < duplicate_index:
+                        duplicate_index -= 1
+                if (
+                    tokens_used - selected_costs[duplicate_index] + cost
+                    > budget
+                ):
+                    continue
             tokens_used = (
                 tokens_used - selected_costs[duplicate_index] + cost
             )
