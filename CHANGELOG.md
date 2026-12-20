@@ -12,7 +12,9 @@ independent of the package version and is called out explicitly.
   `EmbeddingIndex.scores` and `MemoryStore.search_turn_chunks`. It builds a
   normalized `float32` matrix per owner/model/dimension, invalidates on local
   writes and SQLite `PRAGMA data_version` changes, and keeps the existing SQL
-  scalar fallback for small tables or unavailable NumPy. Optional `float16`
+  scalar fallback for small tables or unavailable NumPy. Event-chunk scans
+  also keep a bounded metadata filter snapshot (50k rows / 24 MB) with the
+  same invalidation rules; larger tables fall back to SQL. Optional `float16`
   and `int8` BLOB encodings (versioned header, legacy `float32` unchanged)
   reduce stored vector size; schema stays v22.
 

@@ -26,6 +26,8 @@ from core.vector_search import (  # noqa: E402
     VECTOR_FORMAT_FLOAT16,
     VECTOR_FORMAT_FLOAT32,
     VECTOR_FORMAT_INT8,
+    EventChunkFilterSnapshot,
+    EventChunkMetadataCache,
     VectorSnapshot,
     build_vector_matrix,
     decode_vector_array,
@@ -308,6 +310,130 @@ class EventChunkCacheTests(unittest.TestCase):
         self.assertEqual(stats["builds"], 1)
         self.assertGreaterEqual(stats["hits"], 1)
         self.assertAlmostEqual(first[0]["vector_score"], 1.0, places=5)
+        metadata = self.store.vector_metadata_cache_stats()
+        self.assertEqual(metadata["builds"], 1)
+        self.assertGreaterEqual(metadata["hits"], 1)
+        self.assertEqual(metadata["rows"], 90)
+        self.assertGreater(metadata["estimated_bytes"], 0)
+
+    def test_metadata_cache_respects_deleted_sessions_and_data_version(self) -> None:
+        self._add_chunks(30)
+        query = _unit_vectors(1, 16, seed=41)[0]
+        first = self.store.search_turn_chunks(
+            "", query_vector=query, limit=1, embedding_model=self.embedder.model
+        )
+        self.assertTrue(first)
+        removed_session = first[0]["session_id"]
+        other = sqlite3.connect(self.db_path)
+        try:
+            with other:
+                other.execute(
+                    "INSERT INTO deleted_sessions (session_id, deleted_at) VALUES (?, ?)",
+                    (removed_session, "2026-12-20T00:00:00+00:00"),
+                )
+        finally:
+            other.close()
+        second = self.store.search_turn_chunks(
+            "", query_vector=query, limit=1, embedding_model=self.embedder.model
+        )
+        self.assertTrue(second)
+        self.assertNotEqual(second[0]["session_id"], removed_session)
+        self.assertGreaterEqual(self.store.vector_metadata_cache_stats()["builds"], 2)
+
+    def test_metadata_snapshot_filter_semantics(self) -> None:
+        if NUMPY is None:
+            self.skipTest("numpy not installed")
+        rows = [
+            {
+                "id": 1,
+                "session_id": "s1",
+                "role": "user",
+                "embedding_model": "m1",
+                "peer_id": "p1",
+                "workspace_id": "w1",
+                "scope_id": "git:a",
+            },
+            {
+                "id": 2,
+                "session_id": "s2",
+                "role": "assistant",
+                "embedding_model": "m1",
+                "peer_id": "p1",
+                "workspace_id": "w1",
+                "scope_id": "",
+            },
+            {
+                "id": 3,
+                "session_id": "s3",
+                "role": "user",
+                "embedding_model": "m2",
+                "peer_id": "p2",
+                "workspace_id": "w1",
+                "scope_id": "git:b",
+            },
+        ]
+        snapshot = EventChunkFilterSnapshot(rows)
+        self.assertEqual(
+            snapshot.candidate_ids(
+                role="user",
+                embedding_model="m1",
+                peer_id="p1",
+                workspace_id="w1",
+                scope_id="git:a",
+            ).tolist(),
+            [1],
+        )
+        self.assertEqual(
+            snapshot.candidate_ids(scope_ids=["", "git:b"]).tolist(), [2, 3]
+        )
+        self.assertEqual(snapshot.candidate_ids(scope_ids=[]).tolist(), [])
+        self.assertEqual(
+            snapshot.candidate_ids(all_scopes=True, session_id="s2").tolist(), [2]
+        )
+        self.assertEqual(
+            snapshot.candidate_ids(deleted_session_ids=["s1"]).tolist(), [2, 3]
+        )
+        self.assertEqual(
+            snapshot.candidate_ids(role="user", scope_id="missing").tolist(), []
+        )
+
+    def test_metadata_cache_respects_row_and_byte_bounds(self) -> None:
+        if NUMPY is None:
+            self.skipTest("numpy not installed")
+        rows = [
+            {
+                "id": index,
+                "session_id": f"s{index}",
+                "role": "user",
+                "embedding_model": "m",
+                "peer_id": "p",
+                "workspace_id": "w",
+                "scope_id": "",
+            }
+            for index in range(1, 4)
+        ]
+        calls: list[int] = []
+
+        def loader() -> list[dict]:
+            calls.append(1)
+            return rows
+
+        cache = EventChunkMetadataCache(
+            self.store._conn, lock=self.store._lock, max_rows=2
+        )
+        self.assertIsNone(cache.get_or_build(loader))
+        self.assertIsNone(cache.get_or_build(loader))
+        self.assertEqual(len(calls), 1)
+        stats = cache.stats()
+        self.assertTrue(stats["skipped"])
+        self.assertEqual(stats["rows"], 0)
+        self.assertEqual(stats["max_rows"], 2)
+
+        byte_cache = EventChunkMetadataCache(
+            self.store._conn, lock=self.store._lock, max_bytes=1
+        )
+        self.assertIsNone(byte_cache.get_or_build(lambda: rows[:1]))
+        self.assertTrue(byte_cache.stats()["skipped"])
 
     def test_backfill_invalidates_turn_cache(self) -> None:
         self._add_chunks(1)
@@ -322,6 +448,7 @@ class EventChunkCacheTests(unittest.TestCase):
         )
         self.assertTrue(result)
         builds_before = self.store.vector_cache_stats()["builds"]
+        metadata_builds_before = self.store.vector_metadata_cache_stats()["builds"]
         self.store.backfill_turn_embeddings(
             HashEmbeddingProvider(16), embedding_model="other-model"
         )
@@ -329,6 +456,10 @@ class EventChunkCacheTests(unittest.TestCase):
             "", query_vector=query, limit=3, embedding_model="other-model"
         )
         self.assertGreater(self.store.vector_cache_stats()["builds"], builds_before)
+        self.assertGreater(
+            self.store.vector_metadata_cache_stats()["builds"],
+            metadata_builds_before,
+        )
 
 
 class BuildMatrixTests(unittest.TestCase):

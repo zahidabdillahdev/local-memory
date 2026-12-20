@@ -427,6 +427,227 @@ class VectorMatrixCache:
             }
 
 
+class EventChunkFilterSnapshot:
+    """Compact metadata used to filter embedded event chunks in memory."""
+
+    _FIELDS = (
+        "session_id",
+        "role",
+        "embedding_model",
+        "peer_id",
+        "workspace_id",
+        "scope_id",
+    )
+
+    __slots__ = ("ids", "codes", "maps", "rows", "estimated_bytes")
+
+    def __init__(self, rows: Sequence[Any]) -> None:
+        numpy = optional_numpy()
+        if numpy is None:
+            raise RuntimeError("NumPy is required for metadata snapshots")
+        self.rows = len(rows)
+        self.ids = numpy.fromiter(
+            (int(row["id"]) for row in rows),
+            dtype=numpy.int64,
+            count=self.rows,
+        )
+        self.codes: dict[str, Any] = {}
+        self.maps: dict[str, dict[str, int]] = {}
+        for field in self._FIELDS:
+            mapping: dict[str, int] = {}
+            values = numpy.empty(self.rows, dtype=numpy.int32)
+            for index, row in enumerate(rows):
+                text = str(row[field] or "")
+                code = mapping.get(text)
+                if code is None:
+                    code = len(mapping)
+                    mapping[text] = code
+                values[index] = code
+            self.maps[field] = mapping
+            self.codes[field] = values
+        self.estimated_bytes = int(self.ids.nbytes) + sum(
+            int(values.nbytes) for values in self.codes.values()
+        ) + sum(
+            len(key.encode("utf-8")) + 64
+            for mapping in self.maps.values()
+            for key in mapping
+        )
+
+    def candidate_ids(
+        self,
+        *,
+        session_id: str = "",
+        role: str = "",
+        embedding_model: str = "",
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
+        deleted_session_ids: Iterable[str] = (),
+    ) -> Any:
+        """Return the chunk ids matching the same filters as SQL."""
+
+        numpy = optional_numpy()
+        if numpy is None or self.rows == 0:
+            return numpy.empty(0, dtype=numpy.int64) if numpy is not None else []
+
+        mask = numpy.ones(self.rows, dtype=bool)
+
+        def apply_exact(field: str, value: Any) -> None:
+            nonlocal mask
+            if not value:
+                return
+            code = self.maps[field].get(str(value))
+            if code is None:
+                mask[:] = False
+            else:
+                mask &= self.codes[field] == code
+
+        apply_exact("session_id", session_id)
+        if role in {"user", "assistant"}:
+            apply_exact("role", role)
+        apply_exact("embedding_model", embedding_model)
+        apply_exact("peer_id", peer_id)
+        apply_exact("workspace_id", workspace_id)
+        if not all_scopes:
+            if scope_ids is not None:
+                values = list(
+                    dict.fromkeys(str(value or "") for value in scope_ids)
+                )
+                if not values:
+                    mask[:] = False
+                else:
+                    scope_codes = [
+                        self.maps["scope_id"][value]
+                        for value in values
+                        if value in self.maps["scope_id"]
+                    ]
+                    if not scope_codes:
+                        mask[:] = False
+                    else:
+                        mask &= numpy.isin(self.codes["scope_id"], scope_codes)
+            elif scope_id:
+                apply_exact("scope_id", scope_id)
+        if deleted_session_ids and bool(numpy.any(mask)):
+            deleted_codes = [
+                self.maps["session_id"][str(value)]
+                for value in deleted_session_ids
+                if str(value) in self.maps["session_id"]
+            ]
+            if deleted_codes:
+                mask &= ~numpy.isin(self.codes["session_id"], deleted_codes)
+        return self.ids[mask]
+
+
+class EventChunkMetadataCache:
+    """Bounded, invalidating cache for embedded event-chunk filter metadata."""
+
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        name: str = "event_chunk_metadata",
+        lock: threading.RLock | None = None,
+        max_rows: int = 50_000,
+        max_bytes: int = 24 * 1024 * 1024,
+    ) -> None:
+        self._conn = conn
+        self._name = str(name)
+        self._lock = lock or threading.RLock()
+        self.max_rows = max(1, int(max_rows))
+        self.max_bytes = max(1, int(max_bytes))
+        self._snapshot: EventChunkFilterSnapshot | None = None
+        self._data_version: int | None = None
+        self._skipped_version: int | None = None
+        self._generation = 0
+        self._hits = 0
+        self._misses = 0
+        self._builds = 0
+        self._skipped = False
+
+    def _read_data_version(self) -> int | None:
+        try:
+            row = self._conn.execute("PRAGMA data_version").fetchone()
+        except sqlite3.Error:
+            return None
+        return int(row[0]) if row is not None else None
+
+    def _refresh_data_version(self) -> None:
+        current = self._read_data_version()
+        if (
+            self._snapshot is not None
+            and current is not None
+            and self._data_version is not None
+            and current != self._data_version
+        ):
+            self._snapshot = None
+            self._skipped_version = None
+        self._data_version = current
+
+    def invalidate(self) -> None:
+        with self._lock:
+            self._generation += 1
+            self._snapshot = None
+            self._skipped_version = None
+            self._data_version = None
+            self._skipped = False
+
+    def get_or_build(
+        self,
+        loader: Callable[[], Sequence[Any] | None],
+    ) -> EventChunkFilterSnapshot | None:
+        with self._lock:
+            self._refresh_data_version()
+            if self._snapshot is not None:
+                self._hits += 1
+                return self._snapshot
+            if (
+                self._skipped
+                and self._skipped_version is not None
+                and self._skipped_version == self._data_version
+            ):
+                return None
+            self._misses += 1
+            rows = loader()
+            if rows is None:
+                return None
+            if len(rows) > self.max_rows:
+                self._skipped = True
+                self._skipped_version = self._data_version
+                return None
+            try:
+                snapshot = EventChunkFilterSnapshot(rows)
+            except Exception:
+                return None
+            if snapshot.estimated_bytes > self.max_bytes:
+                self._skipped = True
+                self._skipped_version = self._data_version
+                return None
+            self._builds += 1
+            self._skipped = False
+            self._snapshot = snapshot
+            return snapshot
+
+    def stats(self) -> dict[str, Any]:
+        with self._lock:
+            snapshot = self._snapshot
+            return {
+                "name": self._name,
+                "hits": self._hits,
+                "misses": self._misses,
+                "builds": self._builds,
+                "generation": self._generation,
+                "skipped": bool(self._skipped),
+                "rows": snapshot.rows if snapshot is not None else 0,
+                "estimated_bytes": (
+                    snapshot.estimated_bytes if snapshot is not None else 0
+                ),
+                "max_rows": self.max_rows,
+                "max_bytes": self.max_bytes,
+            }
+
+
 def build_vector_matrix(
     rows: Iterable[Any],
     *,
