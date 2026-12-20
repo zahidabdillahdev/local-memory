@@ -4,6 +4,18 @@ All notable changes to `local-memory` are documented here. The project follows
 [Semantic Versioning](https://semver.org/); the SQLite schema version is
 independent of the package version and is called out explicitly.
 
+## [Unreleased]
+
+### Faster local vector search
+
+- Added `core/vector_search.py`, a pure-Python + NumPy vector cache used by
+  `EmbeddingIndex.scores` and `MemoryStore.search_turn_chunks`. It builds a
+  normalized `float32` matrix per owner/model/dimension, invalidates on local
+  writes and SQLite `PRAGMA data_version` changes, and keeps the existing SQL
+  scalar fallback for small tables or unavailable NumPy. Optional `float16`
+  and `int8` BLOB encodings (versioned header, legacy `float32` unchanged)
+  reduce stored vector size; schema stays v22.
+
 ## [1.3.0] — 2026-12-16
 
 ### Evolution coverage and observability
