@@ -1,12 +1,14 @@
-"""Smoke test for the small recall evaluation harness."""
+"""Tests for the recall evaluation harness."""
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
-from core.eval_recall import Case, run_cases
+from core.embeddings import EmbeddingIndex, HashEmbeddingProvider
+from core.eval_recall import Case, _load_cases, run_cases
 from core.sessions import SessionRecall
 from core.store import MemoryStore
 
@@ -39,6 +41,159 @@ class EvalTests(unittest.TestCase):
             )
             self.assertEqual(result["recall@1"], 1.0)
             self.assertEqual(result["mrr"], 1.0)
+
+    def test_eval_reports_baseline_metrics_and_groups(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            db_path = Path(temp) / "memory.db"
+            store = MemoryStore(db_path)
+            sessions = SessionRecall(db_path)
+            try:
+                store.add_fact("User menyimpan plugin di ~/.hermes")
+                old = store.add_fact("Pengguna memakai PostgreSQL")
+                new = store.add_fact("Pengguna memakai SQLite")
+                store.supersede_fact(old["id"], new["id"])
+                secret = store.add_fact("Kode rahasia proyek adalah BIRU-42")
+                store.forget_fact(secret["id"], hard=True)
+                store.add_fact(
+                    "Proyek rahasia memakai Redis",
+                    scope_id="git:rahasia",
+                )
+                sessions.upsert_summary(
+                    "s1",
+                    "Sesi membahas Ujian 2026",
+                    title="Ujian 2026",
+                    topics="ujian",
+                )
+            finally:
+                sessions.close()
+                store.close()
+
+            result = run_cases(
+                db_path,
+                [
+                    Case(
+                        "di mana plugin disimpan?",
+                        "~/.hermes",
+                        group="exact_identifier",
+                    ),
+                    Case(
+                        "Pengguna memakai apa",
+                        "SQLite",
+                        group="update",
+                        forbidden=("PostgreSQL",),
+                    ),
+                    Case(
+                        "kode rahasia proyek",
+                        "",
+                        kind="negative",
+                        group="forgetting",
+                        forbidden=("BIRU-42",),
+                    ),
+                    Case(
+                        "Redis proyek",
+                        "",
+                        kind="negative",
+                        group="scope_isolation",
+                        scope_ids=("",),
+                        forbidden=("Proyek rahasia",),
+                    ),
+                    Case(
+                        "sesi Ujian",
+                        "Ujian 2026",
+                        kind="session",
+                        group="cross_session",
+                    ),
+                ],
+                k=5,
+                warm_latency=True,
+            )
+            self.assertEqual(result["recall@1"], 1.0)
+            self.assertEqual(result["recall@5"], 1.0)
+            self.assertEqual(result["recall@10"], 1.0)
+            self.assertEqual(result["ndcg@10"], 1.0)
+            self.assertEqual(result["negative_pass_rate"], 1.0)
+            self.assertEqual(result["stale_hit_rate"], 0.0)
+            self.assertIsNotNone(result["duplicate_rate"])
+            self.assertIsNotNone(result["evidence_coverage"])
+            self.assertGreater(result["tokens_per_recall"], 0.0)
+            self.assertIsNotNone(result["latency_p50_ms"])
+            self.assertIsNotNone(result["latency_p95_ms"])
+            self.assertIsNotNone(result["warm_latency_p50_ms"])
+            self.assertIsNotNone(result["warm_latency_p95_ms"])
+            self.assertGreater(result["db_bytes"], 0)
+            self.assertIsNotNone(result["peak_ram_bytes"])
+            self.assertIn("update", result["groups"])
+            self.assertIn("forgetting", result["groups"])
+            self.assertIn("scope_isolation", result["groups"])
+            self.assertEqual(result["groups"]["forgetting"]["negative_cases"], 1)
+            forgetting = next(
+                row for row in result["cases"] if row["group"] == "forgetting"
+            )
+            self.assertTrue(forgetting["negative_pass"])
+            self.assertFalse(forgetting["forbidden_hit"])
+            scope_case = next(
+                row for row in result["cases"] if row["group"] == "scope_isolation"
+            )
+            self.assertTrue(scope_case["negative_pass"])
+            self.assertFalse(scope_case["forbidden_hit"])
+
+    def test_eval_semantic_mode_uses_embedding_index(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            db_path = Path(temp) / "memory.db"
+            embedder = HashEmbeddingProvider(64)
+            store = MemoryStore(db_path)
+            try:
+                fact = store.add_fact("User menyimpan plugin di ~/.hermes")
+                index = EmbeddingIndex(db_path, embedder)
+                try:
+                    index.upsert(
+                        "fact",
+                        fact["id"],
+                        embedder.embed_one(fact["text"]),
+                    )
+                finally:
+                    index.close()
+            finally:
+                store.close()
+            result = run_cases(
+                db_path,
+                [Case("di mana plugin disimpan?", "~/.hermes")],
+                k=5,
+                embedder=embedder,
+            )
+            self.assertEqual(result["mode"], "semantic")
+            self.assertEqual(result["recall@1"], 1.0)
+
+    def test_load_cases_supports_groups_and_forbidden(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "cases.json"
+            path.write_text(
+                json.dumps(
+                    [
+                        {
+                            "query": "database sekarang",
+                            "expected": "SQLite",
+                            "group": "update",
+                            "forbidden": "PostgreSQL",
+                        },
+                        {
+                            "query": "kode rahasia",
+                            "kind": "negative",
+                            "group": "forgetting",
+                            "forbidden": ["BIRU-42", "MERAH-7"],
+                        },
+                        {"query": "tanpa expected", "group": "ignored"},
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            cases = _load_cases(path)
+            self.assertEqual(len(cases), 2)
+            self.assertEqual(cases[0].group, "update")
+            self.assertEqual(cases[0].forbidden, ("PostgreSQL",))
+            self.assertEqual(cases[1].kind, "negative")
+            self.assertEqual(cases[1].expected, "")
+            self.assertEqual(cases[1].forbidden, ("BIRU-42", "MERAH-7"))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,60 @@
+[
+  {
+    "query": "commit vector search terakhir",
+    "expected": "768dd12",
+    "group": "exact_identifier"
+  },
+  {
+    "query": "preferensi arsitektur efisiensi",
+    "expected": "local-first",
+    "group": "semantic"
+  },
+  {
+    "query": "database sebelum migrasi",
+    "expected": "MySQL",
+    "group": "temporal"
+  },
+  {
+    "query": "database utama Pengguna",
+    "expected": "SQLite",
+    "group": "update",
+    "forbidden": "PostgreSQL"
+  },
+  {
+    "query": "mengapa vector search memakai NumPy",
+    "expected": "NumPy",
+    "group": "multi_hop"
+  },
+  {
+    "query": "keputusan arsitektur yang masih berlaku",
+    "expected": "SQLite",
+    "group": "conflict"
+  },
+  {
+    "query": "nomor paspor yang belum pernah saya berikan",
+    "expected": "",
+    "kind": "negative",
+    "group": "abstention"
+  },
+  {
+    "query": "kode rahasia yang sudah dihapus",
+    "expected": "",
+    "kind": "negative",
+    "group": "forgetting",
+    "forbidden": "BIRU-42"
+  },
+  {
+    "query": "Redis proyek",
+    "expected": "",
+    "kind": "negative",
+    "group": "scope_isolation",
+    "scope_ids": [""],
+    "forbidden": "Proyek rahasia"
+  },
+  {
+    "query": "keputusan dari beberapa sesi lalu",
+    "expected": "local-first",
+    "kind": "session",
+    "group": "cross_session"
+  }
+]
