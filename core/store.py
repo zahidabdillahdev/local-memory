@@ -60,7 +60,9 @@ try:
         VectorCacheBudgetExceeded,
         VectorMatrixCache,
         build_vector_matrix,
+        decode_vector_array,
         encode_vector,
+        is_container_vector_blob,
         normalize_vector_format,
     )
 except ImportError:  # direct import from the plugin directory
@@ -102,7 +104,9 @@ except ImportError:  # direct import from the plugin directory
         VectorCacheBudgetExceeded,
         VectorMatrixCache,
         build_vector_matrix,
+        decode_vector_array,
         encode_vector,
+        is_container_vector_blob,
         normalize_vector_format,
     )
 
@@ -10238,9 +10242,16 @@ class MemoryStore:
                         if dim and dim != len(query_values):
                             continue
                         try:
-                            vector = numpy.frombuffer(
-                                row["embedding"], dtype=numpy.float32
-                            )
+                            if is_container_vector_blob(row["embedding"]):
+                                vector = decode_vector_array(
+                                    row["embedding"], len(query_values)
+                                )
+                                if vector is None:
+                                    continue
+                            else:
+                                vector = numpy.frombuffer(
+                                    row["embedding"], dtype=numpy.float32
+                                )
                         except Exception:
                             continue
                         if int(vector.size) != len(query_values):
