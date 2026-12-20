@@ -8,7 +8,13 @@ import unittest
 from pathlib import Path
 
 from core.embeddings import EmbeddingIndex, HashEmbeddingProvider
-from core.eval_recall import Case, _load_cases, run_cases
+from core.eval_recall import (
+    Case,
+    _has_provenance,
+    _has_source_label,
+    _load_cases,
+    run_cases,
+)
 from core.sessions import SessionRecall
 from core.store import MemoryStore
 
@@ -115,13 +121,15 @@ class EvalTests(unittest.TestCase):
             self.assertEqual(result["stale_hit_rate"], 0.0)
             self.assertIsNotNone(result["duplicate_rate"])
             self.assertIsNotNone(result["evidence_coverage"])
+            self.assertIsNotNone(result["source_label_coverage"])
             self.assertGreater(result["tokens_per_recall"], 0.0)
             self.assertIsNotNone(result["latency_p50_ms"])
             self.assertIsNotNone(result["latency_p95_ms"])
             self.assertIsNotNone(result["warm_latency_p50_ms"])
             self.assertIsNotNone(result["warm_latency_p95_ms"])
             self.assertGreater(result["db_bytes"], 0)
-            self.assertIsNotNone(result["peak_ram_bytes"])
+            self.assertIsNotNone(result["python_peak_bytes"])
+            self.assertIsNotNone(result["process_peak_rss_bytes"])
             self.assertIn("update", result["groups"])
             self.assertIn("forgetting", result["groups"])
             self.assertIn("scope_isolation", result["groups"])
@@ -163,6 +171,14 @@ class EvalTests(unittest.TestCase):
             )
             self.assertEqual(result["mode"], "semantic")
             self.assertEqual(result["recall@1"], 1.0)
+
+    def test_provenance_requires_traceable_reference(self) -> None:
+        row = {"source": "agent"}
+        self.assertTrue(_has_source_label(row))
+        self.assertFalse(_has_provenance(row))
+        self.assertTrue(_has_provenance({"source_event_id": 7}))
+        self.assertTrue(_has_provenance({"source_session_id": "s1"}))
+        self.assertTrue(_has_provenance({"session_id": "s1"}))
 
     def test_load_cases_supports_groups_and_forbidden(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

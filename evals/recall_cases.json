@@ -12,7 +12,8 @@
   {
     "query": "database sebelum migrasi",
     "expected": "MySQL",
-    "group": "temporal"
+    "group": "temporal",
+    "as_of": "2024-06-01"
   },
   {
     "query": "database utama Pengguna",
@@ -21,9 +22,12 @@
     "forbidden": "PostgreSQL"
   },
   {
-    "query": "mengapa vector search memakai NumPy",
-    "expected": "NumPy",
-    "group": "multi_hop"
+    "query": "mengapa vector search cepat",
+    "expected": "operasi matriks",
+    "group": "multi_hop",
+    "associative_enabled": true,
+    "min_match_score": 0.0,
+    "min_vector": 0.0
   },
   {
     "query": "keputusan arsitektur yang masih berlaku",
@@ -52,7 +56,7 @@
     "forbidden": "Proyek rahasia"
   },
   {
-    "query": "keputusan dari beberapa sesi lalu",
+    "query": "keputusan proyek dari beberapa sesi lalu",
     "expected": "local-first",
     "kind": "session",
     "group": "cross_session"

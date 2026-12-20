@@ -41,6 +41,8 @@ def build_fixture(db_path: str | Path) -> Path:
             "Database sebelum migrasi memakai MySQL",
             category="project",
             source="user",
+            reference_time="2024-01-01T00:00:00+00:00",
+            occurred_at="2024-06-10T10:00:00+00:00",
         )
         store.add_fact(
             "Database sekarang memakai SQLite",
@@ -54,10 +56,22 @@ def build_fixture(db_path: str | Path) -> Path:
             "Pengguna memakai SQLite untuk database utama", source="user"
         )
         store.supersede_fact(old["id"], new["id"])
-        store.add_fact(
-            "Vector search memakai NumPy untuk operasi matriks",
+        hop_seed = store.add_fact(
+            "Vector search memakai NumPy",
             category="project",
             source="user",
+        )
+        hop_neighbor = store.add_fact(
+            "Operasi matriks mempercepat pencarian vektor",
+            category="project",
+            source="user",
+        )
+        store.add_link(
+            hop_seed["id"],
+            hop_neighbor["id"],
+            relation="supports",
+            weight=0.9,
+            confidence=0.9,
         )
         store.add_fact(
             "Keputusan arsitektur yang masih berlaku adalah SQLite",
@@ -80,6 +94,12 @@ def build_fixture(db_path: str | Path) -> Path:
             "Keputusan dari beberapa sesi lalu memilih arsitektur local-first",
             title="Keputusan local-first",
             topics="arsitektur",
+        )
+        sessions.upsert_summary(
+            "eval-session-2",
+            "Sesi awal membahas rencana proyek dan jadwal kerja",
+            title="Rencana proyek",
+            topics="proyek",
         )
     finally:
         sessions.close()
