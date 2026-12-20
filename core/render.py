@@ -391,6 +391,18 @@ def print_search(
                     f"scope={row.get('scope_id') or 'Global'} "
                     f"created={row.get('created_at')}"
                 )
+            if row.get("signals") or row.get("evidence"):
+                lines.append(
+                    "      diagnostics="
+                    + json.dumps(
+                        {
+                            "signals": row.get("signals"),
+                            "evidence": row.get("evidence"),
+                        },
+                        ensure_ascii=False,
+                        sort_keys=True,
+                    )
+                )
         _plain(lines, file)
         return
 
@@ -415,6 +427,18 @@ def print_search(
             fact_text += (
                 f"\n{arrow} [{link.get('id')}] {link.get('relation')}: "
                 f"{link.get('text', '')}"
+            )
+        if row.get("signals") or row.get("evidence"):
+            fact_text += (
+                "\n  diagnostics="
+                + json.dumps(
+                    {
+                        "signals": row.get("signals"),
+                        "evidence": row.get("evidence"),
+                    },
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
             )
         table.add_row(
             str(row.get("id", "")),

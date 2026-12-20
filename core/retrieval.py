@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from difflib import SequenceMatcher
 from typing import Any, Sequence
 
 RRF_K = 60
@@ -413,7 +415,15 @@ def evidence_source_kind(source: Any) -> str:
     if not normalized:
         return "other"
     tokens = {token for token in re.findall(r"[a-z0-9]+", normalized) if token}
-    if normalized in {"user", "human", "cli", "manual", "direct_user", "user_direct"}:
+    if normalized in {
+        "user",
+        "human",
+        "tui",
+        "cli",
+        "manual",
+        "direct_user",
+        "user_direct",
+    }:
         return "user"
     if "user" in tokens and "agent" not in tokens:
         return "user"
@@ -432,21 +442,42 @@ def evidence_source_kind(source: Any) -> str:
     return "other"
 
 
+def _timestamp_expired(value: Any) -> bool:
+    text = str(value or "").strip()
+    if not text:
+        return False
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            moment = datetime.strptime(text[:10], "%Y-%m-%d").replace(
+                tzinfo=timezone.utc
+            )
+        except ValueError:
+            return False
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment <= datetime.now(timezone.utc)
+
+
 def fact_evidence_metadata(row: dict[str, Any]) -> dict[str, Any]:
     """Return deterministic provenance and validity fields for a fact row."""
 
-    superseded = bool(
+    supersede_reason = str(row.get("supersede_reason") or "").strip()
+    replaced = bool(
         row.get("superseded_at")
         or row.get("superseded_by")
-        or row.get("supersede_reason")
+        or (supersede_reason and supersede_reason != "valid_to_expiry")
     )
+    expired = _timestamp_expired(row.get("valid_to"))
     flagged_stale = bool(row.get("flagged_stale"))
     quarantined = bool(row.get("quarantine_reason"))
     return {
         "source": str(row.get("source") or ""),
         "source_kind": evidence_source_kind(row.get("source")),
-        "valid": not (superseded or flagged_stale or quarantined),
-        "superseded": superseded,
+        "valid": not (replaced or expired or flagged_stale or quarantined),
+        "superseded": replaced,
+        "expired": expired,
         "flagged_stale": flagged_stale,
         "quarantined": quarantined,
         "pinned": bool(row.get("pinned")),
@@ -487,16 +518,103 @@ def estimate_context_tokens(text: Any) -> int:
     return len(re.findall(r"\w+", str(text or ""), flags=re.UNICODE))
 
 
-def _normalized_fact_text(row: dict[str, Any]) -> str:
-    return " ".join(
-        re.findall(r"\w+", str(row.get("text") or "").lower(), flags=re.UNICODE)
+def estimate_row_tokens(row: dict[str, Any]) -> int:
+    """Estimate the context cost of one search result row."""
+
+    return estimate_context_tokens(
+        " ".join(
+            str(row.get(key) or "")
+            for key in ("text", "title", "summary", "content")
+        )
     )
 
 
-def _fact_token_set(row: dict[str, Any]) -> set[str]:
-    return set(
-        re.findall(r"\w+", str(row.get("text") or "").lower(), flags=re.UNICODE)
+def apply_token_budget(
+    rows: Sequence[dict[str, Any]],
+    token_budget: int | None,
+) -> list[dict[str, Any]]:
+    """Keep rows in order while staying within a final token budget."""
+
+    if token_budget is None:
+        return list(rows)
+    budget = max(1, int(token_budget))
+    selected: list[dict[str, Any]] = []
+    used = 0
+    for row in rows:
+        cost = estimate_row_tokens(row)
+        if used + cost > budget:
+            continue
+        selected.append(row)
+        used += cost
+    return selected
+
+
+_NEGATION_TOKENS = frozenset(
+    {
+        "not",
+        "no",
+        "never",
+        "none",
+        "tidak",
+        "bukan",
+        "jangan",
+        "nggak",
+        "gak",
+        "tanpa",
+        "without",
+        "cannot",
+        "can't",
+        "cant",
+        "don't",
+        "dont",
+        "isn't",
+        "aren't",
+        "wasn't",
+        "weren't",
+        "won't",
+        "wouldn't",
+        "shouldn't",
+        "couldn't",
+    }
+)
+
+
+def _fact_tokens(row: dict[str, Any]) -> list[str]:
+    return re.findall(
+        r"\w+", str(row.get("text") or "").lower(), flags=re.UNICODE
     )
+
+
+def _negation_signature(tokens: Sequence[str]) -> tuple[str, ...]:
+    return tuple(
+        sorted(
+            token
+            for token in tokens
+            if token in _NEGATION_TOKENS or token.endswith("n't")
+        )
+    )
+
+
+def _is_near_duplicate(
+    normalized: str,
+    tokens: Sequence[str],
+    negations: tuple[str, ...],
+    existing_norm: str,
+    existing_tokens: Sequence[str],
+    existing_negations: tuple[str, ...],
+) -> bool:
+    if normalized and normalized == existing_norm:
+        return True
+    if len(tokens) < 4 or len(existing_tokens) < 4:
+        return False
+    if negations != existing_negations:
+        return False
+    token_set = set(tokens)
+    existing_set = set(existing_tokens)
+    union = token_set | existing_set
+    if not union or len(token_set & existing_set) / len(union) < 0.90:
+        return False
+    return SequenceMatcher(None, list(tokens), list(existing_tokens)).ratio() >= 0.90
 
 
 def select_evidence_rows(
@@ -508,65 +626,83 @@ def select_evidence_rows(
     """Deduplicate near-identical facts and optionally enforce a token budget.
 
     The input order is preserved, so scores and ranking are untouched.  Exact
-    normalized duplicates and token-set Jaccard >= 0.90 duplicates (for facts
-    with at least four content tokens) are skipped.  When a duplicate is
-    invalid/superseded and the later candidate is valid, the valid row replaces
-    it without changing the selected position.
+    normalized duplicates and ordered, same-negation near duplicates are
+    skipped; pinned human rules are never dropped in favor of an unpinned
+    duplicate.  Scanning continues after ``limit`` is filled so a later valid
+    duplicate can replace an earlier invalid one.
     """
 
+    max_rows = max(1, int(limit))
     budget = max(1, int(token_budget)) if token_budget is not None else None
     selected: list[dict[str, Any]] = []
     selected_norms: list[str] = []
-    selected_tokens: list[set[str]] = []
+    selected_tokens: list[list[str]] = []
+    selected_negations: list[tuple[str, ...]] = []
     selected_costs: list[int] = []
     tokens_used = 0
     duplicates_dropped = 0
     budget_dropped = 0
 
     for row in rows:
-        if len(selected) >= max(1, int(limit)):
-            break
-        normalized = _normalized_fact_text(row)
-        tokens = _fact_token_set(row)
+        tokens = _fact_tokens(row)
+        normalized = " ".join(tokens)
+        negations = _negation_signature(tokens)
         duplicate_index: int | None = None
         for index, existing_norm in enumerate(selected_norms):
-            if normalized and normalized == existing_norm:
-                duplicate_index = index
-                break
-            existing_tokens = selected_tokens[index]
-            if len(tokens) < 4 or len(existing_tokens) < 4:
-                continue
-            union = tokens | existing_tokens
-            if union and len(tokens & existing_tokens) / len(union) >= 0.90:
+            if _is_near_duplicate(
+                normalized,
+                tokens,
+                negations,
+                existing_norm,
+                selected_tokens[index],
+                selected_negations[index],
+            ):
                 duplicate_index = index
                 break
         if duplicate_index is not None:
             duplicates_dropped += 1
-            replacement = row
-            existing_row = selected[duplicate_index]
-            existing_meta = fact_evidence_metadata(existing_row)
-            candidate_meta = fact_evidence_metadata(replacement)
-            if existing_meta["valid"] or not candidate_meta["valid"]:
+            existing = selected[duplicate_index]
+            existing_pinned = bool(existing.get("pinned"))
+            candidate_pinned = bool(row.get("pinned"))
+            if existing_pinned:
                 continue
-            cost = estimate_context_tokens(replacement.get("text"))
+            existing_meta = fact_evidence_metadata(existing)
+            candidate_meta = fact_evidence_metadata(row)
+            if candidate_pinned:
+                replace = True
+            else:
+                replace = (
+                    not existing_meta["valid"] and candidate_meta["valid"]
+                )
+            if not replace:
+                continue
+            cost = estimate_row_tokens(row)
             if (
                 budget is not None
-                and tokens_used - selected_costs[duplicate_index] + cost > budget
+                and not candidate_pinned
+                and tokens_used - selected_costs[duplicate_index] + cost
+                > budget
             ):
                 continue
-            tokens_used = tokens_used - selected_costs[duplicate_index] + cost
-            selected[duplicate_index] = replacement
+            tokens_used = (
+                tokens_used - selected_costs[duplicate_index] + cost
+            )
+            selected[duplicate_index] = row
             selected_norms[duplicate_index] = normalized
             selected_tokens[duplicate_index] = tokens
+            selected_negations[duplicate_index] = negations
             selected_costs[duplicate_index] = cost
             continue
-        cost = estimate_context_tokens(row.get("text"))
+        if len(selected) >= max_rows:
+            continue
+        cost = estimate_row_tokens(row)
         if budget is not None and tokens_used + cost > budget:
             budget_dropped += 1
             continue
         selected.append(row)
         selected_norms.append(normalized)
         selected_tokens.append(tokens)
+        selected_negations.append(negations)
         selected_costs.append(cost)
         tokens_used += cost
 
@@ -880,7 +1016,9 @@ __all__ = [
     "answer_type_requirements",
     "answer_type_satisfied",
     "apply_relative_margin",
+    "apply_token_budget",
     "estimate_context_tokens",
+    "estimate_row_tokens",
     "evidence_source_kind",
     "extract_query_anchors",
     "fact_evidence_metadata",
