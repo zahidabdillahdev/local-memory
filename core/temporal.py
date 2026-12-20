@@ -329,6 +329,153 @@ def is_historical_query(text: Any) -> bool:
     return bool(_HISTORICAL_QUERY_RE.search(str(text or "")))
 
 
+@dataclass(frozen=True)
+class TemporalIntent:
+    """Deterministic temporal query classification for retrieval routing."""
+
+    kind: str = "general"
+    historical: bool = False
+    label: str = ""
+    window: TemporalWindow | None = None
+    reason: str = ""
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "historical": self.historical,
+            "label": self.label,
+            "window_start": (
+                self.window.start.isoformat() if self.window is not None else None
+            ),
+            "window_end": (
+                self.window.end.isoformat() if self.window is not None else None
+            ),
+            "reason": self.reason,
+        }
+
+
+_CHANGE_QUERY_RE = re.compile(
+    r"(?i)\b(?:"
+    r"changed?|change|switch(?:ed|ing)?|migrat(?:e|ed|ion|ing)?|"
+    r"moved\s+to|replaced?|replacement|transition|"
+    r"ganti|diganti|mengganti|berubah|perubahan|migrasi|pindah\s+ke|"
+    r"sebelum\s+dan\s+sesudah"
+    r")\b"
+)
+_CURRENT_QUERY_RE = re.compile(
+    r"(?i)\b(?:now|currently|current|as\s+of\s+now|"
+    r"sekarang|saat\s+ini|terkini|terbaru|latest)\b"
+)
+
+
+def classify_temporal_intent(
+    query: Any,
+    reference_date: datetime | None = None,
+) -> TemporalIntent:
+    """Classify a query into current, historical, change, date-range, or general.
+
+    The classifier is intentionally conservative and deterministic.  Ambiguous
+    queries remain ``general`` so temporal signals never hard-filter results.
+    """
+
+    text = str(query or "").strip()
+    if not text:
+        return TemporalIntent()
+    ref = _as_utc(reference_date or datetime.now(timezone.utc))
+    window = parse_temporal_window(text, ref)
+    if _CHANGE_QUERY_RE.search(text):
+        return TemporalIntent(
+            kind="change",
+            historical=True,
+            label=window.label if window is not None else "change",
+            window=window,
+            reason="change cue",
+        )
+    if window is not None:
+        historical = window.start.date() < ref.date()
+        return TemporalIntent(
+            kind="date_range",
+            historical=historical,
+            label=window.label,
+            window=window,
+            reason="temporal window",
+        )
+    if is_historical_query(text):
+        return TemporalIntent(
+            kind="historical",
+            historical=True,
+            label="historical",
+            reason="historical cue",
+        )
+    if _CURRENT_QUERY_RE.search(text):
+        return TemporalIntent(
+            kind="current",
+            historical=False,
+            label="current",
+            reason="current cue",
+        )
+    return TemporalIntent()
+
+
+def _parse_row_timestamp(value: Any) -> datetime | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return _as_utc(datetime.fromisoformat(text.replace("Z", "+00:00")))
+    except ValueError:
+        try:
+            return _as_utc(datetime.strptime(text[:10], "%Y-%m-%d"))
+        except ValueError:
+            return None
+
+
+def _row_is_historical(row: dict[str, Any]) -> bool:
+    supersede_reason = str(row.get("supersede_reason") or "").strip()
+    if (
+        row.get("superseded_at")
+        or row.get("superseded_by")
+        or (supersede_reason and supersede_reason != "valid_to_expiry")
+    ):
+        return True
+    valid_to = _parse_row_timestamp(row.get("valid_to"))
+    return bool(
+        valid_to is not None
+        and valid_to <= datetime.now(timezone.utc)
+    )
+
+
+def fact_temporal_score(
+    row: dict[str, Any],
+    intent: TemporalIntent | None,
+    reference_date: datetime | None = None,
+) -> float:
+    """Score how well a fact's timestamps match a classified temporal intent."""
+
+    if intent is None or intent.kind == "general":
+        return 0.0
+    if intent.window is not None:
+        for key in (
+            "occurred_at",
+            "recorded_at",
+            "created_at",
+            "valid_from",
+            "learned_at",
+        ):
+            moment = _parse_row_timestamp(row.get(key))
+            if moment is not None and intent.window.contains(moment):
+                return 1.0
+        return 0.0
+    historical = _row_is_historical(row)
+    if intent.kind == "historical":
+        return 1.0 if historical else 0.25
+    if intent.kind == "change":
+        return 1.0 if historical else 0.75
+    if intent.kind == "current":
+        return 0.0 if historical else 1.0
+    return 0.0
+
+
 def select_with_temporal_coverage(
     rows: Sequence[Any],
     start: datetime,
@@ -379,7 +526,10 @@ def select_with_temporal_coverage(
 
 
 __all__ = [
+    "TemporalIntent",
     "TemporalWindow",
+    "classify_temporal_intent",
+    "fact_temporal_score",
     "is_historical_query",
     "parse_temporal_window",
     "select_with_temporal_coverage",

@@ -1388,6 +1388,7 @@ def _search(args: argparse.Namespace) -> int:
             return 2
         historical = bool(getattr(args, "historical", False)) or bool(as_of)
         diagnostics = bool(getattr(args, "diagnostics", False))
+        adaptive_weights = bool(getattr(args, "adaptive_weights", False))
         token_budget = getattr(args, "token_budget", None)
         if token_budget is not None:
             token_budget = max(1, int(token_budget))
@@ -1444,6 +1445,10 @@ def _search(args: argparse.Namespace) -> int:
                 min_vector=float(config.get("relevance_min_vector", 0.30)),
                 diagnostics=diagnostics,
                 token_budget=token_budget,
+                temporal_weight=float(
+                    config.get("temporal_arm_weight", 0.0) or 0.0
+                ),
+                adaptive_weights=adaptive_weights,
             )
         else:
             rows = store.search(
@@ -4571,6 +4576,11 @@ def register_cli(subparser: Any) -> None:
         default=None,
         metavar="TOKENS",
         help="limit total tokens returned across selected results",
+    )
+    search.add_argument(
+        "--adaptive-weights",
+        action="store_true",
+        help="use query-profile RRF weights (experimental)",
     )
     search.add_argument(
         "--related",

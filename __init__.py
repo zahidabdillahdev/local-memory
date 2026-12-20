@@ -154,7 +154,7 @@ from .core.summary import (
     summarize_with_llm,
     title_from_messages,
 )
-from .core.temporal import is_historical_query
+from .core.temporal import classify_temporal_intent
 
 logger = logging.getLogger(__name__)
 
@@ -1333,7 +1333,7 @@ class LocalMemoryProvider(MemoryProvider):
             if include_historical is not None
             else bool(
                 float(self._config.get("temporal_arm_weight", 0.0) or 0.0) > 0.0
-                and is_historical_query(query)
+                and classify_temporal_intent(query).historical
             )
         )
         if not enabled or self._store is None:
@@ -3307,7 +3307,7 @@ class LocalMemoryProvider(MemoryProvider):
         temporal_weight = float(
             self._config.get("temporal_arm_weight", 0.0) or 0.0
         )
-        query_is_historical = is_historical_query(query)
+        query_is_historical = classify_temporal_intent(query).historical
         if historical_override is not None:
             historical_enabled = bool(historical_override)
             historical_reason = (
@@ -3404,6 +3404,9 @@ class LocalMemoryProvider(MemoryProvider):
                         self._config.get("multilingual_candidate_vector", 0.05)
                     ),
                     stats_out=fact_diag,
+                    temporal_weight=float(
+                        self._config.get("temporal_arm_weight", 0.0) or 0.0
+                    ),
                 )
             else:
                 facts = self._store.search(
@@ -5482,7 +5485,7 @@ class LocalMemoryProvider(MemoryProvider):
             )
         historical = bool(args.get("historical", False)) or bool(as_of) or bool(
             float(self._config.get("temporal_arm_weight", 0.0) or 0.0) > 0.0
-            and is_historical_query(query)
+            and classify_temporal_intent(query).historical
         )
         vector_scores: dict[str, float] | None = None
         if self._can_embed():
@@ -5521,6 +5524,9 @@ class LocalMemoryProvider(MemoryProvider):
                 stats_out=evidence_stats,
                 diagnostics=diagnostics,
                 token_budget=token_budget,
+                temporal_weight=float(
+                    self._config.get("temporal_arm_weight", 0.0) or 0.0
+                ),
             )
         else:
             rows = self._store.search(  # type: ignore[union-attr]
@@ -6099,7 +6105,7 @@ class LocalMemoryProvider(MemoryProvider):
         read_scope = self._read_scope_kwargs()
         historical = bool(
             float(self._config.get("temporal_arm_weight", 0.0) or 0.0) > 0.0
-            and is_historical_query(question)
+            and classify_temporal_intent(question).historical
         )
         try:
             if query_vector:
@@ -6161,6 +6167,9 @@ class LocalMemoryProvider(MemoryProvider):
                         self._config.get("multilingual_candidate_vector", 0.05)
                     ),
                     stats_out=fact_diag,
+                    temporal_weight=float(
+                        self._config.get("temporal_arm_weight", 0.0) or 0.0
+                    ),
                 )
                 summary_scores = self._embedding_scores(
                     "summary", query_vector, limit=30
@@ -6345,6 +6354,9 @@ class LocalMemoryProvider(MemoryProvider):
                         self._config.get("multilingual_candidate_vector", 0.05)
                     ),
                     stats_out=fact_diag,
+                    temporal_weight=float(
+                        self._config.get("temporal_arm_weight", 0.0) or 0.0
+                    ),
                 )
                 summary_scores = self._embedding_scores(
                     "summary", query_vector, limit=30

@@ -54,9 +54,14 @@ try:
         passes_signal_gate,
         select_evidence_rows,
         semantic_fallback_admits,
+        suggest_rrf_weights,
     )
     from .stale import stale_skip_reason
-    from .temporal import is_historical_query
+    from .temporal import (
+        classify_temporal_intent,
+        fact_temporal_score,
+        is_historical_query,
+    )
     from .turn_index import build_event_chunks
     from .vector_search import (
         VECTOR_FORMAT_FLOAT32,
@@ -102,9 +107,14 @@ except ImportError:  # direct import from the plugin directory
         passes_signal_gate,
         select_evidence_rows,
         semantic_fallback_admits,
+        suggest_rrf_weights,
     )
     from core.stale import stale_skip_reason
-    from core.temporal import is_historical_query
+    from core.temporal import (
+        classify_temporal_intent,
+        fact_temporal_score,
+        is_historical_query,
+    )
     from core.turn_index import build_event_chunks
     from core.vector_search import (
         VECTOR_FORMAT_FLOAT32,
@@ -3090,6 +3100,8 @@ class MemoryStore:
         trace_out: dict[str, Any] | None = None,
         diagnostics: bool = False,
         token_budget: int | None = None,
+        temporal_weight: float = 0.0,
+        adaptive_weights: bool = False,
     ) -> list[dict[str, Any]]:
         """Two-stage hybrid FTS5 + vector search.
 
@@ -3138,6 +3150,10 @@ class MemoryStore:
             "trust": 0.05,
             **(weights or {}),
         }
+        if adaptive_weights:
+            weights = suggest_rrf_weights(query, weights)
+        temporal_intent = classify_temporal_intent(query)
+        temporal_weight = max(0.0, min(1.0, float(temporal_weight or 0.0)))
         trace_candidates = [] if trace_out is not None else None
         trace_channels: dict[str, list[dict[str, Any]]] = {}
         if trace_out is not None:
@@ -3664,6 +3680,118 @@ class MemoryStore:
                     ]
                     trace_out["associative_hops"] = assoc_hops
                     trace_out["associative_edges_budget"] = assoc_max_edges
+        supersession_added = 0
+        if (
+            temporal_intent.kind == "change"
+            and include_superseded
+            and scored
+        ):
+            successor_scores = {
+                int(row["id"]): float(row.get("match_score") or 0.0)
+                for row in scored
+                if row.get("id") is not None
+            }
+            if successor_scores:
+                successor_ids = list(successor_scores)
+                placeholders = ",".join("?" for _ in successor_ids)
+                predecessor_sql = (
+                    "SELECT f.id, f.category, f.peer_id, f.workspace_id, "
+                    "f.scope_id, f.text, f.keywords, f.importance, f.confidence, "
+                    "f.trust, f.source, f.trust_tier, f.pinned, f.valid_from, "
+                    "f.valid_to, f.superseded_by, f.supersede_reason, f.recorded_at, "
+                    "f.superseded_at, f.source_event_id, f.source_session_id, "
+                    "f.created_at, f.last_recalled_at, f.recall_count, "
+                    "f.quarantine_reason, f.occurred_at, f.learned_at, NULL AS rank "
+                    f"FROM facts f WHERE f.superseded_by IN ({placeholders})"
+                )
+                params: list[Any] = list(successor_ids)
+                visibility_sql, visibility_params = _fact_visibility_predicate(
+                    "f",
+                    include_superseded=True,
+                    as_of=as_of,
+                    belief_as_of=belief_as_of,
+                )
+                predecessor_sql += visibility_sql
+                params.extend(visibility_params)
+                if category:
+                    predecessor_sql += " AND f.category = ?"
+                    params.append(category)
+                if peer_id:
+                    predecessor_sql += " AND f.peer_id = ?"
+                    params.append(peer_id)
+                if workspace_id:
+                    predecessor_sql += " AND f.workspace_id = ?"
+                    params.append(workspace_id)
+                scope_sql, scope_params = _scope_predicate(
+                    "f.scope_id",
+                    scope_id=scope_id,
+                    scope_ids=scope_ids,
+                    all_scopes=all_scopes,
+                )
+                predecessor_sql += scope_sql
+                params.extend(scope_params)
+                with self._lock:
+                    predecessors = self._conn.execute(
+                        predecessor_sql, tuple(params)
+                    ).fetchall()
+                predecessor_rows = [dict(row) for row in predecessors]
+                predecessor_ids = [
+                    int(row["id"])
+                    for row in predecessor_rows
+                    if row.get("id") is not None
+                ]
+                predecessor_feedback = (
+                    self.feedback_summary(predecessor_ids)
+                    if predecessor_ids
+                    else {}
+                )
+                existing_ids = {
+                    int(row["id"])
+                    for row in scored
+                    if row.get("id") is not None
+                }
+                for row in predecessor_rows:
+                    predecessor_id = int(row.get("id") or 0)
+                    if not predecessor_id or predecessor_id in existing_ids:
+                        continue
+                    if row.get("quarantine_reason"):
+                        continue
+                    if float(row.get("trust") or 0.0) < float(min_trust):
+                        continue
+                    feedback = predecessor_feedback.get(predecessor_id) or {}
+                    if int(feedback.get("harmful", 0) or 0) > 0:
+                        continue
+                    successor_id = int(row.get("superseded_by") or 0)
+                    base_score = float(successor_scores.get(successor_id, 0.0))
+                    row["match_score"] = round(
+                        min(1.0, max(0.0, base_score * 0.9)), 6
+                    )
+                    row["bm25_score"] = 0.0
+                    row["vector_score"] = 0.0
+                    row["rrf_score"] = 0.0
+                    row["anchor_score"] = 0.0
+                    row["feedback"] = dict(feedback)
+                    row["feedback_modifier"] = 0.0
+                    row["supersession_of"] = successor_id
+                    row["temporal_score"] = 1.0
+                    scored.append(row)
+                    existing_ids.add(predecessor_id)
+                    supersession_added += 1
+        if temporal_weight > 0.0 or diagnostics:
+            for row in scored:
+                t_score = fact_temporal_score(row, temporal_intent)
+                if diagnostics or temporal_weight > 0.0:
+                    row["temporal_score"] = round(t_score, 6)
+                if temporal_weight > 0.0 and t_score > 0.0:
+                    current = float(row.get("match_score") or 0.0)
+                    row["match_score"] = round(
+                        min(
+                            1.0,
+                            current
+                            + temporal_weight * t_score * (1.0 - current),
+                        ),
+                        6,
+                    )
         scored.sort(key=lambda row: row["match_score"], reverse=True)
         max_multilingual_vector = 0.0
         if multilingual and scored:
@@ -3702,7 +3830,7 @@ class MemoryStore:
         selected, selection_stats = select_evidence_rows(
             scored, limit=limit, token_budget=token_budget
         )
-        historical_query = is_historical_query(query)
+        historical_query = temporal_intent.historical
         if trace_out is not None:
             if not scored:
                 for candidate in trace_candidates:
@@ -3718,6 +3846,8 @@ class MemoryStore:
                     "budget_dropped": selection_stats["budget_dropped"],
                     "tokens": selection_stats["tokens"],
                     "historical_query": historical_query,
+                    "temporal_intent": temporal_intent.as_dict(),
+                    "supersession_added": supersession_added,
                     "selected_ids": [int(row["id"]) for row in selected],
                     "selected_scores": [
                         {
@@ -3753,6 +3883,8 @@ class MemoryStore:
                     "budget_dropped": selection_stats["budget_dropped"],
                     "tokens": selection_stats["tokens"],
                     "historical_query": historical_query,
+                    "temporal_intent": temporal_intent.as_dict(),
+                    "supersession_added": supersession_added,
                     **metadata,
                 }
             )
@@ -3771,16 +3903,24 @@ class MemoryStore:
             for row in selected:
                 fact_id = int(row.get("id") or 0)
                 evidence = fact_evidence_metadata(row)
+                temporal_score = row.get("temporal_score")
+                if temporal_score is None:
+                    temporal_score = fact_temporal_score(row, temporal_intent)
+                    if temporal_weight > 0.0:
+                        row["temporal_score"] = round(temporal_score, 6)
+                temporal_match = None
+                if (
+                    historical_query
+                    or temporal_intent.kind != "general"
+                    or temporal_weight > 0.0
+                ):
+                    temporal_match = bool(float(temporal_score or 0.0) > 0.0)
                 row["signals"] = fact_signal_metadata(
                     row,
                     keyword_rank=bm25_rank.get(fact_id),
                     semantic_rank=vector_rank.get(fact_id),
                     graph_rank=graph_ranks.get(fact_id),
-                    temporal_match=(
-                        bool(evidence.get("superseded"))
-                        if historical_query
-                        else None
-                    ),
+                    temporal_match=temporal_match,
                 )
                 row["evidence"] = evidence
         if selected:

@@ -409,6 +409,83 @@ def derive_evidence_metadata(
     }
 
 
+_RELATIONSHIP_QUERY_RE = re.compile(
+    r"(?i)\b(?:"
+    r"related|relation|relationship|connected|linked|depends?|derived|"
+    r"caused?|supports?|why|hubungan|terkait|berkaitan|kenapa|mengapa|"
+    r"bergantung|berasal|disebabkan|mendukung|bagian\s+dari"
+    r")\b"
+)
+_TEMPORAL_PROFILE_RE = re.compile(
+    r"(?i)\b(?:"
+    r"before|previously|prior|earlier|used\s+to|formerly|last\s+week|"
+    r"last\s+month|last\s+year|yesterday|history|"
+    r"sebelum|sebelumnya|dulu|pernah|kemarin|minggu\s+lalu|bulan\s+lalu|"
+    r"tahun\s+lalu|riwayat|migrasi|berubah"
+    r")\b"
+)
+
+
+def classify_query_profile(query: Any) -> str:
+    """Classify a query for deterministic retrieval-weight experiments."""
+
+    text = str(query or "").strip()
+    if not text:
+        return "balanced"
+    if _RELATIONSHIP_QUERY_RE.search(text):
+        return "relationship"
+    if _TEMPORAL_PROFILE_RE.search(text):
+        return "temporal"
+    if re.search(
+        r"\b(?:[0-9a-f]{7,40}|v?\d+(?:\.\d+)+|schema\s+v?\d+|#\d+)\b",
+        text,
+        flags=re.IGNORECASE,
+    ):
+        return "identifier"
+    anchors = extract_query_anchors(text)
+    if any(
+        anchor.kind in {"entity", "version", "number", "date", "phrase"}
+        for anchor in anchors
+    ):
+        return "identifier"
+    return "conceptual"
+
+
+def suggest_rrf_weights(
+    query: Any,
+    base_weights: dict[str, float] | None = None,
+) -> dict[str, float]:
+    """Return query-profile weights for a controlled weighted-RRF experiment.
+
+    These are optional experiment weights, not the default production formula.
+    Callers opt in explicitly and compare against the baseline evaluation.
+    """
+
+    weights = {
+        "vector": 0.45,
+        "bm25": 0.30,
+        "importance": 0.10,
+        "recency": 0.10,
+        "trust": 0.05,
+    }
+    if base_weights:
+        weights.update(
+            {str(key): float(value) for key, value in base_weights.items()}
+        )
+    profile = classify_query_profile(query)
+    if profile == "identifier":
+        weights["vector"] = 0.30
+        weights["bm25"] = 0.45
+    elif profile == "conceptual":
+        weights["vector"] = 0.55
+        weights["bm25"] = 0.20
+    elif profile == "temporal":
+        weights["vector"] = 0.40
+        weights["bm25"] = 0.30
+        weights["recency"] = 0.15
+    return weights
+
+
 def evidence_source_kind(source: Any) -> str:
     """Classify provenance as direct user input, agent-derived, or other."""
 
@@ -509,6 +586,7 @@ def fact_signal_metadata(
         "rrf_score": row.get("rrf_score"),
         "anchor_score": row.get("anchor_score"),
         "graph_score": row.get("graph_score"),
+        "temporal_score": row.get("temporal_score"),
         "match_score": row.get("match_score"),
     }
 
@@ -1042,6 +1120,7 @@ __all__ = [
     "answer_type_satisfied",
     "apply_relative_margin",
     "apply_token_budget",
+    "classify_query_profile",
     "estimate_context_tokens",
     "estimate_row_tokens",
     "evidence_source_kind",
@@ -1055,6 +1134,7 @@ __all__ = [
     "is_indonesian_query",
     "passes_signal_gate",
     "select_evidence_rows",
+    "suggest_rrf_weights",
     "semantic_fallback_admits",
     "query_coverage",
     "rrf_component",
