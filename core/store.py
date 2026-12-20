@@ -3267,7 +3267,7 @@ class MemoryStore:
                 "f.supersede_reason, f.recorded_at, f.superseded_at, "
                 "f.source_event_id, f.source_session_id, f.created_at, "
                 "f.last_recalled_at, f.recall_count, f.quarantine_reason, "
-                "NULL AS rank FROM facts f "
+                "f.occurred_at, f.learned_at, NULL AS rank FROM facts f "
                 f"WHERE f.id IN ({placeholders})"
             )
             params: list[Any] = list(ids)
@@ -3584,7 +3584,8 @@ class MemoryStore:
                         "f.superseded_at, f.source_event_id, "
                         "f.source_session_id, f.created_at, "
                         "f.last_recalled_at, f.recall_count, "
-                        "f.quarantine_reason, NULL AS rank FROM facts f "
+                        "f.quarantine_reason, f.occurred_at, f.learned_at, "
+                        "NULL AS rank FROM facts f "
                         f"WHERE f.id IN ({placeholders})"
                     )
                     graph_params: list[Any] = list(missing)
@@ -4113,7 +4114,8 @@ class MemoryStore:
                    f.valid_from, f.valid_to, f.superseded_by,
                    f.supersede_reason, f.recorded_at, f.superseded_at,
                    f.source_event_id, f.source_session_id, f.created_at,
-                   f.last_recalled_at, f.recall_count, f.quarantine_reason,
+                   f.last_recalled_at, f.recall_count, f.occurred_at,
+                   f.learned_at, f.quarantine_reason,
                    bm25(facts_fts) AS rank
             FROM facts_fts
             JOIN facts f ON f.id = facts_fts.rowid
@@ -4175,7 +4177,8 @@ class MemoryStore:
             "f.trust_tier, f.pinned, f.valid_from, f.valid_to, f.superseded_by, "
             "f.supersede_reason, f.recorded_at, f.superseded_at, "
             "f.source_event_id, f.source_session_id, f.created_at, "
-            "f.last_recalled_at, f.recall_count, f.quarantine_reason, 0.0 AS rank "
+            "f.last_recalled_at, f.recall_count, f.occurred_at, "
+            "f.learned_at, f.quarantine_reason, 0.0 AS rank "
             "FROM facts f WHERE ("
             + " OR ".join(clauses)
             + ")"
