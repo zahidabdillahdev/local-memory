@@ -256,6 +256,37 @@ hermes local-memory export --format jsonl --output ./local-memory.jsonl
 hermes local-memory import ./local-memory.jsonl   # idempotent; conflicts stage
 ```
 
+## Search controls
+
+`local_memory_search` and `hermes local-memory search` accept:
+
+- `diagnostics=true` (CLI `--diagnostics`): attach per-row `signals` and
+  `evidence` (source kind, validity flags, provenance ids).
+- `token_budget=N` (CLI `--token-budget N`): cap estimated tokens after
+  deduplication.
+- `related_limit=0..5` (CLI `--related N`): attach linked facts.
+- `historical=true` (CLI `--historical`), `as_of`, `belief_as_of`: past-state
+  and bitemporal views.
+- `--adaptive-weights`: opt-in query-profile RRF weights. The lexical fallback
+  sets `min_vector=0.0`, so text matches are not dropped when embeddings are
+  unavailable.
+
+Temporal scoring uses `occurred_at`, `learned_at`, and validity dates. Change
+queries with `historical=true` include superseded predecessors marked
+`supersession_of`. Invalid or extreme date expressions are ignored.
+
+## Evaluation (checkout only)
+
+```bash
+python3 evals/recall_fixture.py --db ./local-memory-eval.db
+python3 -m core.eval_recall --db ./local-memory-eval.db \
+  --cases evals/recall_cases.json --warm-latency --json
+```
+
+Run this against a fresh temporary database, never the live profile. The report
+covers recall, MRR, nDCG, negative pass rate, stale hits, duplicates, evidence
+coverage, tokens, latency, DB size, and peak RAM.
+
 ## Troubleshooting tree (from `doctor --json` "checks")
 
 - `embedding:status` = `missing_dependencies` **and** `package:torch` /
@@ -315,6 +346,7 @@ to 5000, or dry-run `action=revalidate`, which classifies all pending
 observations including unannotated ones); neither exposes approve, reject,
 merge, or apply.
 
-Full docs: `README.md`, `docs/RECIPES.md`, `docs/configuration.md`,
-`docs/COMPATIBILITY.md`, `SECURITY.md`. Repository rules: `CONTRIBUTING.md`
-(repository invariants, required commands, and testing rules).
+Full docs: `README.md`, `docs/OPERATIONS.md`, `docs/RECIPES.md`,
+`docs/configuration.md`, `docs/COMPATIBILITY.md`, `SECURITY.md`. Repository
+rules: `CONTRIBUTING.md` (repository invariants, required commands, and testing
+rules).

@@ -6,6 +6,44 @@ independent of the package version and is called out explicitly.
 
 ## [Unreleased]
 
+## [1.4.0] — 2026-12-20
+
+### Recall evaluation harness
+
+- Added a deterministic recall evaluation harness in `core/eval_recall.py`,
+  a synthetic fixture in `evals/recall_fixture.py`, and baseline cases in
+  `evals/recall_cases.json`. It reports recall@1/3/5/10, MRR, nDCG@10, negative
+  pass rate, stale hit rate, duplicate rate, evidence coverage, tokens per
+  recall, cold and warm latency, database size, and peak RAM.
+- Added `scope_isolation` coverage and tests for the evaluation CLI, grouping,
+  and baseline metrics.
+
+### Evidence-aware retrieval
+
+- Search results now support opt-in `diagnostics` metadata (`signals` and
+  `evidence`) and a `token_budget` cap through the search tool and CLI flags
+  `--diagnostics` and `--token-budget`.
+- Evidence metadata distinguishes user, agent, and other sources, and tracks
+  valid, superseded, expired, flagged-stale, quarantined, and pinned states.
+- Deduplication now runs after ranking and preserves distinct long facts,
+  negation differences, and pinned human rules. Pinned replacements do not
+  evict rows that already fit the budget.
+- Added query-profile helpers for opt-in weighted RRF experiments and a
+  lexical fallback that keeps text matches when embeddings are unavailable.
+
+### Temporal and graph recall
+
+- Added temporal intent classification (`general`, `historical`, `change`,
+  `date_range`) and deterministic fact temporal scoring using `occurred_at`,
+  `learned_at`, and validity timestamps.
+- Change queries with superseded history enabled now include predecessor facts
+  through `superseded_by`, marked with `supersession_of`, while preserving
+  scope, trust, quarantine, and harmful-feedback checks.
+- Added safer date parsing so invalid or out-of-range expressions do not stop a
+  search, and preserved explicit historical cues such as "before today".
+- FTS, LIKE, vector, and graph queries now load event dates needed by temporal
+  scoring.
+
 ### Faster local vector search
 
 - Added `core/vector_search.py`, a pure-Python + NumPy vector cache used by
