@@ -209,24 +209,29 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    Q[输入提示词或搜索]:::entry --> T{{简单或为空？}}:::core
+    Q[输入提示词或搜索]:::entry --> M{入口}:::core
+    M -->|提示词预取| T{{简单或为空？}}:::core
     T -->|是| Z[跳过预取]:::opt
     T -->|否| S[解析作用域和历史<br/>分类时序意图]:::core
+    M -->|显式搜索| S2[解析作用域<br/>分类时序意图]:::core
     S --> L[词法 · FTS5 + LIKE 回退]:::read
     S --> V[混合 · FTS5 + 向量候选]:::opt
+    S2 --> L
+    S2 --> V
     L & V --> R[RRF 和锚点排序<br/>自适应权重可选启用]:::core
     R --> A[关联图谱扩展<br/>有界 fact_links 跳数]:::opt
     A --> B[时序加分<br/>temporal_arm_weight 可选启用]:::opt
     B --> C[选择事实<br/>作用域、信任、隔离、反馈]:::read
-    C --> SS[加入相关会话摘要和画像<br/>按需]:::read
-    SS --> H{变更查询}
+    C -->|提示词预取| SS[加入相关会话摘要和画像<br/>仅预取]:::read
+    C -->|显式搜索| H{变更查询}
+    SS --> H
     H -->|include_superseded| P[加入被替代的前序事实<br/>supersession_of]:::read
     H -->|当前状态| F[继续]:::read
     P --> F
     F --> E[证据门控与诊断<br/>evidence_tier · abstention_reason]:::core
     E --> D[去重和 token 预算<br/>保留不同事实和 pinned 规则]:::read
     D -->|没有内容适合| N[不返回上下文]:::opt
-    D -->|内容适合| O[注入上下文或返回结果]:::result
+    D -->|内容适合| O[预取：注入上下文<br/>搜索：返回事实行]:::result
 
     classDef entry fill:#fabd2f,stroke:#282828,color:#282828,font-weight:bold
     classDef core fill:#282828,stroke:#fabd2f,color:#fabd2f,stroke-width:2px
@@ -235,6 +240,8 @@ flowchart TD
     classDef result fill:#b8bb26,stroke:#282828,color:#282828,font-weight:bold
     linkStyle default stroke:#a89984,stroke-width:2px
 ```
+
+提示词预取会在相关时加入会话摘要和 peer 画像。显式搜索会跳过仅预取的步骤，返回事实行和顶层证据元数据。
 
 ## Schema v22
 
@@ -247,7 +254,7 @@ erDiagram
     EVENTS ||--o{ FACTS : "source_event_id"
     FACTS ||--o{ FACT_LINKS : "source_fact_id"
     FACTS ||--o{ FACT_LINKS : "target_fact_id"
-    FACTS ||--o{ FACT_OUTCOMES : "fact_id"
+    FACTS ||--o| FACT_OUTCOMES : "fact_id"
     FACTS ||--o{ FACT_HISTORY : "fact_id"
     FACTS ||--o{ RETRIEVAL_FEEDBACK : "fact_id"
     FACTS ||--o{ EMBEDDINGS : "owner_id"
