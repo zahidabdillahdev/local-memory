@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 try:  # package import from the provider
-    from .embeddings import EMBEDDING_TABLE_SQL
+    from .embeddings import EMBEDDING_TABLE_SQL, bump_embedding_cache_epoch
     from .graph import SessionGraph
     from .hardening import harden_database
     from .retrieval import (
@@ -53,7 +53,7 @@ try:  # package import from the provider
     from .summary import build_summary, title_from_messages
     from .temporal import parse_temporal_window, select_with_temporal_coverage
 except ImportError:  # direct import from the plugin directory
-    from core.embeddings import EMBEDDING_TABLE_SQL
+    from core.embeddings import EMBEDDING_TABLE_SQL, bump_embedding_cache_epoch
     from core.graph import SessionGraph
     from core.hardening import harden_database
     from core.retrieval import (
@@ -2903,6 +2903,8 @@ class SessionRecall:
                         self._conn, "facts", fact_clause, fact_params
                     )
 
+            if embeddings_deleted:
+                bump_embedding_cache_epoch(self._conn)
             learning_where, learning_params = _learning_session_clause(
                 self._conn, sid
             )

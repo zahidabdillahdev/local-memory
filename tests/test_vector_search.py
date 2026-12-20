@@ -21,6 +21,7 @@ from core.embeddings import (  # noqa: E402
     pack_vector,
     unpack_vector,
 )
+from core.sessions import SessionRecall  # noqa: E402
 from core.store import MemoryStore  # noqa: E402
 from core.vector_search import (  # noqa: E402
     VECTOR_FORMAT_FLOAT16,
@@ -203,6 +204,32 @@ class EmbeddingIndexCacheTests(unittest.TestCase):
         stats = self.index.vector_cache_stats()
         self.assertEqual(stats["builds"], 1)
         self.assertGreaterEqual(stats["hits"], 1)
+
+    def test_session_purge_invalidates_embedding_cache(self) -> None:
+        recall = SessionRecall(self.db_path, store=self.store)
+        try:
+            vectors = _unit_vectors(70, 32, seed=77)
+            for index, vector in enumerate(vectors):
+                session_id = f"summary-{index}"
+                recall.upsert_summary(
+                    session_id,
+                    f"Summary {index} for cache purge test",
+                    title=f"Summary {index}",
+                )
+                self.index.upsert("summary", session_id, vector)
+            query = vectors[0]
+            before = self.index.scores(query, "summary", limit=70)
+            self.assertIn("summary-0", before)
+            builds_before = self.index.vector_cache_stats()["builds"]
+            purged = recall.purge_session("summary-0")
+            self.assertGreaterEqual(int(purged.get("embeddings_deleted", 0)), 1)
+            after = self.index.scores(query, "summary", limit=70)
+            self.assertNotIn("summary-0", after)
+            self.assertGreater(
+                self.index.vector_cache_stats()["builds"], builds_before
+            )
+        finally:
+            recall.close()
 
     def test_quantized_storage_reduces_size_and_keeps_recall(self) -> None:
         vectors = _unit_vectors(140, 64, seed=29)
@@ -490,6 +517,68 @@ class EventChunkCacheTests(unittest.TestCase):
                 limit=3,
                 embedding_model=self.embedder.model,
             )
+
+    def test_quantized_narrow_cold_search_uses_container_decoder(self) -> None:
+        embedder = HashEmbeddingProvider(16)
+        now = "2026-12-20T00:00:00+00:00"
+        with self.store._conn:
+            for index in range(200):
+                session_id = "narrow" if index < 40 else f"other-{index}"
+                content = (
+                    f"ZephyrDB narrow {index}"
+                    if index < 40
+                    else f"ZephyrDB other {index}"
+                )
+                event = self.store._conn.execute(
+                    "INSERT INTO events (session_id, turn_id, role, content, content_hash, "
+                    "peer_id, workspace_id, scope_id, source, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        session_id,
+                        f"t{index}",
+                        "user",
+                        content,
+                        f"h{index}",
+                        "local-user",
+                        "hermes",
+                        "",
+                        "turn",
+                        now,
+                    ),
+                )
+                self.store._conn.execute(
+                    "INSERT INTO event_chunks (event_id, session_id, chunk_index, role, "
+                    "content, created_at, content_hash) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        event.lastrowid,
+                        session_id,
+                        0,
+                        "user",
+                        content,
+                        now,
+                        f"ch{index}",
+                    ),
+                )
+        result = self.store.backfill_turn_embeddings(
+            embedder,
+            embedding_model=embedder.model,
+            limit=200,
+            batch_size=64,
+            vector_format="int8",
+        )
+        self.assertEqual(result["embedded"], 200)
+        query = embedder.embed(["ZephyrDB narrow 0"])[0]
+        hits = self.store.search_turn_chunks(
+            "",
+            query_vector=query,
+            limit=3,
+            session_id="narrow",
+            embedding_model=embedder.model,
+        )
+        self.assertTrue(hits)
+        self.assertTrue(all(hit["session_id"] == "narrow" for hit in hits))
+        self.assertGreater(hits[0]["vector_score"], 0.0)
 
     def test_backfill_invalidates_turn_cache(self) -> None:
         self._add_chunks(1)
