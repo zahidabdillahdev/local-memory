@@ -482,7 +482,11 @@ def filter_profile_for_prefetch(
                 for mirror in mirrors
             ):
                 continue
-        if line.startswith("- ") and _suspicious_tag(line):
+        if (
+            line.startswith("- ")
+            and not line[2:].startswith(f"{SUSPICIOUS_TAG} ")
+            and _suspicious_tag(line)
+        ):
             line = f"- {SUSPICIOUS_TAG} {line[2:]}"
         kept.append(line)
     return "\n".join(_prune_empty_profile_sections(kept))
