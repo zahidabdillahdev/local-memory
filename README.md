@@ -134,13 +134,16 @@ The tested model matrix, prompt behavior, dtype rules, and gated-model notes liv
 
 ### Evidence and diagnostics
 
-Every search result carries an evidence decision:
+The `local_memory_search` tool returns four evidence fields once at the top level of its JSON response, alongside `count` and `results`:
 
 - `evidence_tier`: `supported`, `related`, `none`, or `unjudged`.
-- `abstention_reason`: `no_candidates`, `gate_dropped`, `relative_margin`, or `evidence_floor`.
-- `candidate_count` and `top_signal`: candidates considered and the top fused signal. `top_signal` is a ranking heuristic, not a calibrated probability.
+- `abstention_reason`: `no_candidates`, `gate_dropped`, `relative_margin`, or `evidence_floor`. It is `null` when results survive.
+- `candidate_count`: candidates considered.
+- `top_signal`: highest fused signal, or `null` when no result has a score. It is a ranking heuristic, not a calibrated probability.
 
-With `diagnostics=true`, each row also includes:
+CLI `search` output omits these top-level evidence fields. Use the tool or `trace` for that decision layer.
+
+With `diagnostics=true`, each result row also includes:
 
 - `signals`: semantic rank, keyword rank, graph rank, temporal match, vector/BM25/RRF/anchor/graph/temporal scores, and match score.
 - `evidence`: source, source kind (`user`, `agent`, or `other`), validity flags (`valid`, `superseded`, `expired`, `flagged_stale`, `quarantined`, `pinned`), validity dates, and provenance ids.
@@ -223,7 +226,7 @@ The full command reference, TUI keys, review queue, stale lifecycle, evolution j
 - **Event retention:** `event_retention_days` and `max_events` default to `0`, which keeps events forever. Recommended values are `90` days and `50000` events. `doctor` prints an advisory when both are unbounded.
 - The database uses `0600` permissions, WAL, `PRAGMA secure_delete=ON`, and redaction before persistence. There is no telemetry and no remote configuration.
 - Recall makes no LLM calls and no network calls beyond an explicitly configured embedding endpoint.
-- The default tool surface stays at 7 tools. Opt-in `expose_operator_tools` adds read-only operator tools.
+- The default tool surface stays at 7 tools. Opt-in `expose_operator_tools` adds read-only `local_memory_health` and `local_memory_review`, plus `local_memory_feedback` (writes stored feedback) and `local_memory_improve` (can write because `dry_run` defaults to `false`).
 - Report vulnerabilities privately per [SECURITY.md](SECURITY.md). The threat model is in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 
 ## Checkout Development Setup

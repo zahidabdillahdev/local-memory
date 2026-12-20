@@ -187,6 +187,8 @@ and the read-only `health`/`review` operator tools to the agent tool list; the
 CLI and TUI always expose the corresponding operations. `local_memory_health`
 and `local_memory_review` never approve, reject, merge, or apply anything;
 `local_memory_review action=list` accepts `limit` up to 5000.
+`local_memory_feedback` writes stored retrieval feedback, and
+`local_memory_improve` can write because its `dry_run` defaults to `false`.
 
 Use the setup command rather than hand-editing JSON:
 
