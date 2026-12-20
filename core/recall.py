@@ -373,9 +373,31 @@ def _fact_in_profile(row: dict[str, Any], profile_keys: list[str]) -> bool:
 
 
 _PROFILE_TRUNCATED_LINE_RE = re.compile(
-    r"(?:\.\.\.|\[truncated(?:;\s*fact_id=\d+)?\])\s*$",
+    r"\[truncated(?:;\s*fact_id=\d+)?\]\s*$",
     re.IGNORECASE,
 )
+
+# The deterministic profile builder shortens long bullets to at most 163
+# characters with a trailing ellipsis. Anything longer that still claims to be
+# shortened came from an older or hand-edited cache and is not trustworthy.
+_MAX_ELLIPSIS_BULLET_CHARS = 200
+
+
+def _prune_empty_profile_sections(lines: list[str]) -> list[str]:
+    """Keep headings only when a bullet follows, and drop an empty profile."""
+
+    if not any(line.startswith("- ") for line in lines):
+        return []
+    kept: list[str] = []
+    for index, line in enumerate(lines):
+        if line.startswith("- "):
+            kept.append(line)
+            continue
+        next_line = lines[index + 1] if index + 1 < len(lines) else ""
+        is_title = index == 0 and not line.endswith(":")
+        if is_title or next_line.startswith("- "):
+            kept.append(line)
+    return kept
 
 
 def _profile_bullet_key(line: str) -> str:
@@ -396,12 +418,14 @@ def filter_profile_for_prefetch(
     mirror_texts: Sequence[str] | None = None,
     exclude_texts: Sequence[str] | None = None,
 ) -> str:
-    """Return complete, non-mirror Profile lines only.
+    """Return displayable, non-mirror Profile lines only.
 
-    Cached representations may predate dedupe/atomic rendering. A line that is
-    marked as truncated (``...`` or ``[truncated...]``) is not trustworthy and
-    is dropped rather than shown mid-sentence. Lines matching a current
-    builtin-memory mirror are filtered when ``skip_builtin_mirrors`` is on.
+    Shortened bullets that end with ``...`` are kept because the deterministic
+    profile builder produces them on purpose. Explicit loss markers such as
+    ``[truncated; fact_id=...]`` and overlong legacy ellipsis lines are dropped.
+    Lines matching a current builtin-memory mirror or an expired fact are
+    filtered too. Empty headings and an empty title are removed so prefetch
+    never injects a profile without bullets.
     """
 
     mirrors = [
@@ -421,6 +445,8 @@ def filter_profile_for_prefetch(
             continue
         if _PROFILE_TRUNCATED_LINE_RE.search(line):
             continue
+        if line.endswith("...") and len(line) > _MAX_ELLIPSIS_BULLET_CHARS:
+            continue
         bullet = _profile_bullet_key(line)
         if bullet and excluded:
             if any(
@@ -439,7 +465,7 @@ def filter_profile_for_prefetch(
             ):
                 continue
         kept.append(line)
-    return "\n".join(kept)
+    return "\n".join(_prune_empty_profile_sections(kept))
 
 
 def _take_lines(

@@ -8,6 +8,9 @@ independent of the package version and is called out explicitly.
 
 ### Fixed
 
+- Profile prefetch no longer injects empty section headings. Cleanly shortened
+  profile bullets stay visible, explicit loss markers and overlong legacy
+  ellipsis lines are still dropped, and headings without bullets are removed.
 - Fixed `local_memory_search_sessions` failing with a keyword error when
   semantic search was active; session summary search no longer receives
   fact-graph arguments it cannot accept.

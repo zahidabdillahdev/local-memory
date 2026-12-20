@@ -131,7 +131,7 @@ class RecallTests(unittest.TestCase):
         self.assertIn("Project Alpha uses SQLite", block)
         self.assertEqual(count, 2)  # profile + one remaining fact
 
-    def test_truncated_cached_profile_line_is_not_trusted(self) -> None:
+    def test_shortened_profile_bullet_is_injected_without_duplicating_fact(self) -> None:
         fact = {
             **self._fact(
                 "User prefers concise answers in every project status update"
@@ -145,23 +145,81 @@ class RecallTests(unittest.TestCase):
             profile="Preferences:\n- User prefers concise answers in every project...",
             budget=2000,
         )
-        self.assertNotIn("...", block)
-        self.assertIn("User prefers concise answers in every project", block)
-        self.assertIn("Facts:", block)
+        self.assertIn("Profile:", block)
+        self.assertIn("- User prefers concise answers in every project...", block)
+        self.assertEqual(
+            block.count("User prefers concise answers in every project"), 1
+        )
+        self.assertNotIn("Facts:", block)
 
-    def test_profile_filter_drops_truncated_and_mirror_bullets(self) -> None:
+    def test_profile_filter_keeps_shortened_bullets_and_drops_mirrors(self) -> None:
         profile = (
             "Preferences:\n"
             "- User prefers dark mode\n"
             "- This cached line was cut mid sentence...\n"
+            "- Pinned rule kept elsewhere [truncated; fact_id=7]\n"
             "- Local preference survives\n"
         )
         filtered = filter_profile_for_prefetch(
             profile, mirror_texts=["User prefers dark mode"]
         )
         self.assertNotIn("dark mode", filtered)
-        self.assertNotIn("...", filtered)
+        self.assertNotIn("[truncated; fact_id=7]", filtered)
+        self.assertIn("This cached line was cut mid sentence...", filtered)
         self.assertIn("Local preference survives", filtered)
+        self.assertIn("Preferences:", filtered)
+
+    def test_profile_filter_prunes_empty_sections(self) -> None:
+        profile = (
+            "Local memory profile for local-user (generated 2026-12-20)\n"
+            "Preferences:\n"
+            "- Short profile preference\n"
+            "Projects:\n"
+            "- [truncated; fact_id=9]\n"
+            "Tools:\n"
+            "- hermes tools\n"
+        )
+        filtered = filter_profile_for_prefetch(profile)
+        self.assertIn("Local memory profile for local-user", filtered)
+        self.assertIn("Preferences:", filtered)
+        self.assertIn("Short profile preference", filtered)
+        self.assertNotIn("Projects:", filtered)
+        self.assertIn("Tools:", filtered)
+        self.assertIn("hermes tools", filtered)
+
+    def test_profile_filter_returns_empty_when_only_truncated_or_mirrored(self) -> None:
+        profile = (
+            "Local memory profile for local-user (generated 2026-12-20)\n"
+            "Preferences:\n"
+            "- [truncated; fact_id=9]\n"
+            "Projects:\n"
+            "- mirrored project\n"
+        )
+        filtered = filter_profile_for_prefetch(
+            profile, mirror_texts=["mirrored project"]
+        )
+        self.assertEqual(filtered, "")
+
+    def test_profile_filter_drops_overlong_legacy_ellipsis_lines(self) -> None:
+        legacy = "x" * 198
+        profile = (
+            "Preferences:\n"
+            f"- {legacy}...\n"
+            "- Kept note\n"
+        )
+        filtered = filter_profile_for_prefetch(profile)
+        self.assertNotIn(legacy, filtered)
+        self.assertIn("Kept note", filtered)
+
+    def test_build_prefetch_block_skips_profile_without_bullets(self) -> None:
+        block, count = build_prefetch_block(
+            [],
+            [],
+            profile="Preferences:\n- [truncated; fact_id=9]",
+            budget=2000,
+        )
+        self.assertEqual(block, "")
+        self.assertEqual(count, 0)
 
     def test_profile_budget_never_slices_a_bullet(self) -> None:
         long_bullet = "x" * 1400
