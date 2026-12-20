@@ -14,6 +14,7 @@ lexical anchor evidence, and a relative score margin.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
@@ -607,14 +608,13 @@ def _is_near_duplicate(
         return True
     if len(tokens) < 4 or len(existing_tokens) < 4:
         return False
+    if len(tokens) != len(existing_tokens):
+        return False
     if negations != existing_negations:
         return False
-    token_set = set(tokens)
-    existing_set = set(existing_tokens)
-    union = token_set | existing_set
-    if not union or len(token_set & existing_set) / len(union) < 0.90:
+    if Counter(tokens) != Counter(existing_tokens):
         return False
-    return SequenceMatcher(None, list(tokens), list(existing_tokens)).ratio() >= 0.90
+    return SequenceMatcher(None, list(tokens), list(existing_tokens)).ratio() >= 0.98
 
 
 def select_evidence_rows(
@@ -683,6 +683,8 @@ def select_evidence_rows(
                 > budget
             ):
                 if not candidate_pinned:
+                    continue
+                if cost > budget:
                     continue
                 while (
                     len(selected) > 1

@@ -60,11 +60,11 @@ class EvidenceRetrievalTests(unittest.TestCase):
 
     def test_near_duplicate_facts_are_deduped_without_reordering(self) -> None:
         self.store.add_fact(
-            "Pengguna memakai SQLite untuk database utama proyek harian yang penting",
+            "Pengguna memakai SQLite untuk database utama",
             source="user",
         )
         self.store.add_fact(
-            "Pengguna memakai SQLite untuk database utama proyek harian yang penting sekarang",
+            "pengguna memakai sqlite untuk database utama!",
             source="agent",
         )
         self.store.add_fact(
@@ -78,8 +78,30 @@ class EvidenceRetrievalTests(unittest.TestCase):
         )
         texts = [row["text"] for row in rows]
         self.assertEqual(len(texts), 2)
-        self.assertTrue(any("database utama proyek" in text for text in texts))
+        self.assertTrue(any("database utama" in text for text in texts))
         self.assertTrue(any("laporan bulanan" in text for text in texts))
+
+    def test_long_facts_with_meaningful_difference_are_preserved(self) -> None:
+        rows = [
+            {
+                "id": 1,
+                "text": (
+                    "alpha beta gamma delta epsilon zeta eta theta iota "
+                    "kappa lambda mu"
+                ),
+                "source": "user",
+            },
+            {
+                "id": 2,
+                "text": (
+                    "omega beta gamma delta epsilon zeta eta theta iota "
+                    "kappa lambda mu"
+                ),
+                "source": "user",
+            },
+        ]
+        selected, _ = select_evidence_rows(rows, limit=10)
+        self.assertEqual([row["id"] for row in selected], [1, 2])
 
     def test_dedup_preserves_order_and_negation_differences(self) -> None:
         rows = [
@@ -120,37 +142,28 @@ class EvidenceRetrievalTests(unittest.TestCase):
                 "source": "user",
             },
         ]
-        selected, _ = select_evidence_rows(rows, limit=1)
+        selected, _ = select_evidence_rows(rows, limit=1, token_budget=8)
         self.assertEqual(selected[0]["id"], 2)
         self.assertTrue(selected[0]["pinned"])
+        self.assertLessEqual(
+            sum(estimate_context_tokens(row["text"]) for row in selected), 8
+        )
 
-    def test_pinned_replacement_evicts_other_rows_to_fit_budget(self) -> None:
+    def test_pinned_too_large_does_not_evict_fitting_rows(self) -> None:
+        twenty = " ".join(f"kata{i}" for i in range(1, 21))
         rows = [
-            {
-                "id": 1,
-                "text": "satu dua tiga empat lima enam tujuh delapan sembilan sepuluh",
-                "pinned": False,
-                "source": "user",
-            },
-            {
-                "id": 2,
-                "text": "alpha beta gamma delta epsilon zeta eta theta iota kappa",
-                "pinned": False,
-                "source": "user",
-            },
+            {"id": 1, "text": twenty, "pinned": False, "source": "user"},
+            {"id": 2, "text": "alpha", "pinned": False, "source": "user"},
             {
                 "id": 3,
-                "text": (
-                    "satu dua tiga empat lima enam tujuh delapan sembilan "
-                    "sepuluh sebelas"
-                ),
+                "text": twenty + " kata21 kata22",
                 "pinned": True,
                 "source": "user",
             },
         ]
-        selected, stats = select_evidence_rows(rows, limit=2, token_budget=20)
-        self.assertEqual([row["id"] for row in selected], [3])
-        self.assertLessEqual(stats["tokens"], 20)
+        selected, stats = select_evidence_rows(rows, limit=2, token_budget=21)
+        self.assertEqual([row["id"] for row in selected], [1, 2])
+        self.assertLessEqual(stats["tokens"], 21)
 
     def test_stale_first_result_is_replaced_after_limit_fills(self) -> None:
         rows = [
