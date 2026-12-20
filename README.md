@@ -209,24 +209,29 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    Q[Incoming prompt or search]:::entry --> T{{Trivial or empty?}}:::core
+    Q[Incoming prompt or search]:::entry --> M{Entry point}:::core
+    M -->|Prompt prefetch| T{{Trivial or empty?}}:::core
     T -->|Yes| Z[Skip prefetch]:::opt
     T -->|No| S[Resolve scope and history<br/>Classify temporal intent]:::core
+    M -->|Explicit search| S2[Resolve scope<br/>Classify temporal intent]:::core
     S --> L[Lexical · FTS5 + LIKE fallback]:::read
     S --> V[Hybrid · FTS5 + vector candidates]:::opt
+    S2 --> L
+    S2 --> V
     L & V --> R[Rank with RRF and anchors<br/>Adaptive weights opt-in]:::core
     R --> A[Associative graph expansion<br/>Bounded fact_links hops]:::opt
     A --> B[Temporal boost<br/>temporal_arm_weight opt-in]:::opt
     B --> C[Select facts<br/>Scope, trust, quarantine, feedback]:::read
-    C --> SS[Add session summaries and profile<br/>When relevant]:::read
-    SS --> H{Change query}
+    C -->|Prompt prefetch| SS[Add session summaries and profile<br/>Prefetch only]:::read
+    C -->|Explicit search| H{Change query}
+    SS --> H
     H -->|include_superseded| P[Add superseded predecessors<br/>supersession_of]:::read
     H -->|Current state| F[Continue]:::read
     P --> F
     F --> E[Evidence gate and diagnostics<br/>evidence_tier · abstention_reason]:::core
     E --> D[Deduplicate and token budget<br/>Preserve distinct facts and pinned rules]:::read
     D -->|Nothing fits| N[Return no context]:::opt
-    D -->|Content fits| O[Inject context or return results]:::result
+    D -->|Content fits| O[Prefetch: inject context<br/>Search: return fact rows]:::result
 
     classDef entry fill:#fabd2f,stroke:#282828,color:#282828,font-weight:bold
     classDef core fill:#282828,stroke:#fabd2f,color:#fabd2f,stroke-width:2px
@@ -235,6 +240,8 @@ flowchart TD
     classDef result fill:#b8bb26,stroke:#282828,color:#282828,font-weight:bold
     linkStyle default stroke:#a89984,stroke-width:2px
 ```
+
+Prompt prefetch adds session summaries and the peer profile when relevant. Explicit search skips prefetch-only steps and returns fact rows plus top-level evidence metadata.
 
 ## Schema v22
 
@@ -247,7 +254,7 @@ erDiagram
     EVENTS ||--o{ FACTS : "source_event_id"
     FACTS ||--o{ FACT_LINKS : "source_fact_id"
     FACTS ||--o{ FACT_LINKS : "target_fact_id"
-    FACTS ||--o{ FACT_OUTCOMES : "fact_id"
+    FACTS ||--o| FACT_OUTCOMES : "fact_id"
     FACTS ||--o{ FACT_HISTORY : "fact_id"
     FACTS ||--o{ RETRIEVAL_FEEDBACK : "fact_id"
     FACTS ||--o{ EMBEDDINGS : "owner_id"
