@@ -5520,7 +5520,6 @@ class LocalMemoryProvider(MemoryProvider):
                 min_vector=float(self._config.get("relevance_min_vector", 0.30)),
                 stats_out=evidence_stats,
                 diagnostics=diagnostics,
-                token_budget=token_budget,
             )
         else:
             rows = self._store.search(  # type: ignore[union-attr]
@@ -5534,7 +5533,6 @@ class LocalMemoryProvider(MemoryProvider):
                 as_of=as_of,
                 belief_as_of=belief_as_of,
                 diagnostics=diagnostics,
-                token_budget=token_budget,
             )
         if not as_of and not belief_as_of:
             rows = self._with_historical_facts(
@@ -5550,6 +5548,26 @@ class LocalMemoryProvider(MemoryProvider):
             belief_as_of=belief_as_of,
             min_trust=float(self._config.get("min_trust", 0.3)),
         )
+        try:
+            from .core.retrieval import (
+                apply_token_budget,
+                fact_evidence_metadata,
+                fact_signal_metadata,
+            )
+        except ImportError:
+            from core.retrieval import (
+                apply_token_budget,
+                fact_evidence_metadata,
+                fact_signal_metadata,
+            )
+        if token_budget is not None:
+            rows = apply_token_budget(rows, token_budget)
+        if diagnostics:
+            for row in rows:
+                if "evidence" not in row:
+                    row["evidence"] = fact_evidence_metadata(row)
+                if "signals" not in row:
+                    row["signals"] = fact_signal_metadata(row)
         if evidence_stats:
             metadata = {
                 "evidence_tier": evidence_stats.get("evidence_tier"),

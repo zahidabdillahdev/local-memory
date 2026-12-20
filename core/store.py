@@ -2970,9 +2970,10 @@ class MemoryStore:
 
         with self._lock:
             try:
+                candidate_limit = min(50, max(limit * 3, limit + 10))
                 rows = self._fts_search(
                     terms,
-                    limit=limit,
+                    limit=candidate_limit,
                     category=category,
                     peer_id=peer_id,
                     workspace_id=workspace_id,
@@ -2986,7 +2987,7 @@ class MemoryStore:
             except sqlite3.OperationalError:
                 rows = self._like_search(
                     terms,
-                    limit=limit,
+                    limit=candidate_limit,
                     category=category,
                     peer_id=peer_id,
                     workspace_id=workspace_id,
@@ -2999,6 +3000,17 @@ class MemoryStore:
                 )
 
             raw_rows = [dict(row) for row in rows]
+            if raw_rows:
+                feedback_by_id = self.feedback_summary(
+                    [
+                        int(row["id"])
+                        for row in raw_rows
+                        if row.get("id") is not None
+                    ]
+                )
+                for row in raw_rows:
+                    feedback = feedback_by_id.get(int(row.get("id") or 0)) or {}
+                    row["flagged_stale"] = bool(feedback.get("stale"))
             selected, _selection_stats = select_evidence_rows(
                 raw_rows, limit=limit, token_budget=token_budget
             )
@@ -3238,7 +3250,8 @@ class MemoryStore:
                 "f.trust_tier, f.pinned, f.valid_from, f.valid_to, f.superseded_by, "
                 "f.supersede_reason, f.recorded_at, f.superseded_at, "
                 "f.source_event_id, f.source_session_id, f.created_at, "
-                "f.last_recalled_at, f.recall_count, NULL AS rank FROM facts f "
+                "f.last_recalled_at, f.recall_count, f.quarantine_reason, "
+                "NULL AS rank FROM facts f "
                 f"WHERE f.id IN ({placeholders})"
             )
             params: list[Any] = list(ids)
@@ -3960,7 +3973,8 @@ class MemoryStore:
                    f.valid_from, f.valid_to, f.superseded_by,
                    f.supersede_reason, f.recorded_at, f.superseded_at,
                    f.source_event_id, f.source_session_id, f.created_at,
-                   f.last_recalled_at, f.recall_count, bm25(facts_fts) AS rank
+                   f.last_recalled_at, f.recall_count, f.quarantine_reason,
+                   bm25(facts_fts) AS rank
             FROM facts_fts
             JOIN facts f ON f.id = facts_fts.rowid
             WHERE facts_fts MATCH ?
@@ -4021,7 +4035,7 @@ class MemoryStore:
             "f.trust_tier, f.pinned, f.valid_from, f.valid_to, f.superseded_by, "
             "f.supersede_reason, f.recorded_at, f.superseded_at, "
             "f.source_event_id, f.source_session_id, f.created_at, "
-            "f.last_recalled_at, f.recall_count, 0.0 AS rank "
+            "f.last_recalled_at, f.recall_count, f.quarantine_reason, 0.0 AS rank "
             "FROM facts f WHERE ("
             + " OR ".join(clauses)
             + ")"
