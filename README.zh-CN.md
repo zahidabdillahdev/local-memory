@@ -134,13 +134,16 @@ hermes local-memory reindex --force
 
 ### 证据与诊断
 
-每条搜索结果都带证据判定：
+`local_memory_search` 工具在 JSON 响应的顶层返回一次证据字段，位于 `count` 和 `results` 旁边：
 
 - `evidence_tier`：`supported`、`related`、`none` 或 `unjudged`。
-- `abstention_reason`：`no_candidates`、`gate_dropped`、`relative_margin` 或 `evidence_floor`。
-- `candidate_count` 和 `top_signal`：候选数量和最高融合信号。`top_signal` 是排序启发值，不是校准后的概率。
+- `abstention_reason`：`no_candidates`、`gate_dropped`、`relative_margin` 或 `evidence_floor`。有结果返回时为 `null`。
+- `candidate_count`：参与排序的候选数量。
+- `top_signal`：最高融合信号；没有任何结果带分数时为 `null`。它是排序启发值，不是校准后的概率。
 
-启用 `diagnostics=true` 后，每条结果还会包含：
+CLI `search` 输出不包含这些顶层证据字段。需要这层判定时请使用工具或 `trace`。
+
+启用 `diagnostics=true` 后，每条结果行还会包含：
 
 - `signals`：语义排名、关键词排名、图谱排名、时序匹配，以及 vector、BM25、RRF、anchor、graph、temporal 和 match 分数。
 - `evidence`：来源、来源类型（`user`、`agent` 或 `other`）、有效性标记（`valid`、`superseded`、`expired`、`flagged_stale`、`quarantined`、`pinned`）、有效日期和来源 id。
@@ -223,7 +226,7 @@ hermes local-memory tui
 - **事件保留：**`event_retention_days` 和 `max_events` 默认都是 `0`，即永久保留事件。推荐值为 `90` 天和 `50000` 条事件。两者都无上限时，`doctor` 会给出提示。
 - 数据库使用 `0600` 权限、WAL、`PRAGMA secure_delete=ON`，并在持久化前脱敏。没有遥测，也没有远程配置。
 - 召回路径不调用 LLM；除显式配置的向量端点外，不发起网络请求。
-- 默认工具面保持 7 个工具。可选的 `expose_operator_tools` 会增加只读运维工具。
+- 默认工具面保持 7 个工具。可选的 `expose_operator_tools` 会增加只读的 `local_memory_health` 和 `local_memory_review`，以及会写入反馈的 `local_memory_feedback` 和可写入的 `local_memory_improve`（`dry_run` 默认 `false`）。
 - 漏洞请按 [SECURITY.md](SECURITY.md) 私下报告。威胁模型见 [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)。
 
 ## 开发检出安装

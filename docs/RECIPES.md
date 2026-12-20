@@ -307,10 +307,32 @@ python3 evals/recall_fixture.py --db ./local-memory-eval.db
 python3 -m core.eval_recall --db ./local-memory-eval.db \
   --cases evals/recall_cases.json --warm-latency --json
 
-# Optional semantic run with a separate config file.
+# For a semantic run, embed the fixture's facts and summaries first with the
+# same config you pass to --semantic. The fixture stores no vectors by itself.
+python3 - <<'PY'
+import json
+from pathlib import Path
+
+from core.embeddings import EmbeddingIndex, build_embedder
+from core.store import MemoryStore
+
+config = json.loads(Path("eval-config.json").read_text(encoding="utf-8"))
+embedder = build_embedder(config)
+if embedder is None or not embedder.is_available():
+    raise SystemExit("embedding config is not configured or available")
+store = MemoryStore("local-memory-eval.db")
+index = EmbeddingIndex(store.db_path, embedder)
+try:
+    print(index.backfill())
+finally:
+    index.close()
+    store.close()
+PY
+
+# Optional semantic run with the same config file.
 python3 -m core.eval_recall --db ./local-memory-eval.db \
   --cases evals/recall_cases.json --semantic \
-  --config /path/to/eval-config.json --warm-latency --json
+  --config ./eval-config.json --warm-latency --json
 ```
 
 The JSON report includes recall@1/3/5/10, MRR, nDCG@10, negative pass rate,
