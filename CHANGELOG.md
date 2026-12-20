@@ -6,6 +6,18 @@ independent of the package version and is called out explicitly.
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed `local_memory_search_sessions` failing with a keyword error when
+  semantic search was active; session summary search no longer receives
+  fact-graph arguments it cannot accept.
+
+### Added
+
+- Added an optional `max_chars` argument (100-2000, default 500) to
+  `local_memory_search_events`. Each result now reports whether its snippet
+  was truncated.
+
 ## [1.4.0] — 2026-12-20
 
 ### Recall evaluation harness

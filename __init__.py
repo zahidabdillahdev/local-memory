@@ -127,7 +127,7 @@ from .core.scoping import (
 from .core.scoping import (
     scope_label as scope_label,
 )
-from .core.sessions import SessionRecall
+from .core.sessions import SessionRecall, clamp_event_chars
 from .core.stages import (
     record_stage,
     stage_from_consolidation,
@@ -4496,6 +4496,17 @@ class LocalMemoryProvider(MemoryProvider):
                             "maximum": 20,
                             "default": 8,
                         },
+                        "max_chars": {
+                            "type": "integer",
+                            "minimum": 100,
+                            "maximum": 2000,
+                            "default": 500,
+                            "description": (
+                                "Optional snippet length per event in characters "
+                                "(100-2000, default 500). Raise it when the exact "
+                                "wording matters."
+                            ),
+                        },
                         "session_id": {
                             "type": "string",
                             "description": "Optional session id filter.",
@@ -5628,6 +5639,7 @@ class LocalMemoryProvider(MemoryProvider):
             limit = int(args.get("limit", 8))
         except (TypeError, ValueError):
             limit = 8
+        max_chars = clamp_event_chars(args.get("max_chars", 500))
         read_scope = self._read_scope_kwargs(
             all_scopes=bool(args.get("all_scopes", False)),
             explicit_scope=args.get("scope_id") if "scope_id" in args else None,
@@ -5635,6 +5647,7 @@ class LocalMemoryProvider(MemoryProvider):
         rows = self._sessions.search_events(
             query,
             limit=max(1, min(limit, 20)),
+            max_chars=max_chars,
             session_id=str(args.get("session_id") or ""),
             role=str(args.get("role") or ""),
             peer_id=self._peer_id,
@@ -5683,7 +5696,6 @@ class LocalMemoryProvider(MemoryProvider):
                 query,
                 vector_scores=vector_scores,
                 limit=limit,
-                **self._associative_recall_kwargs(),
                 peer_id=self._peer_id,
                 workspace_id=self._workspace_id,
                 **read_scope,
