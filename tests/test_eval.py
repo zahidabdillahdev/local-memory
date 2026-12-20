@@ -211,6 +211,70 @@ class EvalTests(unittest.TestCase):
             self.assertEqual(cases[1].expected, "")
             self.assertEqual(cases[1].forbidden, ("BIRU-42", "MERAH-7"))
 
+    def test_load_cases_reads_prefetch_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "cases.json"
+            path.write_text(
+                json.dumps(
+                    [
+                        {
+                            "query": "local-first dependensi",
+                            "expected": "local-first",
+                            "kind": "prefetch",
+                            "group": "prefetch_noise",
+                            "prefetch_limit": 2,
+                            "prefetch_relative_floor": 0.65,
+                            "forbidden": ["Cat6"],
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            cases = _load_cases(path)
+            self.assertEqual(len(cases), 1)
+            self.assertEqual(cases[0].kind, "prefetch")
+            self.assertEqual(cases[0].prefetch_limit, 2)
+            self.assertEqual(cases[0].prefetch_relative_floor, 0.65)
+
+    def test_eval_prefetch_kind_applies_prefetch_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            db_path = Path(temp) / "memory.db"
+            store = MemoryStore(db_path)
+            try:
+                store.add_fact("User suka kopi", category="user_pref")
+                store.add_fact("User suka kopi susu", category="user_pref")
+                store.add_fact("User suka kopi hitam", category="user_pref")
+            finally:
+                store.close()
+            result = run_cases(
+                db_path,
+                [Case("kopi", "kopi", kind="prefetch", prefetch_limit=2)],
+                k=5,
+            )
+            row = result["cases"][0]
+            self.assertEqual(row["kind"], "prefetch")
+            self.assertLessEqual(row["count"], 2)
+            self.assertEqual(row["rank"], 1)
+
+    def test_eval_prefetch_fetch_covers_large_limits(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            db_path = Path(temp) / "memory.db"
+            store = MemoryStore(db_path)
+            try:
+                for index in range(14):
+                    store.add_fact(
+                        f"User suka kopi varian {index}", category="user_pref"
+                    )
+            finally:
+                store.close()
+            result = run_cases(
+                db_path,
+                [Case("kopi", "kopi varian", kind="prefetch", prefetch_limit=12)],
+                k=5,
+            )
+            row = result["cases"][0]
+            self.assertEqual(row["count"], 12)
+
 
 if __name__ == "__main__":
     unittest.main()

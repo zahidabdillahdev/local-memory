@@ -38,6 +38,28 @@ class ConfigParityV1141Tests(unittest.TestCase):
         )
         self.assertEqual(coerced["representation_char_limit"], 1400)
 
+    def test_prefetch_relevance_config_defaults_and_bounds(self) -> None:
+        defaults = config._coerce_config({})
+        self.assertEqual(defaults["prefetch_relative_floor"], 0.6)
+        self.assertTrue(defaults["prefetch_expand_linked"])
+        self.assertEqual(
+            config._coerce_config({"prefetch_relative_floor": 5})[
+                "prefetch_relative_floor"
+            ],
+            1.0,
+        )
+        self.assertEqual(
+            config._coerce_config({"prefetch_relative_floor": -1})[
+                "prefetch_relative_floor"
+            ],
+            0.0,
+        )
+        self.assertFalse(
+            config._coerce_config({"prefetch_expand_linked": "false"})[
+                "prefetch_expand_linked"
+            ]
+        )
+
     def test_job_idle_interval_is_bounded_and_never_below_poll(self) -> None:
         defaults = config._coerce_config({})
         self.assertEqual(defaults["job_poll_interval"], 1.0)

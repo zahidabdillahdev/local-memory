@@ -89,6 +89,22 @@ def build_fixture(db_path: str | Path) -> Path:
             scope_id="git:proyek-rahasia",
             source="user",
         )
+        # Weak lexical distractors for prefetch precision checks.
+        store.add_fact(
+            "Arsitektur jaringan kantor memakai kabel Cat6 dan switch lama",
+            category="project",
+            source="user",
+        )
+        store.add_fact(
+            "Laporan bulanan mencatat efisiensi biaya listrik naik tipis",
+            category="general",
+            source="user",
+        )
+        store.add_fact(
+            "Preferensi warna tema editor adalah hijau gelap",
+            category="user_pref",
+            source="user",
+        )
         sessions.upsert_summary(
             "eval-session-1",
             "Keputusan dari beberapa sesi lalu memilih arsitektur local-first",

@@ -60,5 +60,14 @@
     "expected": "local-first",
     "kind": "session",
     "group": "cross_session"
+  },
+  {
+    "query": "local-first dependensi minimal",
+    "expected": "local-first",
+    "kind": "prefetch",
+    "group": "prefetch_noise",
+    "prefetch_limit": 2,
+    "prefetch_relative_floor": 0.6,
+    "forbidden": ["Cat6", "listrik", "hijau gelap"]
   }
 ]

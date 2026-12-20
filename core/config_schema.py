@@ -218,6 +218,30 @@ CONFIG_SCHEMA = ProviderConfigSchema(
             group="Retrieval",
         ),
         ProviderField(
+            key="prefetch_relative_floor",
+            label="Prefetch relative floor",
+            kind=KIND_NUMBER,
+            default="0.6",
+            description=(
+                "Drop prefetched facts scoring below this fraction of the "
+                "best match; 0 disables."
+            ),
+            group="Retrieval",
+        ),
+        ProviderField(
+            key="prefetch_expand_linked",
+            label="Expand linked facts in prefetch",
+            kind=KIND_BOOL,
+            default="true",
+            description=(
+                "Append linked neighbor facts during prefetch; disable to skip "
+                "that one-hop expansion (associative graph recall is "
+                "controlled by associative_recall_enabled)."
+            ),
+            inline=True,
+            group="Retrieval",
+        ),
+        ProviderField(
             key="isolate_subagent_writes",
             label="Isolate subagent writes",
             kind=KIND_BOOL,

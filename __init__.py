@@ -100,6 +100,7 @@ from .core.promotion import (
 )
 from .core.recall import HEADER as UNTRUSTED_HEADER
 from .core.recall import (
+    apply_relative_score_floor,
     build_prefetch_block,
     filter_profile_for_prefetch,
     is_profile_query,
@@ -3420,6 +3421,27 @@ class LocalMemoryProvider(MemoryProvider):
                 )
         except Exception:
             logger.debug("local-memory: fact prefetch failed", exc_info=True)
+        min_trust = float(self._config.get("min_trust", 0.3))
+        facts = select_facts(
+            facts,
+            limit=max(1, len(facts)),
+            min_trust=min_trust,
+            skip_builtin_mirrors=skip_mirrors,
+            skip_builtin_imports=skip_imports,
+        )
+        try:
+            relative_floor = float(
+                self._config.get("prefetch_relative_floor", 0.6)
+            )
+        except (TypeError, ValueError):
+            relative_floor = 0.6
+        before_floor = len(facts)
+        facts = apply_relative_score_floor(facts, ratio=relative_floor)
+        trace["prefetch_relative_floor"] = {
+            "ratio": relative_floor,
+            "before": before_floor,
+            "after": len(facts),
+        }
         facts = self._with_historical_facts(
             facts,
             query,
@@ -3614,7 +3636,6 @@ class LocalMemoryProvider(MemoryProvider):
                 logger.debug("local-memory: profile prefetch failed", exc_info=True)
         profile_ms = (time.perf_counter() - profile_started) * 1000.0
 
-        min_trust = float(self._config.get("min_trust", 0.3))
         facts = select_facts(
             facts,
             limit=limit,
@@ -3669,11 +3690,14 @@ class LocalMemoryProvider(MemoryProvider):
                 seen_ids.add(row_id)
                 merged_facts.append(row)
             facts = merged_facts
-        facts = self._expand_linked_facts(
-            facts,
-            read_scope=read_scope,
-            min_trust=min_trust,
-        )
+        expand_linked = bool(self._config.get("prefetch_expand_linked", True))
+        if expand_linked:
+            facts = self._expand_linked_facts(
+                facts,
+                read_scope=read_scope,
+                min_trust=min_trust,
+            )
+        trace["linked_expansion"] = {"enabled": expand_linked}
 
         try:
             budget = int(
@@ -7125,6 +7149,27 @@ class LocalMemoryProvider(MemoryProvider):
                 "maximum": 20000,
             },
             {
+                "key": "prefetch_relative_floor",
+                "description": (
+                    "Drop prefetched facts scoring below this fraction of the "
+                    "best match; 0 disables."
+                ),
+                "type": "number",
+                "default": 0.6,
+                "minimum": 0,
+                "maximum": 1,
+                "step": 0.05,
+            },
+            {
+                "key": "prefetch_expand_linked",
+                "description": (
+                    "Append linked neighbor facts during prefetch; disable to "
+                    "skip one-hop expansion."
+                ),
+                "type": "boolean",
+                "default": True,
+            },
+            {
                 "key": "skip_builtin_imports",
                 "description": (
                     "Skip imported MEMORY.md/USER.md facts in prefetch while "
@@ -8002,6 +8047,8 @@ class LocalMemoryProvider(MemoryProvider):
                 "db_path": config["db_path"],
                 "prefetch_limit": config["prefetch_limit"],
                 "prefetch_char_limit": config["prefetch_char_limit"],
+                "prefetch_relative_floor": config["prefetch_relative_floor"],
+                "prefetch_expand_linked": config["prefetch_expand_linked"],
                 "skip_builtin_mirrors": config["skip_builtin_mirrors"],
                 "skip_builtin_imports": config["skip_builtin_imports"],
                 "session_prefetch_limit": config["session_prefetch_limit"],
