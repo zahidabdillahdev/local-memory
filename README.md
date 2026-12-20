@@ -180,6 +180,147 @@ The report covers recall@1/3/5/10, MRR, nDCG@10, negative pass rate, stale hit r
 
 One SQLite file holds scoped facts, archived turns, summaries, optional vectors, graph links, and feedback. Hooks call the provider in process. Bounded maintenance jobs run on an in-process worker, so there is no separate daemon or scheduler. Schema stays at v22. Full internals and option tables live in [docs/configuration.md](docs/configuration.md) and [docs/OPERATIONS.md](docs/OPERATIONS.md).
 
+### Architecture flowchart
+
+```mermaid
+flowchart TD
+    H[Hermes Agent<br/>Hooks + 7 default tools]:::entry --> P[local-memory provider<br/>In-process]:::core
+    P --> C[Capture turns and facts<br/>Redact and resolve scope]:::read
+    P --> R[Recall and search<br/>FTS5 + optional vectors + graph]:::read
+    P -.-> W[Background worker<br/>Evolution, dream, consolidation, retention]:::opt
+    P -. optional .-> E[Embedding endpoint<br/>BYOK or local model]:::opt
+    P -. opt-in cold path .-> L[Hermes model provider<br/>session_summary_llm and llm_extraction]:::opt
+    C & R & W --> D[(Single SQLite file<br/>schema v22 · WAL · 0600)]:::core
+    R --> G[Evidence gate and diagnostics<br/>evidence_tier · abstention_reason · signals and evidence]:::result
+    R --> B[Token budget and dedupe<br/>Pinned rules preserved]:::result
+    G & B --> O[Results or prompt context]:::result
+    T[Evaluation harness<br/>evals/recall_fixture.py + core.eval_recall]:::opt
+    T -. temporary DB .-> D
+
+    classDef entry fill:#fabd2f,stroke:#282828,color:#282828,font-weight:bold
+    classDef core fill:#282828,stroke:#fabd2f,color:#fabd2f,stroke-width:2px
+    classDef read fill:#3c3836,stroke:#83a598,color:#ebdbb2,stroke-width:2px
+    classDef opt fill:#282828,stroke:#d3869b,color:#d3869b,stroke-width:2px
+    classDef result fill:#b8bb26,stroke:#282828,color:#282828,font-weight:bold
+    linkStyle default stroke:#a89984,stroke-width:2px
+```
+
+### Retrieval pipeline flowchart
+
+```mermaid
+flowchart TD
+    Q[Incoming prompt or search]:::entry --> T{{Trivial or empty?}}:::core
+    T -->|Yes| Z[Skip prefetch]:::opt
+    T -->|No| S[Resolve scope and history<br/>Classify temporal intent]:::core
+    S --> L[Lexical · FTS5 + LIKE fallback]:::read
+    S --> V[Hybrid · FTS5 + vector candidates]:::opt
+    L & V --> R[Rank with RRF and anchors<br/>Adaptive weights opt-in]:::core
+    R --> A[Associative graph expansion<br/>Bounded fact_links hops]:::opt
+    A --> B[Temporal boost<br/>temporal_arm_weight opt-in]:::opt
+    B --> C[Select facts<br/>Scope, trust, quarantine, feedback]:::read
+    C --> SS[Add session summaries and profile<br/>When relevant]:::read
+    SS --> H{Change query}
+    H -->|include_superseded| P[Add superseded predecessors<br/>supersession_of]:::read
+    H -->|Current state| F[Continue]:::read
+    P --> F
+    F --> E[Evidence gate and diagnostics<br/>evidence_tier · abstention_reason]:::core
+    E --> D[Deduplicate and token budget<br/>Preserve distinct facts and pinned rules]:::read
+    D -->|Nothing fits| N[Return no context]:::opt
+    D -->|Content fits| O[Inject context or return results]:::result
+
+    classDef entry fill:#fabd2f,stroke:#282828,color:#282828,font-weight:bold
+    classDef core fill:#282828,stroke:#fabd2f,color:#fabd2f,stroke-width:2px
+    classDef read fill:#3c3836,stroke:#83a598,color:#ebdbb2,stroke-width:2px
+    classDef opt fill:#282828,stroke:#d3869b,color:#d3869b,stroke-width:2px
+    classDef result fill:#b8bb26,stroke:#282828,color:#282828,font-weight:bold
+    linkStyle default stroke:#a89984,stroke-width:2px
+```
+
+## Schema v22
+
+Schema v22 is unchanged in v1.4.0. The diagram shows the core tables and a subset of their columns; `meta`, `schema_migrations`, `jobs`, `recall_metrics`, `scopes`, `session_scopes`, `workspaces`, `consolidation_runs`, and `pipeline_runs` also exist.
+
+```mermaid
+erDiagram
+    SESSION_SUMMARIES ||--o{ EVENTS : "session_id"
+    EVENTS ||--o{ OBSERVATIONS : "event_id"
+    EVENTS ||--o{ FACTS : "source_event_id"
+    FACTS ||--o{ FACT_LINKS : "source_fact_id"
+    FACTS ||--o{ FACT_LINKS : "target_fact_id"
+    FACTS ||--o{ FACT_OUTCOMES : "fact_id"
+    FACTS ||--o{ FACT_HISTORY : "fact_id"
+    FACTS ||--o{ RETRIEVAL_FEEDBACK : "fact_id"
+    FACTS ||--o{ EMBEDDINGS : "owner_id"
+
+    SESSION_SUMMARIES {
+        int id PK
+        text session_id UK
+        text title
+        text summary
+        int message_count
+    }
+    EVENTS {
+        int id PK
+        text session_id FK
+        text turn_id
+        text role
+        text content_hash
+        text scope_id
+    }
+    OBSERVATIONS {
+        int id PK
+        text session_id
+        int event_id FK
+        text text
+        text type
+        text status
+        int resolved_fact_id
+    }
+    FACTS {
+        int id PK
+        text text
+        text category
+        real importance
+        real trust
+        text valid_from
+        text valid_to
+        int superseded_by
+        text trust_tier
+    }
+    FACT_LINKS {
+        int id PK
+        int source_fact_id FK
+        int target_fact_id FK
+        text relation
+        real weight
+        text valid_to
+    }
+    FACT_OUTCOMES {
+        int fact_id PK
+        text outcome_status
+        text verified_by
+    }
+    FACT_HISTORY {
+        int id PK
+        int fact_id FK
+        text action
+        text new_text
+    }
+    RETRIEVAL_FEEDBACK {
+        int id PK
+        int fact_id FK
+        text query
+        text signal
+    }
+    EMBEDDINGS {
+        text owner_type PK
+        text owner_id PK
+        text model PK
+        int dim
+        blob vector
+    }
+```
+
 ## Scopes and isolation
 
 | Scope | Use |

@@ -180,6 +180,147 @@ python3 -m core.eval_recall --db ./local-memory-eval.db \
 
 一个 SQLite 文件保存带作用域的事实、归档轮次、摘要、可选向量、图谱链接和反馈。Hooks 在进程内调用 provider。有界维护任务运行在进程内 job worker 上，因此没有单独的守护进程或调度器。Schema 保持 v22。完整内部机制和配置表见 [docs/configuration.md](docs/configuration.md) 与 [docs/OPERATIONS.md](docs/OPERATIONS.md)。
 
+### 架构流程图
+
+```mermaid
+flowchart TD
+    H[Hermes Agent<br/>Hooks + 7 个默认工具]:::entry --> P[local-memory provider<br/>进程内运行]:::core
+    P --> C[捕获轮次和事实<br/>脱敏并解析作用域]:::read
+    P --> R[召回和搜索<br/>FTS5 + 可选向量 + 图谱]:::read
+    P -.-> W[后台 worker<br/>演化、dream、整合、保留策略]:::opt
+    P -. 可选 .-> E[向量端点<br/>BYOK 或本地模型]:::opt
+    P -. 可选冷路径 .-> L[Hermes 模型提供商<br/>session_summary_llm 和 llm_extraction]:::opt
+    C & R & W --> D[(单个 SQLite 文件<br/>schema v22 · WAL · 0600)]:::core
+    R --> G[证据门控与诊断<br/>evidence_tier · abstention_reason · signals 和 evidence]:::result
+    R --> B[Token 预算与去重<br/>保留 pinned 规则]:::result
+    G & B --> O[结果或提示词上下文]:::result
+    T[评估框架<br/>evals/recall_fixture.py + core.eval_recall]:::opt
+    T -. 临时数据库 .-> D
+
+    classDef entry fill:#fabd2f,stroke:#282828,color:#282828,font-weight:bold
+    classDef core fill:#282828,stroke:#fabd2f,color:#fabd2f,stroke-width:2px
+    classDef read fill:#3c3836,stroke:#83a598,color:#ebdbb2,stroke-width:2px
+    classDef opt fill:#282828,stroke:#d3869b,color:#d3869b,stroke-width:2px
+    classDef result fill:#b8bb26,stroke:#282828,color:#282828,font-weight:bold
+    linkStyle default stroke:#a89984,stroke-width:2px
+```
+
+### 检索流水线流程图
+
+```mermaid
+flowchart TD
+    Q[输入提示词或搜索]:::entry --> T{{简单或为空？}}:::core
+    T -->|是| Z[跳过预取]:::opt
+    T -->|否| S[解析作用域和历史<br/>分类时序意图]:::core
+    S --> L[词法 · FTS5 + LIKE 回退]:::read
+    S --> V[混合 · FTS5 + 向量候选]:::opt
+    L & V --> R[RRF 和锚点排序<br/>自适应权重可选启用]:::core
+    R --> A[关联图谱扩展<br/>有界 fact_links 跳数]:::opt
+    A --> B[时序加分<br/>temporal_arm_weight 可选启用]:::opt
+    B --> C[选择事实<br/>作用域、信任、隔离、反馈]:::read
+    C --> SS[加入相关会话摘要和画像<br/>按需]:::read
+    SS --> H{变更查询}
+    H -->|include_superseded| P[加入被替代的前序事实<br/>supersession_of]:::read
+    H -->|当前状态| F[继续]:::read
+    P --> F
+    F --> E[证据门控与诊断<br/>evidence_tier · abstention_reason]:::core
+    E --> D[去重和 token 预算<br/>保留不同事实和 pinned 规则]:::read
+    D -->|没有内容适合| N[不返回上下文]:::opt
+    D -->|内容适合| O[注入上下文或返回结果]:::result
+
+    classDef entry fill:#fabd2f,stroke:#282828,color:#282828,font-weight:bold
+    classDef core fill:#282828,stroke:#fabd2f,color:#fabd2f,stroke-width:2px
+    classDef read fill:#3c3836,stroke:#83a598,color:#ebdbb2,stroke-width:2px
+    classDef opt fill:#282828,stroke:#d3869b,color:#d3869b,stroke-width:2px
+    classDef result fill:#b8bb26,stroke:#282828,color:#282828,font-weight:bold
+    linkStyle default stroke:#a89984,stroke-width:2px
+```
+
+## Schema v22
+
+Schema v22 在 v1.4.0 中没有变化。下图展示核心表及部分列；另有 `meta`、`schema_migrations`、`jobs`、`recall_metrics`、`scopes`、`session_scopes`、`workspaces`、`consolidation_runs` 和 `pipeline_runs`。
+
+```mermaid
+erDiagram
+    SESSION_SUMMARIES ||--o{ EVENTS : "session_id"
+    EVENTS ||--o{ OBSERVATIONS : "event_id"
+    EVENTS ||--o{ FACTS : "source_event_id"
+    FACTS ||--o{ FACT_LINKS : "source_fact_id"
+    FACTS ||--o{ FACT_LINKS : "target_fact_id"
+    FACTS ||--o{ FACT_OUTCOMES : "fact_id"
+    FACTS ||--o{ FACT_HISTORY : "fact_id"
+    FACTS ||--o{ RETRIEVAL_FEEDBACK : "fact_id"
+    FACTS ||--o{ EMBEDDINGS : "owner_id"
+
+    SESSION_SUMMARIES {
+        int id PK
+        text session_id UK
+        text title
+        text summary
+        int message_count
+    }
+    EVENTS {
+        int id PK
+        text session_id FK
+        text turn_id
+        text role
+        text content_hash
+        text scope_id
+    }
+    OBSERVATIONS {
+        int id PK
+        text session_id
+        int event_id FK
+        text text
+        text type
+        text status
+        int resolved_fact_id
+    }
+    FACTS {
+        int id PK
+        text text
+        text category
+        real importance
+        real trust
+        text valid_from
+        text valid_to
+        int superseded_by
+        text trust_tier
+    }
+    FACT_LINKS {
+        int id PK
+        int source_fact_id FK
+        int target_fact_id FK
+        text relation
+        real weight
+        text valid_to
+    }
+    FACT_OUTCOMES {
+        int fact_id PK
+        text outcome_status
+        text verified_by
+    }
+    FACT_HISTORY {
+        int id PK
+        int fact_id FK
+        text action
+        text new_text
+    }
+    RETRIEVAL_FEEDBACK {
+        int id PK
+        int fact_id FK
+        text query
+        text signal
+    }
+    EMBEDDINGS {
+        text owner_type PK
+        text owner_id PK
+        text model PK
+        int dim
+        blob vector
+    }
+```
+
 ## 作用域与隔离
 
 | 作用域 | 用途 |
