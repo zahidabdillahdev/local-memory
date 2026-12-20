@@ -38,11 +38,31 @@ try:  # package import from the provider
     from .choices import EMBEDDING_PRESETS
     from .fact_semantics import active_fact_sql, utc_now
     from .summarization import build_session_index_text
+    from .vector_search import (
+        VECTOR_FORMAT_FLOAT32,
+        VectorMatrixCache,
+        build_vector_matrix,
+        decode_vector_array,
+        decode_vector_list,
+        encode_vector,
+        is_container_vector_blob,
+        normalize_vector_format,
+    )
 except ImportError:  # direct import from the plugin directory
     from core.accel import optional_numpy
     from core.choices import EMBEDDING_PRESETS
     from core.fact_semantics import active_fact_sql, utc_now
     from core.summarization import build_session_index_text
+    from core.vector_search import (
+        VECTOR_FORMAT_FLOAT32,
+        VectorMatrixCache,
+        build_vector_matrix,
+        decode_vector_array,
+        decode_vector_list,
+        encode_vector,
+        is_container_vector_blob,
+        normalize_vector_format,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -1952,6 +1972,9 @@ def _normalize(vector: Sequence[float]) -> list[float]:
 # scalar path is already fast for tiny corpora (and keeps "no numpy" installs
 # working unchanged).
 _NUMPY_SCORE_MIN_ROWS = 32
+# Tiny tables stay on the historical SQL fetch path so existing scalar parity
+# and fallback behavior remain untouched; larger tables get the cache.
+_VECTOR_CACHE_MIN_ROWS = 64
 
 
 def pack_vector(vector: Sequence[float]) -> bytes:
@@ -1959,10 +1982,7 @@ def pack_vector(vector: Sequence[float]) -> bytes:
 
 
 def unpack_vector(blob: bytes, dim: int | None = None) -> list[float]:
-    values = array("f")
-    values.frombytes(blob)
-    result = [float(value) for value in values]
-    return result[:dim] if dim else result
+    return decode_vector_list(blob, dim)
 
 
 def cosine(left: Sequence[float], right: Sequence[float]) -> float:
@@ -1988,12 +2008,19 @@ class EmbeddingIndex:
     SQLite WAL keeps readers concurrent.
     """
 
-    def __init__(self, db_path: str | Path, embedder: EmbeddingProvider) -> None:
+    def __init__(
+        self,
+        db_path: str | Path,
+        embedder: EmbeddingProvider,
+        *,
+        vector_format: str = VECTOR_FORMAT_FLOAT32,
+    ) -> None:
         self.db_path = Path(db_path).expanduser()
         if not self.db_path.is_absolute():
             self.db_path = self.db_path.resolve()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._embedder = embedder
+        self.vector_format = normalize_vector_format(vector_format)
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(
             str(self.db_path), check_same_thread=False, timeout=5.0
@@ -2008,6 +2035,9 @@ class EmbeddingIndex:
             configure_connection(self._conn)
             with self._lock, self._conn:
                 self._conn.executescript(EMBEDDING_TABLE_SQL)
+            self._vector_cache = VectorMatrixCache(
+                self._conn, name="embeddings", lock=self._lock
+            )
             self._dimension_mismatch = False
             self._model_changed = False
             self._provider_changed = False
@@ -2188,6 +2218,11 @@ class EmbeddingIndex:
         with self._lock:
             self._conn.close()
 
+    def vector_cache_stats(self) -> dict[str, Any]:
+        """Return in-memory vector cache counters (diagnostics/tests)."""
+
+        return self._vector_cache.stats()
+
     def warmup(self) -> Any:
         """Preload the embedder's local state; no-op without a warmup hook."""
 
@@ -2231,11 +2266,12 @@ class EmbeddingIndex:
                     str(owner_id),
                     model_name,
                     len(values),
-                    pack_vector(values),
+                    encode_vector(values, self.vector_format),
                     1.0,
                     now,
                 ),
             )
+        self._vector_cache.invalidate()
 
     def get(
         self, owner_type: str, owner_id: str | int, *, model: str | None = None
@@ -2291,6 +2327,7 @@ class EmbeddingIndex:
         with self._lock, self._conn:
             cursor = self._conn.execute(sql, tuple(params))
             cleared = int(cursor.rowcount or 0)
+        self._vector_cache.invalidate()
         if model_name == self.model and not owner_type:
             self._dimension_mismatch = False
             self._mismatch_details = {}
@@ -2310,7 +2347,9 @@ class EmbeddingIndex:
             cursor = self._conn.execute(
                 "DELETE FROM embeddings WHERE model <> ?", (self.model,)
             )
-            return int(cursor.rowcount or 0)
+            cleared = int(cursor.rowcount or 0)
+        self._vector_cache.invalidate()
+        return cleared
 
     def clear_all_models(self, owner_type: str | None = None) -> int:
         """Delete vectors for every model, optionally scoped by owner type."""
@@ -2331,6 +2370,7 @@ class EmbeddingIndex:
                 ):
                     self._conn.execute("DELETE FROM meta WHERE key = ?", (key,))
             cleared = int(cursor.rowcount or 0)
+        self._vector_cache.invalidate()
         if not owner_type:
             self._dimension_mismatch = False
             self._mismatch_details = {}
@@ -2353,6 +2393,52 @@ class EmbeddingIndex:
         if not query_vector or self._dimension_mismatch:
             return {}
         model_name = self.model
+        dimension = len(query_vector)
+        numpy = optional_numpy()
+        if numpy is not None:
+            cache_key = (owner_type, model_name, dimension)
+            use_cache = self._vector_cache.has(cache_key)
+            if not use_cache:
+                try:
+                    with self._lock:
+                        count_row = self._conn.execute(
+                            "SELECT COUNT(*) AS n FROM embeddings "
+                            "WHERE owner_type = ? AND model = ?",
+                            (owner_type, model_name),
+                        ).fetchone()
+                    use_cache = (
+                        int(count_row["n"] if count_row is not None else 0)
+                        >= _VECTOR_CACHE_MIN_ROWS
+                    )
+                except sqlite3.Error:
+                    use_cache = False
+            if use_cache:
+
+                def loader() -> tuple[list[str], Any] | None:
+                    with self._lock:
+                        cached_rows = self._conn.execute(
+                            "SELECT owner_id, vector, dim FROM embeddings "
+                            "WHERE owner_type = ? AND model = ?",
+                            (owner_type, model_name),
+                        ).fetchall()
+                    return build_vector_matrix(
+                        cached_rows,
+                        id_key="owner_id",
+                        blob_key="vector",
+                        dim_key="dim",
+                        expected_dim=dimension,
+                        strict=True,
+                    )
+
+                cached_scores = self._vector_cache.search(
+                    cache_key,
+                    loader,
+                    query_vector,
+                    candidate_ids=candidate_ids or None,
+                    limit=limit,
+                )
+                if cached_scores is not None:
+                    return cached_scores
         sql = (
             "SELECT owner_id, vector, dim FROM embeddings "
             "WHERE owner_type = ? AND model = ?"
@@ -2412,7 +2498,14 @@ class EmbeddingIndex:
                 if int(row["dim"]) != dimension:
                     continue
                 try:
-                    vector = numpy.frombuffer(row["vector"], dtype=numpy.float32)
+                    if is_container_vector_blob(row["vector"]):
+                        vector = decode_vector_array(row["vector"], dimension)
+                        if vector is None:
+                            return None
+                    else:
+                        vector = numpy.frombuffer(
+                            row["vector"], dtype=numpy.float32
+                        )
                 except Exception:
                     return None
                 if int(vector.size) != dimension:

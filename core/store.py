@@ -28,7 +28,7 @@ try:
         chunk_embedding_coverage,
         cosine,
         embedding_index_coverage,
-        pack_vector,
+        pack_vector,  # noqa: F401 - re-exported for older imports
         unpack_vector,
     )
     from .evolution import (
@@ -53,6 +53,13 @@ try:
     )
     from .stale import stale_skip_reason
     from .turn_index import build_event_chunks
+    from .vector_search import (
+        VECTOR_FORMAT_FLOAT32,
+        VectorMatrixCache,
+        build_vector_matrix,
+        encode_vector,
+        normalize_vector_format,
+    )
 except ImportError:  # direct import from the plugin directory
     from core.accel import optional_numpy as _optional_numpy
     from core.choices import CATEGORIES, LINK_RELATIONS, OUTCOME_STATUSES
@@ -61,7 +68,7 @@ except ImportError:  # direct import from the plugin directory
         chunk_embedding_coverage,
         cosine,
         embedding_index_coverage,
-        pack_vector,
+        pack_vector,  # noqa: F401 - re-exported for older imports
         unpack_vector,
     )
     from core.evolution import (
@@ -85,6 +92,13 @@ except ImportError:  # direct import from the plugin directory
     )
     from core.stale import stale_skip_reason
     from core.turn_index import build_event_chunks
+    from core.vector_search import (
+        VECTOR_FORMAT_FLOAT32,
+        VectorMatrixCache,
+        build_vector_matrix,
+        encode_vector,
+        normalize_vector_format,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -1242,6 +1256,9 @@ class MemoryStore:
         self._conn = sqlite3.connect(
             str(self.db_path), check_same_thread=False, timeout=5.0
         )
+        self._turn_vector_cache = VectorMatrixCache(
+            self._conn, name="event_chunks", lock=self._lock
+        )
         try:
             self._conn.row_factory = sqlite3.Row
             configure_connection(self._conn, foreign_keys=True)
@@ -1693,6 +1710,11 @@ class MemoryStore:
     def close(self) -> None:
         with self._lock:
             self._conn.close()
+
+    def vector_cache_stats(self) -> dict[str, Any]:
+        """Return in-memory turn-vector cache counters (diagnostics/tests)."""
+
+        return self._turn_vector_cache.stats()
 
     def __enter__(self) -> "MemoryStore":
         return self
@@ -9828,10 +9850,12 @@ class MemoryStore:
         limit: int = 200,
         timeout: float | None = None,
         should_pause: Any = None,
+        vector_format: str = VECTOR_FORMAT_FLOAT32,
     ) -> dict[str, Any]:
         """Embed pending turn chunks without blocking interactive recall."""
         batch_size = max(1, min(128, int(batch_size)))
         limit = max(1, int(limit))
+        format_name = normalize_vector_format(vector_format)
         model_name = str(embedding_model or getattr(embedder, "model", "") or "")
         # Model-aware backfill: re-embed rows owned by a previous model instead
         # of only filling NULLs, so a model switch refreshes stale inline chunk
@@ -9893,13 +9917,14 @@ class MemoryStore:
                         "UPDATE event_chunks SET embedding = ?, "
                         "embedding_model = ?, embedding_dim = ? WHERE id = ?",
                         (
-                            pack_vector(vector),
+                            encode_vector(vector, format_name),
                             model_name,
                             len(vector),
                             int(row["id"]),
                         ),
                     )
                     embedded += 1
+            self._turn_vector_cache.invalidate()
         return {
             "status": status,
             "embedded": embedded,
@@ -9968,31 +9993,26 @@ class MemoryStore:
             for row in rows:
                 candidates[int(row["id"])] = dict(row)
         if query_vector:
-            sql = (
-                "SELECT c.* FROM event_chunks c "
-                "JOIN events e ON e.id = c.event_id "
-                "WHERE c.embedding IS NOT NULL"
-            )
-            sql += (
+            filters = (
                 " AND NOT EXISTS ("
                 "SELECT 1 FROM deleted_sessions d "
                 "WHERE d.session_id = c.session_id)"
             )
             params = []
             if embedding_model:
-                sql += " AND c.embedding_model = ?"
+                filters += " AND c.embedding_model = ?"
                 params.append(str(embedding_model))
             if session_id:
-                sql += " AND c.session_id = ?"
+                filters += " AND c.session_id = ?"
                 params.append(str(session_id))
             if role in {"user", "assistant"}:
-                sql += " AND c.role = ?"
+                filters += " AND c.role = ?"
                 params.append(role)
             if peer_id:
-                sql += " AND e.peer_id = ?"
+                filters += " AND e.peer_id = ?"
                 params.append(str(peer_id))
             if workspace_id:
-                sql += " AND e.workspace_id = ?"
+                filters += " AND e.workspace_id = ?"
                 params.append(str(workspace_id))
             scope_sql, scope_params = _scope_predicate(
                 "e.scope_id",
@@ -10000,75 +10020,151 @@ class MemoryStore:
                 scope_ids=scope_ids,
                 all_scopes=all_scopes,
             )
-            sql += scope_sql
+            filters += scope_sql
             params.extend(scope_params)
-            with self._lock:
-                rows = self._conn.execute(sql, tuple(params)).fetchall()
             query_values = [float(value) for value in query_vector]
             vector_pool = max(40, int(limit) * 4)
             numpy = _optional_numpy()
-            if numpy is not None and len(rows) > 32:
-                valid_rows: list[Any] = []
-                vectors: list[Any] = []
-                for row in rows:
-                    dim = int(row["embedding_dim"] or 0)
-                    if dim and dim != len(query_values):
-                        continue
-                    try:
-                        vector = numpy.frombuffer(
-                            row["embedding"], dtype=numpy.float32
+            accelerated = False
+            if numpy is not None:
+                id_sql = (
+                    "SELECT c.id FROM event_chunks c "
+                    "JOIN events e ON e.id = c.event_id "
+                    "WHERE c.embedding IS NOT NULL"
+                ) + filters
+                with self._lock:
+                    id_rows = self._conn.execute(id_sql, tuple(params)).fetchall()
+                candidate_ids = [int(row["id"]) for row in id_rows]
+                if not candidate_ids:
+                    accelerated = True
+                else:
+
+                    def chunk_loader() -> tuple[list[str], Any] | None:
+                        with self._lock:
+                            vector_rows = self._conn.execute(
+                                "SELECT id, embedding, embedding_dim "
+                                "FROM event_chunks WHERE embedding IS NOT NULL"
+                            ).fetchall()
+                        return build_vector_matrix(
+                            vector_rows,
+                            id_key="id",
+                            blob_key="embedding",
+                            dim_key="embedding_dim",
+                            expected_dim=len(query_values),
+                            strict=False,
                         )
-                    except Exception:
-                        continue
-                    if int(vector.size) != len(query_values):
-                        continue
-                    valid_rows.append(row)
-                    vectors.append(vector)
-                if vectors:
-                    matrix = numpy.vstack(vectors)
-                    query_array = numpy.asarray(query_values, dtype=numpy.float32)
-                    query_norm = float(numpy.linalg.norm(query_array))
-                    norms = numpy.linalg.norm(matrix, axis=1) * query_norm
-                    scores = numpy.zeros(len(valid_rows), dtype=numpy.float32)
-                    nonzero = norms > 0.0
-                    if query_norm > 0.0:
-                        scores[nonzero] = (
-                            matrix[nonzero].dot(query_array) / norms[nonzero]
-                        )
-                    count = min(len(valid_rows), vector_pool)
-                    if count < len(valid_rows):
-                        indices = numpy.argpartition(-scores, count - 1)[:count]
-                    else:
-                        indices = range(len(valid_rows))
-                    for index in indices:
-                        score = max(0.0, float(scores[index]))
-                        if score <= 0.0:
+
+                    cached_scores = self._turn_vector_cache.search(
+                        ("event_chunks", len(query_values)),
+                        chunk_loader,
+                        query_values,
+                        candidate_ids=candidate_ids,
+                        limit=vector_pool,
+                    )
+                    if cached_scores is not None:
+                        accelerated = True
+                        if cached_scores:
+                            top_ids = [int(owner_id) for owner_id in cached_scores]
+                            placeholders = ",".join("?" for _ in top_ids)
+                            meta_sql = (
+                                "SELECT id, event_id, session_id, chunk_index, role, "
+                                "content, created_at, occurred_at, learned_at, "
+                                "embedding_model, embedding_dim, content_hash "
+                                "FROM event_chunks WHERE id IN ("
+                                + placeholders
+                                + ")"
+                            )
+                            with self._lock:
+                                meta_rows = self._conn.execute(
+                                    meta_sql, tuple(top_ids)
+                                ).fetchall()
+                            rows_by_id = {
+                                int(row["id"]): row for row in meta_rows
+                            }
+                            for row_id in top_ids:
+                                score = cached_scores.get(str(row_id), 0.0)
+                                row = rows_by_id.get(row_id)
+                                if row is None or score <= 0.0:
+                                    continue
+                                item = dict(row)
+                                existing = candidates.get(row_id)
+                                if existing is not None:
+                                    existing["_vector_score"] = score
+                                else:
+                                    item["_vector_score"] = score
+                                    candidates[row_id] = item
+            if not accelerated:
+                sql = (
+                    "SELECT c.* FROM event_chunks c "
+                    "JOIN events e ON e.id = c.event_id "
+                    "WHERE c.embedding IS NOT NULL"
+                ) + filters
+                with self._lock:
+                    rows = self._conn.execute(sql, tuple(params)).fetchall()
+                if numpy is not None and len(rows) > 32:
+                    valid_rows: list[Any] = []
+                    vectors: list[Any] = []
+                    for row in rows:
+                        dim = int(row["embedding_dim"] or 0)
+                        if dim and dim != len(query_values):
                             continue
-                        item = dict(valid_rows[index])
-                        existing = candidates.get(int(item["id"]))
-                        if existing is not None:
-                            existing["_vector_score"] = score
-                        else:
-                            item["_vector_score"] = score
-                            candidates[int(item["id"])] = item
-            else:
-                for row in rows:
-                    item = dict(row)
-                    try:
-                        vector = unpack_vector(
-                            item["embedding"],
-                            int(item.get("embedding_dim") or 0) or None,
+                        try:
+                            vector = numpy.frombuffer(
+                                row["embedding"], dtype=numpy.float32
+                            )
+                        except Exception:
+                            continue
+                        if int(vector.size) != len(query_values):
+                            continue
+                        valid_rows.append(row)
+                        vectors.append(vector)
+                    if vectors:
+                        matrix = numpy.vstack(vectors)
+                        query_array = numpy.asarray(
+                            query_values, dtype=numpy.float32
                         )
-                    except Exception:
-                        continue
-                    score = max(0.0, cosine(query_vector, vector))
-                    if score > 0.0:
-                        existing = candidates.get(int(item["id"]))
-                        if existing is not None:
-                            existing["_vector_score"] = score
+                        query_norm = float(numpy.linalg.norm(query_array))
+                        norms = numpy.linalg.norm(matrix, axis=1) * query_norm
+                        scores = numpy.zeros(len(valid_rows), dtype=numpy.float32)
+                        nonzero = norms > 0.0
+                        if query_norm > 0.0:
+                            scores[nonzero] = (
+                                matrix[nonzero].dot(query_array) / norms[nonzero]
+                            )
+                        count = min(len(valid_rows), vector_pool)
+                        if count < len(valid_rows):
+                            indices = numpy.argpartition(-scores, count - 1)[:count]
                         else:
-                            item["_vector_score"] = score
-                            candidates[int(item["id"])] = item
+                            indices = range(len(valid_rows))
+                        for index in indices:
+                            score = max(0.0, float(scores[index]))
+                            if score <= 0.0:
+                                continue
+                            item = dict(valid_rows[index])
+                            existing = candidates.get(int(item["id"]))
+                            if existing is not None:
+                                existing["_vector_score"] = score
+                            else:
+                                item["_vector_score"] = score
+                                candidates[int(item["id"])] = item
+                else:
+                    for row in rows:
+                        item = dict(row)
+                        try:
+                            vector = unpack_vector(
+                                item["embedding"],
+                                int(item.get("embedding_dim") or 0) or None,
+                            )
+                        except Exception:
+                            continue
+                        score = max(0.0, cosine(query_vector, vector))
+                        if score > 0.0:
+                            existing = candidates.get(int(item["id"]))
+                            if existing is not None:
+                                existing["_vector_score"] = score
+                            else:
+                                item["_vector_score"] = score
+                                candidates[int(item["id"])] = item
         if not candidates:
             if stats_out is not None:
                 stats_out.update(
