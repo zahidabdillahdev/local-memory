@@ -7,10 +7,10 @@ default; ``float16`` and ``int8`` BLOBs are opt-in and carry a tiny header so
 old databases continue to decode unchanged.
 
 Search is an exact brute-force scan over a cached, normalized ``float32``
-matrix.  The cache is rebuilt when the owning connection commits a vector
-change or when SQLite reports an external change through ``PRAGMA
-data_version``.  Vector math stays in NumPy (BLAS matrix-vector product); SQL
-is used only for storage and filtering.
+matrix.  The cache is rebuilt on explicit local invalidation and, when SQLite
+reports an external change through ``PRAGMA data_version``, only if the
+relevant change token says the data actually changed.  Vector math stays in
+NumPy (BLAS matrix-vector product); SQL is used only for storage and filtering.
 """
 
 from __future__ import annotations

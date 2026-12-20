@@ -40,6 +40,7 @@ try:  # package import from the provider
     from .summarization import build_session_index_text
     from .vector_search import (
         VECTOR_FORMAT_FLOAT32,
+        VectorCacheBudgetExceeded,
         VectorMatrixCache,
         build_vector_matrix,
         decode_vector_array,
@@ -55,6 +56,7 @@ except ImportError:  # direct import from the plugin directory
     from core.summarization import build_session_index_text
     from core.vector_search import (
         VECTOR_FORMAT_FLOAT32,
+        VectorCacheBudgetExceeded,
         VectorMatrixCache,
         build_vector_matrix,
         decode_vector_array,
@@ -486,8 +488,18 @@ def bump_embedding_cache_epoch(conn: sqlite3.Connection) -> None:
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (EMBEDDING_CACHE_EPOCH_KEY, str(current + 1)),
         )
-    except (sqlite3.Error, TypeError, ValueError):
-        pass
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc).lower():
+            return
+        logger.warning(
+            "local-memory: embedding cache epoch update failed: %s", exc
+        )
+        raise
+    except (sqlite3.Error, TypeError, ValueError) as exc:
+        logger.warning(
+            "local-memory: embedding cache epoch update failed: %s", exc
+        )
+        raise
 
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
 
@@ -2000,6 +2012,8 @@ _NUMPY_SCORE_MIN_ROWS = 32
 # Tiny tables stay on the historical SQL fetch path so existing scalar parity
 # and fallback behavior remain untouched; larger tables get the cache.
 _VECTOR_CACHE_MIN_ROWS = 64
+EMBEDDING_CACHE_MAX_ROWS = 50_000
+EMBEDDING_CACHE_MAX_BYTES = 64 * 1024 * 1024
 
 
 def pack_vector(vector: Sequence[float]) -> bytes:
@@ -2071,6 +2085,8 @@ class EmbeddingIndex:
                 self._conn,
                 name="embeddings",
                 lock=self._lock,
+                max_rows=EMBEDDING_CACHE_MAX_ROWS,
+                max_bytes=EMBEDDING_CACHE_MAX_BYTES,
                 change_token=self._embedding_cache_epoch,
             )
             self._dimension_mismatch = False
@@ -2125,10 +2141,6 @@ class EmbeddingIndex:
         """True when the active provider differs from the last index fingerprint."""
 
         return bool(self._provider_changed)
-
-    @property
-    def mismatch_details(self) -> dict[str, Any]:
-        return dict(self._mismatch_details)
 
     def coverage(self) -> dict[str, Any]:
         """Return model-aware fact/summary coverage without an embedding call."""
@@ -2288,29 +2300,30 @@ class EmbeddingIndex:
         values = _normalize(vector)
         model_name = model or self.model
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        with self._lock, self._conn:
-            self._conn.execute(
-                "DELETE FROM embeddings WHERE owner_type = ? AND owner_id = ? AND model = ?",
-                (owner_type, str(owner_id), model_name),
-            )
-            self._conn.execute(
-                """
-                INSERT INTO embeddings
-                    (owner_type, owner_id, model, dim, vector, norm, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    owner_type,
-                    str(owner_id),
-                    model_name,
-                    len(values),
-                    encode_vector(values, self.vector_format),
-                    1.0,
-                    now,
-                ),
-            )
-            bump_embedding_cache_epoch(self._conn)
-        self._vector_cache.invalidate()
+        with self._lock:
+            with self._conn:
+                self._conn.execute(
+                    "DELETE FROM embeddings WHERE owner_type = ? AND owner_id = ? AND model = ?",
+                    (owner_type, str(owner_id), model_name),
+                )
+                self._conn.execute(
+                    """
+                    INSERT INTO embeddings
+                        (owner_type, owner_id, model, dim, vector, norm, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        owner_type,
+                        str(owner_id),
+                        model_name,
+                        len(values),
+                        encode_vector(values, self.vector_format),
+                        1.0,
+                        now,
+                    ),
+                )
+                bump_embedding_cache_epoch(self._conn)
+            self._vector_cache.invalidate()
 
     def get(
         self, owner_type: str, owner_id: str | int, *, model: str | None = None
@@ -2363,12 +2376,13 @@ class EmbeddingIndex:
         if owner_type:
             sql += " AND owner_type = ?"
             params.append(str(owner_type))
-        with self._lock, self._conn:
-            cursor = self._conn.execute(sql, tuple(params))
-            cleared = int(cursor.rowcount or 0)
-            if cleared:
-                bump_embedding_cache_epoch(self._conn)
-        self._vector_cache.invalidate()
+        with self._lock:
+            with self._conn:
+                cursor = self._conn.execute(sql, tuple(params))
+                cleared = int(cursor.rowcount or 0)
+                if cleared:
+                    bump_embedding_cache_epoch(self._conn)
+            self._vector_cache.invalidate()
         if model_name == self.model and not owner_type:
             self._dimension_mismatch = False
             self._mismatch_details = {}
@@ -2384,38 +2398,40 @@ class EmbeddingIndex:
     def clear_other_models(self) -> int:
         """Delete vectors belonging to inactive models, keeping the active one."""
 
-        with self._lock, self._conn:
-            cursor = self._conn.execute(
-                "DELETE FROM embeddings WHERE model <> ?", (self.model,)
-            )
-            cleared = int(cursor.rowcount or 0)
-            if cleared:
-                bump_embedding_cache_epoch(self._conn)
-        self._vector_cache.invalidate()
+        with self._lock:
+            with self._conn:
+                cursor = self._conn.execute(
+                    "DELETE FROM embeddings WHERE model <> ?", (self.model,)
+                )
+                cleared = int(cursor.rowcount or 0)
+                if cleared:
+                    bump_embedding_cache_epoch(self._conn)
+            self._vector_cache.invalidate()
         return cleared
 
     def clear_all_models(self, owner_type: str | None = None) -> int:
         """Delete vectors for every model, optionally scoped by owner type."""
 
-        with self._lock, self._conn:
-            if owner_type:
-                cursor = self._conn.execute(
-                    "DELETE FROM embeddings WHERE owner_type = ?",
-                    (str(owner_type),),
-                )
-            else:
-                cursor = self._conn.execute("DELETE FROM embeddings")
-                for key in (
-                    "embedding_index_provider",
-                    "embedding_index_model",
-                    "embedding_index_dimensions",
-                    "embedding_index_updated_at",
-                ):
-                    self._conn.execute("DELETE FROM meta WHERE key = ?", (key,))
-            cleared = int(cursor.rowcount or 0)
-            if cleared:
-                bump_embedding_cache_epoch(self._conn)
-        self._vector_cache.invalidate()
+        with self._lock:
+            with self._conn:
+                if owner_type:
+                    cursor = self._conn.execute(
+                        "DELETE FROM embeddings WHERE owner_type = ?",
+                        (str(owner_type),),
+                    )
+                else:
+                    cursor = self._conn.execute("DELETE FROM embeddings")
+                    for key in (
+                        "embedding_index_provider",
+                        "embedding_index_model",
+                        "embedding_index_dimensions",
+                        "embedding_index_updated_at",
+                    ):
+                        self._conn.execute("DELETE FROM meta WHERE key = ?", (key,))
+                cleared = int(cursor.rowcount or 0)
+                if cleared:
+                    bump_embedding_cache_epoch(self._conn)
+            self._vector_cache.invalidate()
         if not owner_type:
             self._dimension_mismatch = False
             self._mismatch_details = {}
@@ -2460,11 +2476,36 @@ class EmbeddingIndex:
             if use_cache:
 
                 def loader() -> tuple[list[str], Any] | None:
+                    max_rows = (
+                        self._vector_cache.max_rows or EMBEDDING_CACHE_MAX_ROWS
+                    )
+                    max_bytes = (
+                        self._vector_cache.max_bytes or EMBEDDING_CACHE_MAX_BYTES
+                    )
+                    row_budget = min(
+                        max_rows,
+                        max(1, max_bytes // max(1, dimension * 4)),
+                    )
                     with self._lock:
-                        cached_rows = self._conn.execute(
-                            "SELECT owner_id, vector, dim FROM embeddings "
+                        count_row = self._conn.execute(
+                            "SELECT COUNT(*) AS n FROM embeddings "
                             "WHERE owner_type = ? AND model = ?",
                             (owner_type, model_name),
+                        ).fetchone()
+                        count = (
+                            int(count_row["n"] or 0)
+                            if count_row is not None
+                            else 0
+                        )
+                        if count > row_budget:
+                            raise VectorCacheBudgetExceeded(
+                                "embedding vector cache needs "
+                                f"{count} rows, budget is {row_budget}"
+                            )
+                        cached_rows = self._conn.execute(
+                            "SELECT owner_id, vector, dim FROM embeddings "
+                            "WHERE owner_type = ? AND model = ? LIMIT ?",
+                            (owner_type, model_name, row_budget),
                         ).fetchall()
                     return build_vector_matrix(
                         cached_rows,
@@ -2534,6 +2575,11 @@ class EmbeddingIndex:
         """
         numpy = optional_numpy()
         if numpy is None or len(rows) < _NUMPY_SCORE_MIN_ROWS:
+            return None
+        if (
+            len(rows) > EMBEDDING_CACHE_MAX_ROWS
+            or len(rows) * len(query_vector) * 4 > EMBEDDING_CACHE_MAX_BYTES
+        ):
             return None
         try:
             dimension = len(query_vector)
