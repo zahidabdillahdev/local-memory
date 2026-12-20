@@ -253,6 +253,17 @@ class CLITests(unittest.TestCase):
         self.assertEqual(data["count"], 1)
         self.assertEqual(data["results"][0]["text"], "User suka kopi tanpa gula")
 
+    def test_search_adaptive_weights_works_without_embeddings(self) -> None:
+        code, payload = self._run(
+            "search", "kopi", "--adaptive-weights", "--json"
+        )
+        self.assertEqual(code, 0)
+        data = json.loads(payload)
+        self.assertEqual(data["count"], 1)
+        self.assertEqual(
+            data["results"][0]["text"], "User suka kopi tanpa gula"
+        )
+
     def test_pending_is_human_and_json(self) -> None:
         code, human = self._run("pending")
         self.assertEqual(code, 0)

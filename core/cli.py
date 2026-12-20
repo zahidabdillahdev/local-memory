@@ -1475,7 +1475,7 @@ def _search(args: argparse.Namespace) -> int:
                     profile_intent=is_profile_query(query),
                     user_pref_min_vector=effective_min_vector,
                     min_match_score=effective_min_match,
-                    min_vector=effective_min_vector,
+                    min_vector=0.0,
                     diagnostics=diagnostics,
                     token_budget=token_budget,
                     temporal_weight=temporal_weight,
