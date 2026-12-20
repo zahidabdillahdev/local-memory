@@ -1,6 +1,6 @@
 # The local-memory manifesto
 
-*This document describes local-memory v1.3.0 on SQLite schema v22. Versions will change. These commitments should not.*
+*This document describes local-memory v1.4.0 on SQLite schema v22. Versions will change. These commitments should not.*
 
 Memory is the most personal thing an agent touches. It knows what you are building, which decision you reversed, which project you abandoned, and which preference you repeated for the third time because the last tool forgot it. You should not have to upload that to a vendor just to use it.
 

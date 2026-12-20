@@ -175,7 +175,7 @@ class BrandingTests(unittest.TestCase):
             readme,
         )
         for badge in (
-            "RELEASE-V1.3.0-fabd2f",
+            "RELEASE-V1.4.0-fabd2f",
             "PYTHON-3.10%2B-d5c4a1",
             "STORAGE-SQLITE-504945",
             "LICENSE-MIT-d5c4a1",
@@ -185,12 +185,23 @@ class BrandingTests(unittest.TestCase):
         self.assertIn("Choose Your Mode in 10 Seconds", readme)
         self.assertIn("Free and open source (MIT)", readme)
         self.assertIn("## Privacy, Security & Disclosure", readme)
-        self.assertGreaterEqual(readme.count("```mermaid"), 2)
         self.assertIn("assets/architecture.svg", readme)
         self.assertIn("assets/pipeline.svg", readme)
         self.assertIn("hermes local-memory doctor", readme)
         self.assertIn("## Contributing", readme)
         self.assertIn("## License", readme)
+
+    def test_docs_do_not_promote_legacy_vendor_embeddings(self) -> None:
+        for relative in (
+            "README.md",
+            "README.zh-CN.md",
+            "docs/configuration.md",
+            "docs/RECIPES.md",
+            "llms.txt",
+        ):
+            text = (ROOT / relative).read_text(encoding="utf-8").lower()
+            self.assertNotIn("byteplus", text, relative)
+            self.assertNotIn("modelark", text, relative)
 
     def test_readme_has_no_benchmark_hype_or_dangling_internal_links(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")

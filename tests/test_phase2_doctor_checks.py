@@ -257,7 +257,7 @@ class DoctorPhase2Tests(unittest.TestCase):
         )
         self.assertTrue(
             all(
-                version == "1.3.0"
+                version == "1.4.0"
                 for version in check.details["versions"].values()
             )
         )

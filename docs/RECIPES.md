@@ -134,10 +134,9 @@ hermes local-memory setup --embedding=openai-compatible \
   --preset=mistral --model=mistral-embed
 ```
 
-Legacy/other providers keep working through the same OpenAI-compatible path:
-`--preset=modelark`, `--preset=together`, `--preset=fireworks`, or any
-`--base-url` endpoint. See `hermes local-memory setup --help` for the full
-preset list.
+Other providers keep working through the same OpenAI-compatible path:
+`--preset=together`, `--preset=fireworks`, or any `--base-url` endpoint. See
+`hermes local-memory setup --help` for the full preset list.
 
 Custom endpoint (vLLM, LM Studio, any OpenAI-compatible server):
 
@@ -294,3 +293,27 @@ Policy notes for schema `v22`:
   are intentionally retained for quality reporting.
 - Facts are kept unless `--include-facts` is passed. Existing backups still
   contain the data; rotate or purge them separately for irreversible removal.
+
+## 7. Run the Recall Evaluation Baseline
+
+The evaluation harness uses a synthetic fixture and a temporary database. Do
+not point it at the live profile database.
+
+```bash
+# Build a fresh fixture. The fixture refuses to overwrite an existing file.
+python3 evals/recall_fixture.py --db ./local-memory-eval.db
+
+# Run lexical baseline with warm latency and JSON output.
+python3 -m core.eval_recall --db ./local-memory-eval.db \
+  --cases evals/recall_cases.json --warm-latency --json
+
+# Optional semantic run with a separate config file.
+python3 -m core.eval_recall --db ./local-memory-eval.db \
+  --cases evals/recall_cases.json --semantic \
+  --config /path/to/eval-config.json --warm-latency --json
+```
+
+The JSON report includes recall@1/3/5/10, MRR, nDCG@10, negative pass rate,
+stale hit rate, duplicate rate, evidence coverage, tokens per recall, cold and
+warm latency, database size, and peak RAM. Use a new database path for each
+run; delete the temporary database when finished.

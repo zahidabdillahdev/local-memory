@@ -91,7 +91,7 @@ embedding model; neither arm calls an LLM on the retrieval path.
 
 | Key | Default | Description |
 |---|---:|---|
-| `temporal_arm_weight` | `0.0` | Boost for sessions inside a parsed time window; `0` disables |
+| `temporal_arm_weight` | `0.0` | Boost for matching facts and sessions inside a parsed time window; `0` disables |
 | `temporal_arm_limit` | `10` | Maximum temporal candidates added |
 | `temporal_bucket_count` | `8` | Time buckets used for coverage-aware selection |
 | `temporal_reference` | `""` | ISO timestamp used as "now"; empty uses the latest session |
@@ -148,6 +148,37 @@ Schema v15 adds `facts.supersede_reason` plus
 lineage. The migration is additive; existing facts, observations, and vectors
 are preserved.
 
+### Temporal intent and lineage
+
+`search_hybrid` classifies each query as `general`, `historical`, `change`, or
+`date_range`. Temporal scoring uses `occurred_at`, `learned_at`, `valid_from`,
+and related timestamps. Invalid or out-of-range date expressions are ignored.
+
+When a change query runs with `include_superseded=True` (or the tool's
+`historical=True`), superseded predecessors are loaded through `superseded_by`
+and marked with `supersession_of`. The predecessor still has to pass scope,
+trust, quarantine, and harmful-feedback checks. `temporal_weight` (or
+`temporal_arm_weight` from config) applies a bounded boost only when it is
+greater than zero. `adaptive_weights=True` and CLI `--adaptive-weights` use
+query-profile RRF weights as an opt-in experiment.
+
+### Search diagnostics and token budget
+
+`search_hybrid` and `local_memory_search` accept two optional controls:
+
+- `diagnostics`: adds per-result `signals` (rank positions and vector, BM25,
+  RRF, anchor, graph, temporal, and match scores) and `evidence` (source,
+  `source_kind` as `user`/`agent`/`other`, validity flags, validity dates, and
+  provenance ids).
+- `token_budget`: positive integer limit on estimated tokens across selected
+  rows. Deduplication runs first and pinned rows are preserved where they fit.
+  CLI equivalents are `--diagnostics` and `--token-budget N`.
+
+Duplicates are removed after ranking. Near-duplicate checks require the same
+token multiset and negation signature, so distinct long facts are not dropped
+as duplicates. The lexical fallback for `--adaptive-weights` sets
+`min_vector=0.0`, since lexical-only rows have no vector score.
+
 ## Embeddings
 
 Semantic recall is opt-in. Without it, FTS5 remains fully functional.
@@ -193,8 +224,20 @@ hermes local-memory setup --embedding=huggingface   # consent required
 Presets fill `embedding_base_url`, a suggested model, and
 `embedding_api_key_env`: `openrouter`, `openai`, `gemini`, `voyage`, `cohere`,
 `jina`, `mistral`, `together`, `fireworks`, `ollama`, `lmstudio`, and `custom`.
-The legacy `modelark`/`byteplus` multimodal path remains supported. Explicit
-values always win. The plugin reads the named secret through Hermes's
+
+| Preset | Endpoint | Suggested model | Key env |
+|---|---|---|---|
+| `openrouter` | `https://openrouter.ai/api/v1` | `openai/text-embedding-3-small` | `OPENROUTER_API_KEY` |
+| `openai` | `https://api.openai.com/v1` | `text-embedding-3-small` | `OPENAI_API_KEY` |
+| `gemini` | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-embedding-001` | `GEMINI_API_KEY` |
+| `voyage` | `https://api.voyageai.com/v1` | `voyage-3.5` | `VOYAGE_API_KEY` |
+| `cohere` | `https://api.cohere.ai/compatibility/v1` | `embed-v4.0` | `COHERE_API_KEY` |
+| `jina` | `https://api.jina.ai/v1` | `jina-embeddings-v3` | `JINA_API_KEY` |
+| `mistral` | `https://api.mistral.ai/v1` | `mistral-embed` | `MISTRAL_API_KEY` |
+| `together` | `https://api.together.xyz/v1` | `BAAI/bge-large-en-v1.5` | `TOGETHER_API_KEY` |
+| `ollama` | `http://127.0.0.1:11434/v1` | `nomic-embed-text` | keyless |
+
+Explicit values always win. The plugin reads the named secret through Hermes's
 profile-aware secret scope (`agent.secret_scope.get_secret`); it never reads
 `.env` files or bare environment variables for credentials.
 `embedding_dimensions: 0` lets the endpoint decide.
@@ -310,24 +353,6 @@ For evaluating models side by side, use a temporary `HERMES_HOME` and database
 per model so old vectors and fingerprints cannot interfere. `doctor` now flags
 incomplete Hugging Face downloads (`.incomplete` files or missing weight blobs)
 and CPU float16 configurations.
-
-### BytePlus ModelArk (legacy multimodal)
-
-```json
-{
-  "semantic_recall": true,
-  "embedding_provider": "byteplus",
-  "embedding_model": "skylark-embedding-vision-251215",
-  "embedding_dimensions": 1024,
-  "embedding_base_url": "https://ark.ap-southeast.bytepluses.com/api/v3",
-  "embedding_api_key_env": "ARK_API_KEY",
-  "embedding_concurrency": 4
-}
-```
-
-`embedding_provider: "modelark"` keeps the legacy multimodal path. To use the
-OpenAI-compatible ModelArk `/embeddings` endpoint, set
-`embedding_provider: "openai_compatible"` with `embedding_preset: "modelark"`.
 
 ### Dimension mismatch
 
