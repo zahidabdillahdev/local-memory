@@ -351,5 +351,53 @@ class MissingVectorFallbackTests(unittest.TestCase):
                 provider.shutdown()
 
 
+class ConsolidationScopeTests(unittest.TestCase):
+    def test_representation_is_saved_to_requested_scope(self) -> None:
+        from core.consolidation import Consolidator
+
+        project_scope = "git:demo-12345678"
+        with tempfile.TemporaryDirectory(prefix="lm-consol-") as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            try:
+                store.add_fact(
+                    "Global fact: user prefers concise answers",
+                    category="user_pref",
+                    peer_id="local-user",
+                    workspace_id="hermes",
+                    scope_id="",
+                )
+                store.add_fact(
+                    "Project fact: project uses PostgreSQL",
+                    category="project",
+                    peer_id="local-user",
+                    workspace_id="hermes",
+                    scope_id=project_scope,
+                )
+                result = Consolidator(
+                    store, config=_coerce_config({})
+                ).run(
+                    peer_id="local-user",
+                    workspace_id="hermes",
+                    scope_id="",
+                    dry_run=False,
+                )
+                self.assertEqual(result.get("scope_id"), "")
+                rows = store._conn.execute(
+                    "SELECT scope_id, text FROM representations ORDER BY id"
+                ).fetchall()
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0]["scope_id"], "")
+                self.assertIn("concise", rows[0]["text"])
+                self.assertNotIn("PostgreSQL", rows[0]["text"])
+                latest = store.latest_representation(
+                    peer_id="local-user",
+                    workspace_id="hermes",
+                    scope_id="",
+                )
+                self.assertIsNotNone(latest)
+            finally:
+                store.close()
+
+
 if __name__ == "__main__":
     unittest.main()

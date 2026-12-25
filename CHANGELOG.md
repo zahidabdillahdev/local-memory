@@ -8,6 +8,8 @@ independent of the package version and is called out explicitly.
 
 ### Fixed
 
+- Consolidation now saves the generated profile under the requested scope
+  instead of the last fact scope visited while clustering.
 - Prefetch and ask now fall back to lexical thresholds when semantic recall is
   configured but no stored vectors are available, instead of dropping matching
   FTS5 candidates.
