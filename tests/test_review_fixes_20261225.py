@@ -14,6 +14,7 @@ from core.config import _coerce_config, _resolve_db_path
 from core.doctor import collect_checks
 from core.hardening import sqlite_readonly_uri
 from core.maintenance import backup_if_due, inspect_backup
+from core.sessions import SessionRecall
 from core.store import MemoryStore
 
 
@@ -396,6 +397,67 @@ class ConsolidationScopeTests(unittest.TestCase):
                 )
                 self.assertIsNotNone(latest)
             finally:
+                store.close()
+
+
+class SessionTurnVectorRankTests(unittest.TestCase):
+    def test_turn_ranking_does_not_erase_session_vector_rank(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-turnrank-") as tmp:
+            db_path = Path(tmp) / "memory.db"
+            store = MemoryStore(db_path)
+            recall = SessionRecall(db_path, store=store)
+            try:
+                recall.upsert_summary(
+                    "s1",
+                    "Kopi brewing notes and coffee ratios",
+                    title="Kopi",
+                    topics="kopi",
+                )
+                recall.upsert_summary(
+                    "s2",
+                    "PostgreSQL backup strategy",
+                    title="PG",
+                    topics="postgres",
+                )
+
+                class FakeTurnStore:
+                    def search_turn_chunks(self, *args, **kwargs):
+                        return [
+                            {
+                                "session_id": "s1",
+                                "event_id": 1,
+                                "chunk_index": 0,
+                                "role": "user",
+                                "content": "kopi",
+                                "created_at": "2026-12-20T00:00:00+00:00",
+                                "vector_score": 0.9,
+                                "bm25_score": 0.5,
+                                "lexical_anchor_score": 0.0,
+                            }
+                        ]
+
+                recall._turn_store_obj = FakeTurnStore()
+                trace: dict = {}
+                rows = recall.search_summaries_hybrid(
+                    "kopi",
+                    vector_scores={"s1": 0.9, "s2": 0.8},
+                    limit=2,
+                    trace_out=trace,
+                    turn_retrieval_enabled=True,
+                )
+                by_id = {row["session_id"]: row for row in rows}
+                self.assertGreater(by_id["s2"]["rrf_score"], 0.0)
+                candidates = {
+                    item["session_id"]: item for item in trace["candidates"]
+                }
+                self.assertEqual(
+                    candidates["s1"]["channels"]["vector_rank"], 1
+                )
+                self.assertEqual(
+                    candidates["s2"]["channels"]["vector_rank"], 2
+                )
+            finally:
+                recall.close()
                 store.close()
 
 

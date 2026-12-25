@@ -8,6 +8,9 @@ independent of the package version and is called out explicitly.
 
 ### Fixed
 
+- Session hybrid search now keeps the session vector-rank map when turn hits
+  are scored, so vector-only session candidates keep their RRF contribution
+  and trace rank.
 - Consolidation now saves the generated profile under the requested scope
   instead of the last fact scope visited while clustering.
 - Prefetch and ask now fall back to lexical thresholds when semantic recall is

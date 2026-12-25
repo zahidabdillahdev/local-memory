@@ -1949,10 +1949,10 @@ class SessionRecall:
                 key=lambda index: float(turn_hits[index].get("bm25_score", 0.0)),
                 reverse=True,
             )
-            vector_rank = {
+            turn_vector_rank = {
                 index: rank for rank, index in enumerate(vector_order, start=1)
             }
-            bm25_rank = {
+            turn_bm25_rank = {
                 index: rank for rank, index in enumerate(bm25_order, start=1)
             }
             now_for_turns = datetime.now(timezone.utc)
@@ -1973,8 +1973,8 @@ class SessionRecall:
                     + weights["recency"] * turn_recency
                 )
                 turn_rrf = fused_rrf(
-                    vector_rank.get(index),
-                    bm25_rank.get(index),
+                    turn_vector_rank.get(index),
+                    turn_bm25_rank.get(index),
                     vector_weight=weights["vector"],
                     bm25_weight=weights["bm25"],
                 )
