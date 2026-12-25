@@ -187,6 +187,19 @@ def _db_path(home: Path, config: dict[str, Any]) -> Path:
     return _resolve_db_path(home, config)
 
 
+def _peer_id(args: argparse.Namespace, config: dict[str, Any]) -> str:
+    """Resolve the CLI peer from an explicit flag or local_memory.json."""
+
+    raw = getattr(args, "peer", None)
+    explicit = bool(getattr(args, "_peer_explicit", False))
+    if raw not in (None, "local-user"):
+        explicit = True
+    value = raw if explicit and raw is not None else config.get("peer_id")
+    if value is None:
+        value = raw
+    return str(value or "local-user").strip() or "local-user"
+
+
 def _scope_settings(
     args: argparse.Namespace,
     config: dict[str, Any],
@@ -292,7 +305,7 @@ def _pending(args: argparse.Namespace) -> int:
     store = MemoryStore(_db_path(home, config))
     try:
         workspace, scope = _scope_settings(args, config)
-        peer_id = str(getattr(args, "peer", "") or "local-user")
+        peer_id = _peer_id(args, config)
         rows = store.list_observations(
             status="candidate",
             limit=max(1, min(200, int(args.limit))),
@@ -342,7 +355,7 @@ def _approve(args: argparse.Namespace) -> int:
     try:
         if args.all:
             workspace, scope = _scope_settings(args, config)
-            peer_id = str(getattr(args, "peer", "") or "local-user")
+            peer_id = _peer_id(args, config)
             results = []
             for rows in _candidate_batches(
                 store,
@@ -430,7 +443,7 @@ def _reject(args: argparse.Namespace) -> int:
     try:
         if args.all:
             workspace, scope = _scope_settings(args, config)
-            peer_id = str(getattr(args, "peer", "") or "local-user")
+            peer_id = _peer_id(args, config)
             rejected = 0
             for rows in _candidate_batches(
                 store,
@@ -496,6 +509,7 @@ def _profile(args: argparse.Namespace) -> int:
     from .store import MemoryStore
     home = _home()
     config = _config(home)
+    args.peer = _peer_id(args, config)
     store = MemoryStore(_db_path(home, config))
     try:
         workspace, scope = _scope_settings(args, config)
@@ -534,6 +548,7 @@ def _improve(args: argparse.Namespace) -> int:
     from .store import MemoryStore
     home = _home()
     config = _config(home)
+    args.peer = _peer_id(args, config)
     store = MemoryStore(_db_path(home, config))
     sessions = SessionRecall(store.db_path, store=store)
     try:
@@ -669,6 +684,7 @@ def _trace(args: argparse.Namespace) -> int:
     )
     home = _home()
     config = _config(home)
+    args.peer = _peer_id(args, config)
     store = None
     sessions = None
     index = None
@@ -979,6 +995,7 @@ def _consolidate(args: argparse.Namespace) -> int:
     from .store import MemoryStore
     home = _home()
     config = _config(home)
+    args.peer = _peer_id(args, config)
     store = MemoryStore(_db_path(home, config))
     embedder = _embedder(config)
     index = EmbeddingIndex(store.db_path, embedder) if embedder else None
@@ -1023,6 +1040,7 @@ def _dream(args: argparse.Namespace) -> int:
     from .store import MemoryStore
     home = _home()
     config = _config(home)
+    args.peer = _peer_id(args, config)
     store = MemoryStore(_db_path(home, config))
     embedder = _embedder(config)
     index = EmbeddingIndex(store.db_path, embedder) if embedder else None
@@ -1150,6 +1168,7 @@ def _record_outcome(args: argparse.Namespace) -> int:
     from .store import MemoryStore
     home = _home()
     config = _config(home)
+    args.peer = _peer_id(args, config)
     store = MemoryStore(_db_path(home, config))
     try:
         workspace = str(getattr(args, "workspace", None) or config.get("workspace_id") or "hermes")
@@ -1157,7 +1176,10 @@ def _record_outcome(args: argparse.Namespace) -> int:
         related_to = getattr(args, "related_to", None)
         if related_to is not None:
             related = store.get_fact(
-                int(related_to), workspace_id=workspace, scope_ids=[scope_id]
+                int(related_to),
+                peer_id=args.peer,
+                workspace_id=workspace,
+                scope_ids=[scope_id],
             )
             if related is None:
                 print(
@@ -1195,6 +1217,7 @@ def _add(args: argparse.Namespace) -> int:
     from .store import MemoryStore
     home = _home()
     config = _config(home)
+    args.peer = _peer_id(args, config)
     store = MemoryStore(_db_path(home, config))
     try:
         category = str(args.category)
@@ -1212,7 +1235,10 @@ def _add(args: argparse.Namespace) -> int:
         related_to = getattr(args, "related_to", None)
         if related_to is not None:
             related = store.get_fact(
-                int(related_to), workspace_id=workspace, scope_ids=[scope_id]
+                int(related_to),
+                peer_id=args.peer,
+                workspace_id=workspace,
+                scope_ids=[scope_id],
             )
             if related is None:
                 print(
@@ -1281,6 +1307,7 @@ def _import_builtin(args: argparse.Namespace) -> int:
     from .store import MemoryStore
     home = _home()
     config = _config(home)
+    args.peer = _peer_id(args, config)
     store = MemoryStore(_db_path(home, config))
     embedder = _embedder(config)
     index = EmbeddingIndex(store.db_path, embedder) if embedder else None
@@ -1346,6 +1373,7 @@ def _search(args: argparse.Namespace) -> int:
     from .store import MemoryStore, SchemaVersionError, normalize_temporal_time
     home = _home()
     config = _config(home)
+    args.peer = _peer_id(args, config)
     store = None
     index = None
     try:
@@ -1939,11 +1967,13 @@ def _keywords(args: argparse.Namespace) -> int:
     from .store import MemoryStore, derive_keywords
     home = _home()
     config = _config(home)
+    peer_id = _peer_id(args, config)
     store = MemoryStore(_db_path(home, config))
     try:
         workspace, scope = _scope_settings(args, config)
         rows = store.list_active_facts(
             limit=max(1, min(1000, int(args.limit))),
+            peer_id=peer_id,
             workspace_id=workspace,
             **scope,
         )
@@ -1998,6 +2028,7 @@ def _list_facts(args: argparse.Namespace) -> int:
     from .store import MemoryStore, normalize_temporal_time
     home = _home()
     config = _config(home)
+    peer_id = _peer_id(args, config)
     store = MemoryStore(_db_path(home, config))
     try:
         workspace, scope = _scope_settings(args, config)
@@ -2017,6 +2048,7 @@ def _list_facts(args: argparse.Namespace) -> int:
             return 2
         rows = store.list_active_facts(
             limit=max(1, min(1000, int(args.limit))),
+            peer_id=peer_id,
             workspace_id=workspace,
             as_of=as_of,
             belief_as_of=belief_as_of,
@@ -2044,12 +2076,14 @@ def _pin(args: argparse.Namespace) -> int:
     from .store import MemoryStore
     home = _home()
     config = _config(home)
+    peer_id = _peer_id(args, config)
     store = MemoryStore(_db_path(home, config))
     try:
         pinned = not bool(getattr(args, "unpin", False))
         result = store.set_fact_pinned(
             int(args.fact_id),
             pinned,
+            peer_id=peer_id,
             trust_tier=(
                 str(getattr(args, "trust_tier", "") or "")
                 or ("human_direct" if pinned else None)
@@ -2066,9 +2100,10 @@ def _inspect(args: argparse.Namespace) -> int:
     from .store import MemoryStore
     home = _home()
     config = _config(home)
+    peer_id = _peer_id(args, config)
     store = MemoryStore(_db_path(home, config))
     try:
-        lineage = store.fact_lineage(int(args.fact_id))
+        lineage = store.fact_lineage(int(args.fact_id), peer_id=peer_id)
         fact = lineage.get("fact")
         if not fact:
             print(f"Fact {args.fact_id} was not found.", file=sys.stderr)
@@ -2190,6 +2225,7 @@ def _restore(args: argparse.Namespace) -> int:
     from .store import MemoryStore
     home = _home()
     config = _config(home)
+    args.peer = _peer_id(args, config)
     store = MemoryStore(_db_path(home, config))
     embedder = _embedder(config)
     index = EmbeddingIndex(store.db_path, embedder) if embedder else None
@@ -2202,6 +2238,7 @@ def _restore(args: argparse.Namespace) -> int:
                 index.upsert("fact", fact_id, embedder.embed_one(text))
         result = store.restore_fact(
             int(args.fact_id),
+            peer_id=args.peer,
             workspace_id=workspace,
             embed_fact=embed_fact,
             **scope,
@@ -2227,6 +2264,7 @@ def _forget(args: argparse.Namespace) -> int:
     from .store import MemoryStore
     home = _home()
     config = _config(home)
+    args.peer = _peer_id(args, config)
     store = MemoryStore(_db_path(home, config))
     try:
         workspace, scope = _scope_settings(args, config)
@@ -2242,6 +2280,7 @@ def _forget(args: argparse.Namespace) -> int:
             int(args.fact_id),
             hard=hard,
             purge_source=purge_source,
+            peer_id=args.peer,
             workspace_id=workspace,
             allow_pinned_override=bool(getattr(args, "allow_pinned", False)),
             **scope,
@@ -2266,6 +2305,7 @@ def _status(args: argparse.Namespace) -> int:
     from .store import MemoryStore
     home = _home()
     config = _config(home)
+    args.peer = _peer_id(args, config)
     store = MemoryStore(_db_path(home, config))
     sessions = SessionRecall(store.db_path)
     try:
@@ -2646,7 +2686,7 @@ def _review(args: argparse.Namespace) -> int:
         or config.get("workspace_id")
         or "hermes"
     ).strip() or "hermes"
-    peer_id = str(getattr(args, "peer", "") or "local-user")
+    peer_id = _peer_id(args, config)
     scope_filter = getattr(args, "scope", None)
     raw_limit = getattr(args, "limit", 60)
     try:
@@ -2783,7 +2823,7 @@ def _conflicts(args: argparse.Namespace) -> int:
         or config.get("workspace_id")
         or "hermes"
     ).strip() or "hermes"
-    peer_id = str(getattr(args, "peer", "") or "local-user")
+    peer_id = _peer_id(args, config)
     scope_filter = getattr(args, "scope", None)
     try:
         if not db_path.exists():
@@ -3854,6 +3894,7 @@ def _tui(args: argparse.Namespace) -> int:
     tui_main = _load_tui_main()
     home = _home()
     config = _config(home)
+    peer_id = _peer_id(args, config)
     db_path = str(args.db or "").strip()
     if not db_path and not args.smoke_test:
         db_path = str(_db_path(home, config))
@@ -3864,7 +3905,7 @@ def _tui(args: argparse.Namespace) -> int:
     )
     argv = [
         "--peer",
-        str(args.peer),
+        peer_id,
         "--workspace",
         workspace,
         "--home",
@@ -3889,6 +3930,7 @@ def _scopes(args: argparse.Namespace) -> int:
     from .store import MemoryStore
     home = _home()
     config = _config(home)
+    peer_id = _peer_id(args, config)
     store = MemoryStore(_db_path(home, config))
     try:
         workspace = str(
@@ -3896,7 +3938,7 @@ def _scopes(args: argparse.Namespace) -> int:
             or config.get("workspace_id")
             or "hermes"
         ).strip() or "hermes"
-        rows = store.scope_stats(workspace_id=workspace)
+        rows = store.scope_stats(peer_id=peer_id, workspace_id=workspace)
         for row in rows:
             scope_id = str(row.get("scope_id") or "")
             row["label"] = scope_label(scope_id)
@@ -4102,6 +4144,26 @@ def _feedback(args: argparse.Namespace) -> int:
             + (f" ({record['reason']})" if record.get("reason") else "")
         )
     return 0
+
+
+class _PeerAction(argparse.Action):
+    """Mark an explicitly supplied --peer value, even when it is local-user."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        setattr(namespace, self.dest, values)
+        namespace._peer_explicit = True
+
+
+def _add_peer_arg(
+    parser: argparse.ArgumentParser, help_text: str | None = None
+) -> None:
+    parser.add_argument(
+        "--peer",
+        default="local-user",
+        action=_PeerAction,
+        help=help_text
+        or "peer id (default: local_memory.json peer_id or local-user)",
+    )
 
 
 def _add_workspace_arg(parser: argparse.ArgumentParser) -> None:
@@ -4395,10 +4457,9 @@ def register_cli(subparser: Any) -> None:
     pending.add_argument("--limit", type=int, default=50)
     _add_scope_args(pending)
     _add_workspace_arg(pending)
-    pending.add_argument(
-        "--peer",
-        default="local-user",
-        help="peer id to review (default: local-user)",
+    _add_peer_arg(
+        pending,
+        help_text="peer id to review (default: local_memory.json peer_id or local-user)",
     )
     _add_output_args(pending)
     pending.set_defaults(func=_pending)
@@ -4410,10 +4471,9 @@ def register_cli(subparser: Any) -> None:
     approve.add_argument("--reason", default="")
     _add_scope_args(approve)
     _add_workspace_arg(approve)
-    approve.add_argument(
-        "--peer",
-        default="local-user",
-        help="peer id to review (default: local-user)",
+    _add_peer_arg(
+        approve,
+        help_text="peer id to review (default: local_memory.json peer_id or local-user)",
     )
     approve.set_defaults(func=_approve)
 
@@ -4424,10 +4484,9 @@ def register_cli(subparser: Any) -> None:
     reject.add_argument("--reason", default="")
     _add_scope_args(reject)
     _add_workspace_arg(reject)
-    reject.add_argument(
-        "--peer",
-        default="local-user",
-        help="peer id to review (default: local-user)",
+    _add_peer_arg(
+        reject,
+        help_text="peer id to review (default: local_memory.json peer_id or local-user)",
     )
     reject.set_defaults(func=_reject)
 
@@ -4455,7 +4514,7 @@ def register_cli(subparser: Any) -> None:
     promote.set_defaults(func=_promote)
 
     profile = subs.add_parser("profile", help="Show the latest representation")
-    profile.add_argument("--peer", default="local-user")
+    _add_peer_arg(profile)
     _add_workspace_arg(profile)
     _add_unsupported_scope_args(profile)
     profile.set_defaults(func=_profile)
@@ -4464,7 +4523,7 @@ def register_cli(subparser: Any) -> None:
         "import-builtin", help="Import approved built-in memory into local-memory"
     )
     import_builtin.add_argument("--dry-run", action="store_true")
-    import_builtin.add_argument("--peer", default="local-user")
+    _add_peer_arg(import_builtin)
     _add_scope_args(import_builtin)
     import_builtin.set_defaults(func=_import_builtin)
 
@@ -4477,14 +4536,14 @@ def register_cli(subparser: Any) -> None:
     improve.add_argument("--budget", type=int, default=5)
     improve.add_argument("--auto-accept", action="store_true")
     improve.add_argument("--dry-run", action="store_true")
-    improve.add_argument("--peer", default="local-user")
+    _add_peer_arg(improve)
     _add_scope_args(improve)
     _add_output_args(improve)
     improve.set_defaults(func=_improve)
 
     consolidate = subs.add_parser("consolidate", help="Run Dream-lite")
     consolidate.add_argument("--dry-run", action="store_true")
-    consolidate.add_argument("--peer", default="local-user")
+    _add_peer_arg(consolidate)
     _add_workspace_arg(consolidate)
     _add_unsupported_scope_args(consolidate)
     consolidate.set_defaults(func=_consolidate)
@@ -4502,7 +4561,7 @@ def register_cli(subparser: Any) -> None:
     dream.add_argument(
         "--full", action="store_true", help="scan all active facts, not only new ones"
     )
-    dream.add_argument("--peer", default="local-user")
+    _add_peer_arg(dream)
     dream.add_argument(
         "--scope",
         default=None,
@@ -4553,7 +4612,7 @@ def register_cli(subparser: Any) -> None:
         "--relation", choices=sorted(LINK_RELATIONS), default=""
     )
     record_outcome.add_argument("--verified-by", default="user")
-    record_outcome.add_argument("--peer", default="local-user")
+    _add_peer_arg(record_outcome)
     _add_scope_args(record_outcome)
     _add_workspace_arg(record_outcome)
     record_outcome.set_defaults(func=_record_outcome)
@@ -4582,7 +4641,7 @@ def register_cli(subparser: Any) -> None:
     add.add_argument(
         "--relation", choices=sorted(LINK_RELATIONS), default=""
     )
-    add.add_argument("--peer", default="local-user")
+    _add_peer_arg(add)
     _add_scope_args(add)
     _add_workspace_arg(add)
     add.set_defaults(func=_add)
@@ -4591,7 +4650,7 @@ def register_cli(subparser: Any) -> None:
     search.add_argument("query")
     search.add_argument("--limit", type=int, default=8)
     search.add_argument("--category", choices=sorted(CATEGORIES), default=None)
-    search.add_argument("--peer", default="local-user")
+    _add_peer_arg(search)
     search.add_argument(
         "--historical",
         action="store_true",
@@ -4695,7 +4754,7 @@ def register_cli(subparser: Any) -> None:
     reindex.set_defaults(func=_reindex)
 
     health = subs.add_parser("health", help="Status, jobs, backup, and DB check")
-    health.add_argument("--peer", default="local-user")
+    _add_peer_arg(health)
     _add_workspace_arg(health)
     _add_unsupported_scope_args(health)
     _add_output_args(health)
@@ -4742,6 +4801,7 @@ def register_cli(subparser: Any) -> None:
     keywords.add_argument("--dry-run", action="store_true")
     keywords.add_argument("--force", action="store_true")
     keywords.add_argument("--limit", type=int, default=1000)
+    _add_peer_arg(keywords)
     _add_scope_args(keywords)
     keywords.set_defaults(func=_keywords)
 
@@ -4808,6 +4868,7 @@ def register_cli(subparser: Any) -> None:
         default="",
     )
     list_facts.add_argument("--pinned", action="store_true")
+    _add_peer_arg(list_facts)
     _add_temporal_args(list_facts)
     _add_scope_args(list_facts)
     _add_output_args(list_facts)
@@ -4823,14 +4884,17 @@ def register_cli(subparser: Any) -> None:
         choices=["human_direct", "agent_extracted", "external_tool"],
         default="",
     )
+    _add_peer_arg(pin)
     pin.set_defaults(func=_pin)
 
     unpin = subs.add_parser("unpin", help="Unpin a human rule")
     unpin.add_argument("fact_id", type=int)
+    _add_peer_arg(unpin)
     unpin.set_defaults(func=_pin, unpin=True, trust_tier="")
 
     inspect = subs.add_parser("inspect", help="Show fact provenance and lineage")
     inspect.add_argument("fact_id", type=int)
+    _add_peer_arg(inspect)
     _add_output_args(inspect)
     inspect.set_defaults(func=_inspect)
 
@@ -4845,10 +4909,9 @@ def register_cli(subparser: Any) -> None:
         "review",
         help="Show one read-only queue of decisions that need attention",
     )
-    review.add_argument(
-        "--peer",
-        default="local-user",
-        help="peer id to review (default: local-user)",
+    _add_peer_arg(
+        review,
+        help_text="peer id to review (default: local_memory.json peer_id or local-user)",
     )
     _add_workspace_arg(review)
     review.add_argument(
@@ -4915,10 +4978,9 @@ def register_cli(subparser: Any) -> None:
         "conflicts",
         help="Audit duplicate and conflicting active facts without writing",
     )
-    conflicts.add_argument(
-        "--peer",
-        default="local-user",
-        help="peer id to audit (default: local-user)",
+    _add_peer_arg(
+        conflicts,
+        help_text="peer id to audit (default: local_memory.json peer_id or local-user)",
     )
     _add_workspace_arg(conflicts)
     conflicts.add_argument(
@@ -5105,7 +5167,7 @@ def register_cli(subparser: Any) -> None:
         "restore", help="Restore a soft-deleted fact and re-embed when configured"
     )
     restore.add_argument("fact_id", type=int)
-    restore.add_argument("--peer", default="local-user")
+    _add_peer_arg(restore)
     _add_scope_args(restore)
     restore.set_defaults(func=_restore)
 
@@ -5125,7 +5187,7 @@ def register_cli(subparser: Any) -> None:
         action="store_true",
         help="authorize removing a pinned human rule (explicit human intent)",
     )
-    forget.add_argument("--peer", default="local-user")
+    _add_peer_arg(forget)
     _add_scope_args(forget)
     forget.set_defaults(func=_forget)
 
@@ -5133,7 +5195,7 @@ def register_cli(subparser: Any) -> None:
         "trace", help="Inspect deterministic recall channels and gates"
     )
     trace.add_argument("query")
-    trace.add_argument("--peer", default="local-user")
+    _add_peer_arg(trace)
     trace.add_argument("--top-k", type=int, default=5)
     trace.add_argument("--fact-id", type=int, default=None)
     _add_temporal_args(trace)
@@ -5189,7 +5251,7 @@ def register_cli(subparser: Any) -> None:
     quality.set_defaults(func=_quality)
 
     status = subs.add_parser("status", help="Show local-memory status")
-    status.add_argument("--peer", default="local-user")
+    _add_peer_arg(status)
     _add_workspace_arg(status)
     _add_unsupported_scope_args(status)
     _add_output_args(status)
@@ -5289,7 +5351,7 @@ def register_cli(subparser: Any) -> None:
         "tui", help="Open the keyboard-driven terminal UI"
     )
     tui.add_argument("--db", default="", help="override local_memory.db path")
-    tui.add_argument("--peer", default="local-user")
+    _add_peer_arg(tui)
     tui.add_argument(
         "--smoke-test",
         action="store_true",
@@ -5302,6 +5364,7 @@ def register_cli(subparser: Any) -> None:
         "scopes", help="List active scopes with fact/session/pending counts"
     )
     scopes.add_argument("--workspace", default=None)
+    _add_peer_arg(scopes)
     _add_output_args(scopes)
     scopes.set_defaults(func=_scopes)
 

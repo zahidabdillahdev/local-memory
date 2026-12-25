@@ -8,6 +8,28 @@ independent of the package version and is called out explicitly.
 
 ### Fixed
 
+- CLI and TUI commands now resolve `peer_id` from `local_memory.json` when
+  `--peer` is omitted. `forget` and `restore` pass the resolved peer to the
+  store, so one peer cannot retire or restore another peer's facts; listing,
+  keyword, pin, inspect, and scope views use the same resolved peer.
+- Default JSONL/Markdown export now uses the active-fact predicate instead of
+  `valid_to IS NULL`, so active facts with a future `valid_to` are included
+  while expired and superseded rows still require `--include-deleted`.
+- `_safe_url` no longer raises on an invalid port such as
+  `http://localhost:abc/v1`. Provider construction returns no embedder for an
+  invalid base URL, and `doctor` reports the endpoint configuration as a
+  failed check instead of crashing.
+- Extreme relative temporal expressions such as `999999999 days ago` now
+  return no temporal window instead of raising `OverflowError`.
+- Config coercion now handles `OverflowError` and non-finite numeric strings,
+  so values such as `"1e999"`, `"inf"`, and very large integers fall back to
+  defaults instead of crashing `_load_config`.
+- `EmbeddingIndex.scores(candidate_ids=[])` now returns `{}` (fail closed);
+  `candidate_ids=None` remains the unfiltered form.
+- TUI startup wraps `SchemaVersionError` into `TUIStartupError` with a clean
+  startup message.
+- CI now installs `numpy`, so the NumPy vector tests execute instead of being
+  skipped.
 - Preview, trace, and explain now use `record_recall=False` on hybrid search,
   so inspecting results no longer changes `recall_count` or
   `last_recalled_at`.

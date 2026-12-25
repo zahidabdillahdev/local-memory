@@ -33,7 +33,7 @@ KEYMAP = (
 def run_tui(
     db_path: str | Path,
     *,
-    peer_id: str = "local-user",
+    peer_id: str | None = None,
     workspace_id: str = "hermes",
     scope_id: str = "",
     home: str | Path | None = None,

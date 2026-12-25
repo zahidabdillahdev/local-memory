@@ -376,11 +376,14 @@ def _safe_url(value: str) -> str:
 
     try:
         parsed = urllib.parse.urlsplit(str(value or ""))
+        host = parsed.hostname or ""
+        port = parsed.port
     except ValueError:
         return "<invalid-url>"
-    host = parsed.hostname or ""
-    if parsed.port:
-        host = f"{host}:{parsed.port}"
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    if port:
+        host = f"{host}:{port}"
     path = parsed.path or ""
     return urllib.parse.urlunsplit((parsed.scheme, host, path, "", ""))
 
@@ -576,16 +579,29 @@ class EmbeddingConfig:
         require_key = not keyless and provider not in {"huggingface", "local_hf", "none"}
         try:
             dimensions = max(0, min(8192, int(config.get("embedding_dimensions", 0))))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             dimensions = 0
         try:
             timeout = max(1.0, min(120.0, float(config.get("embedding_timeout", 20.0))))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             timeout = 20.0
         try:
             concurrency = max(1, min(8, int(config.get("embedding_concurrency", 4))))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             concurrency = 4
+        try:
+            local_max_seq_length = max(
+                128,
+                min(32768, int(float(config.get("embedding_max_seq_length", 1024)))),
+            )
+        except (TypeError, ValueError, OverflowError):
+            local_max_seq_length = 1024
+        try:
+            local_batch_size = max(
+                1, min(64, int(float(config.get("embedding_local_batch_size", 8))))
+            )
+        except (TypeError, ValueError, OverflowError):
+            local_batch_size = 8
         model = str(config.get("embedding_model") or "").strip()
         if not model:
             model = str(preset_spec.get("model") or "text-embedding-3-small")
@@ -624,13 +640,7 @@ class EmbeddingConfig:
             or "mps",
             local_dtype=str(config.get("embedding_dtype") or "auto").strip().lower()
             or "auto",
-            local_max_seq_length=max(
-                128,
-                min(
-                    32768,
-                    int(float(config.get("embedding_max_seq_length", 1024))),
-                ),
-            ),
+            local_max_seq_length=local_max_seq_length,
             local_files_only=str(
                 config.get("embedding_local_files_only", True)
             ).strip().lower()
@@ -640,10 +650,7 @@ class EmbeddingConfig:
                 if config.get("embedding_query_prompt") is None
                 else str(config.get("embedding_query_prompt") or "").strip()
             ),
-            local_batch_size=max(
-                1,
-                min(64, int(float(config.get("embedding_local_batch_size", 8)))),
-            ),
+            local_batch_size=local_batch_size,
             local_attn_implementation=str(
                 config.get("embedding_attn_implementation") or "sdpa"
             ).strip(),
@@ -775,6 +782,8 @@ class OpenAIEmbeddingProvider(EmbeddingProvider):
             )
         self._endpoint = base if base.endswith("/embeddings") else f"{base}/embeddings"
         self._safe_endpoint = _safe_url(self._endpoint)
+        if self._safe_endpoint == "<invalid-url>" and not self._config_error:
+            self._config_error = "embedding_base_url is not a valid URL"
         self._api_key = resolve_secret_value(config.api_key_env, config.hermes_home)
         self._model = config.model
         self._dimensions = config.dimensions
@@ -2453,6 +2462,10 @@ class EmbeddingIndex:
         """
         if not query_vector or self._dimension_mismatch:
             return {}
+        if candidate_ids is not None:
+            candidate_ids = [str(item) for item in candidate_ids]
+            if not candidate_ids:
+                return {}
         model_name = self.model
         dimension = len(query_vector)
         numpy = optional_numpy()
@@ -2520,7 +2533,7 @@ class EmbeddingIndex:
                     cache_key,
                     loader,
                     query_vector,
-                    candidate_ids=candidate_ids or None,
+                    candidate_ids=candidate_ids,
                     limit=limit,
                 )
                 if cached_scores is not None:
@@ -2530,11 +2543,10 @@ class EmbeddingIndex:
             "WHERE owner_type = ? AND model = ?"
         )
         params: list[Any] = [owner_type, model_name]
-        if candidate_ids:
-            ids = [str(item) for item in candidate_ids]
-            placeholders = ",".join("?" for _ in ids)
+        if candidate_ids is not None:
+            placeholders = ",".join("?" for _ in candidate_ids)
             sql += f" AND owner_id IN ({placeholders})"
-            params.extend(ids)
+            params.extend(candidate_ids)
         with self._lock:
             rows = self._conn.execute(sql, tuple(params)).fetchall()
         accelerated = self._scores_numpy(rows, query_vector, limit)

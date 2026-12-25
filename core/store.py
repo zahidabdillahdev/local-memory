@@ -4332,6 +4332,7 @@ class MemoryStore:
         fact_id: int,
         pinned: bool,
         *,
+        peer_id: str = "",
         trust_tier: str | None = None,
         reason: str = "human pin toggle",
     ) -> dict[str, Any]:
@@ -4339,12 +4340,16 @@ class MemoryStore:
 
         tier = normalize_trust_tier(trust_tier) if trust_tier is not None else None
         now = utc_now()
+        sql = (
+            "SELECT id, pinned, trust_tier FROM facts "
+            "WHERE id = ? AND (valid_to IS NULL OR valid_to > ?)"
+        )
+        params: list[Any] = [int(fact_id), now]
+        if peer_id:
+            sql += " AND peer_id = ?"
+            params.append(str(peer_id))
         with self._lock, self._conn:
-            row = self._conn.execute(
-                "SELECT id, pinned, trust_tier FROM facts "
-                "WHERE id = ? AND (valid_to IS NULL OR valid_to > ?)",
-                (int(fact_id), utc_now()),
-            ).fetchone()
+            row = self._conn.execute(sql, tuple(params)).fetchone()
             if row is None:
                 return {"status": "not_found", "id": int(fact_id)}
             new_tier = tier or str(row["trust_tier"] or "human_direct")
@@ -5816,12 +5821,23 @@ class MemoryStore:
             now = utc_now()
             where: list[str] = []
             params: list[Any] = []
+            owner_clauses: list[str] = []
+            owner_params: list[Any] = []
             if peer_id:
                 where.append("f.peer_id = ?")
                 params.append(str(peer_id))
+                owner_clauses.append("peer_id = ?")
+                owner_params.append(str(peer_id))
             if workspace_id:
                 where.append("f.workspace_id = ?")
                 params.append(str(workspace_id))
+                owner_clauses.append("workspace_id = ?")
+                owner_params.append(str(workspace_id))
+
+            def owner_sql(*extra: str) -> str:
+                clauses = [*owner_clauses, *extra]
+                return " WHERE " + " AND ".join(clauses) if clauses else ""
+
             facts_sql = (
                 "SELECT f.scope_id AS scope_id, COUNT(*) AS total, "
                 "SUM(CASE WHEN "
@@ -5834,29 +5850,44 @@ class MemoryStore:
             self._fill_scope_facts(
                 facts_sql, (now, *params), bucket
             )
-            for sql, key in (
+            for sql, key, include_last in (
                 (
                     "SELECT scope_id, COUNT(*) AS n, MAX(created_at) AS last "
-                    "FROM events GROUP BY scope_id",
+                    f"FROM events{owner_sql()} GROUP BY scope_id",
                     "events",
+                    True,
                 ),
                 (
-                    "SELECT scope_id, COUNT(*) AS n FROM observations "
-                    "WHERE status = 'candidate' GROUP BY scope_id",
+                    "SELECT scope_id, COUNT(*) AS n "
+                    "FROM observations"
+                    f"{owner_sql('status = ?')} GROUP BY scope_id",
                     "pending_observations",
+                    False,
                 ),
                 (
-                    "SELECT scope_id, COUNT(*) AS n FROM session_learnings "
-                    "WHERE status = 'candidate' GROUP BY scope_id",
+                    "SELECT scope_id, COUNT(*) AS n "
+                    "FROM session_learnings"
+                    f"{owner_sql('status = ?')} GROUP BY scope_id",
                     "pending_learnings",
+                    False,
                 ),
                 (
-                    "SELECT scope_id, COUNT(*) AS n FROM session_summaries "
-                    "GROUP BY scope_id",
+                    "SELECT scope_id, COUNT(*) AS n "
+                    f"FROM session_summaries{owner_sql()} GROUP BY scope_id",
                     "sessions",
+                    False,
                 ),
             ):
-                count_rows(sql, key, include_last=(key == "events"))
+                count_params = tuple(
+                    owner_params
+                    + (["candidate"] if key in {"pending_observations", "pending_learnings"} else [])
+                )
+                count_rows(
+                    sql,
+                    key,
+                    include_last=include_last,
+                    params=count_params,
+                )
         bucket("")
         ordered = sorted(
             totals.values(),
@@ -10688,6 +10719,7 @@ class MemoryStore:
     ) -> list[tuple[str, str, list[Any]]]:
         """Return ordered export queries without materializing any rows."""
 
+        now = utc_now()
         fact_scope_sql, fact_scope_params = _scope_predicate(
             "f.scope_id", scope_ids=scope_ids, all_scopes=all_scopes
         )
@@ -10702,7 +10734,8 @@ class MemoryStore:
         )
         fact_params: list[Any] = []
         if not include_deleted:
-            fact_sql += " AND f.valid_to IS NULL"
+            fact_sql += f" AND {_active_fact_sql('f')}"
+            fact_params.append(now)
         if peer_id:
             fact_sql += " AND f.peer_id = ?"
             fact_params.append(str(peer_id))
@@ -10719,7 +10752,8 @@ class MemoryStore:
         link_sql = "SELECT * FROM fact_links WHERE 1=1"
         link_params: list[Any] = []
         if not include_deleted:
-            link_sql += " AND valid_to IS NULL"
+            link_sql += " AND (valid_to IS NULL OR valid_to > ?)"
+            link_params.append(now)
         if peer_id:
             link_sql += " AND peer_id = ?"
             link_params.append(str(peer_id))
@@ -10736,7 +10770,8 @@ class MemoryStore:
         )
         outcome_params: list[Any] = []
         if not include_deleted:
-            outcome_sql += " AND f.valid_to IS NULL"
+            outcome_sql += f" AND {_active_fact_sql('f')}"
+            outcome_params.append(now)
         if peer_id:
             outcome_sql += " AND f.peer_id = ?"
             outcome_params.append(str(peer_id))

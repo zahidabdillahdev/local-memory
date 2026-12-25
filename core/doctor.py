@@ -1528,21 +1528,29 @@ def _embedding_detail_checks(
                 key_env, str(config.get("hermes_home") or "")
             )
         )
+        url_valid = url != "<invalid-url>"
+        if not url_valid:
+            config_status = FAIL
+            config_message = "embedding_base_url is not a valid URL"
+        elif has_key or not requires_key:
+            config_status = OK
+            config_message = f"{provider} endpoint {url}"
+        else:
+            config_status = FAIL
+            config_message = (
+                "the API-key environment variable is not set for " f"{provider}"
+            )
         checks = [
             Check(
                 id="embedding:config",
                 category="Embedding Provider",
                 name="Endpoint configuration",
-                status=OK if (has_key or not requires_key) else FAIL,
-                message=(
-                    f"{provider} endpoint {url}"
-                    if has_key or not requires_key
-                    else "the API-key environment variable is not set for "
-                    f"{provider}"
-                ),
+                status=config_status,
+                message=config_message,
                 details={
                     "provider": provider,
                     "url": url,
+                    "url_valid": url_valid,
                     "requires_key": requires_key,
                     "api_key_present": has_key,
                 },
