@@ -3351,6 +3351,8 @@ class LocalMemoryProvider(MemoryProvider):
                 "budget_override": budget_override,
             }
         )
+        vector_scores: dict[str, float] = {}
+        summary_scores: dict[str, float] = {}
         try:
             limit = int(self._config.get("prefetch_limit", 5))
             search_limit = min(50, limit * 3) if skip_mirrors else limit
@@ -3361,6 +3363,7 @@ class LocalMemoryProvider(MemoryProvider):
                     limit=max(50, limit * 6),
                     include_superseded=False,
                 )
+                has_vectors = bool(vector_scores)
                 facts = self._store.search_hybrid(
                     query,
                     vector_scores=vector_scores,
@@ -3376,11 +3379,17 @@ class LocalMemoryProvider(MemoryProvider):
                     user_pref_min_vector=float(
                         self._config.get("relevance_user_pref_vector", 0.45)
                     ),
-                    min_match_score=float(
-                        self._config.get("relevance_min_match_score", 0.45)
+                    min_match_score=(
+                        float(
+                            self._config.get("relevance_min_match_score", 0.45)
+                        )
+                        if has_vectors
+                        else 0.0
                     ),
-                    min_vector=float(
-                        self._config.get("relevance_min_vector", 0.30)
+                    min_vector=(
+                        float(self._config.get("relevance_min_vector", 0.30))
+                        if has_vectors
+                        else 0.0
                     ),
                     profile_min_match_score=float(
                         self._config.get("profile_min_match_score", 0.20)
@@ -3482,6 +3491,7 @@ class LocalMemoryProvider(MemoryProvider):
                         query_vector,
                         limit=max(30, max_sessions * 8),
                     )
+                    has_summary_vectors = bool(summary_scores)
                     sessions = self._sessions.search_summaries_hybrid(
                         query,
                         vector_scores=summary_scores,
@@ -3489,11 +3499,21 @@ class LocalMemoryProvider(MemoryProvider):
                         peer_id=self._peer_id,
                         workspace_id=self._workspace_id,
                         **read_scope,
-                        min_match_score=float(
-                            self._config.get("relevance_min_match_score", 0.45)
+                        min_match_score=(
+                            float(
+                                self._config.get(
+                                    "relevance_min_match_score", 0.45
+                                )
+                            )
+                            if has_summary_vectors
+                            else 0.0
                         ),
-                        min_vector=float(
-                            self._config.get("relevance_min_vector", 0.30)
+                        min_vector=(
+                            float(
+                                self._config.get("relevance_min_vector", 0.30)
+                            )
+                            if has_summary_vectors
+                            else 0.0
                         ),
                         stats_out=session_diag,
                         query_vector=query_vector,
@@ -3669,7 +3689,11 @@ class LocalMemoryProvider(MemoryProvider):
                 started,
                 fact_diag=fact_diag,
                 session_diag=session_diag,
-                mode="hybrid" if query_vector else "lexical",
+                mode=(
+                    "hybrid"
+                    if (vector_scores or summary_scores)
+                    else "lexical"
+                ),
                 embed_ms=embed_ms,
                 facts_ms=facts_ms,
                 sessions_ms=sessions_ms,
@@ -3770,7 +3794,11 @@ class LocalMemoryProvider(MemoryProvider):
                 facts=len(facts),
                 sessions=len(sessions),
                 profile=bool(profile),
-                mode="hybrid" if query_vector else "lexical",
+                mode=(
+                    "hybrid"
+                    if (vector_scores or summary_scores)
+                    else "lexical"
+                ),
                 cold=cold,
             )
             return ""
@@ -3804,7 +3832,9 @@ class LocalMemoryProvider(MemoryProvider):
             sessions=len(sessions),
             profile=bool(profile),
             injected=recalled,
-            mode="hybrid" if query_vector else "lexical",
+            mode=(
+                "hybrid" if (vector_scores or summary_scores) else "lexical"
+            ),
             embed_ms=embed_ms,
             facts_ms=facts_ms,
             sessions_ms=sessions_ms,
@@ -6159,6 +6189,7 @@ class LocalMemoryProvider(MemoryProvider):
                     limit=max(50, limit * 4),
                     include_superseded=historical,
                 )
+                has_vector_scores = bool(fact_scores)
                 facts = self._store.search_hybrid(  # type: ignore[union-attr]
                     question,
                     vector_scores=fact_scores,
@@ -6174,11 +6205,17 @@ class LocalMemoryProvider(MemoryProvider):
                     user_pref_min_vector=float(
                         self._config.get("relevance_user_pref_vector", 0.45)
                     ),
-                    min_match_score=float(
-                        self._config.get("relevance_min_match_score", 0.45)
+                    min_match_score=(
+                        float(
+                            self._config.get("relevance_min_match_score", 0.45)
+                        )
+                        if has_vector_scores
+                        else 0.0
                     ),
-                    min_vector=float(
-                        self._config.get("relevance_min_vector", 0.30)
+                    min_vector=(
+                        float(self._config.get("relevance_min_vector", 0.30))
+                        if has_vector_scores
+                        else 0.0
                     ),
                     profile_min_match_score=float(
                         self._config.get("profile_min_match_score", 0.20)
@@ -6218,6 +6255,7 @@ class LocalMemoryProvider(MemoryProvider):
                 summary_scores = self._embedding_scores(
                     "summary", query_vector, limit=30
                 )
+                has_summary_scores = bool(summary_scores)
                 sessions = self._sessions.search_summaries_hybrid(  # type: ignore[union-attr]
                     question,
                     vector_scores=summary_scores,
@@ -6225,11 +6263,17 @@ class LocalMemoryProvider(MemoryProvider):
                     peer_id=self._peer_id,
                     workspace_id=self._workspace_id,
                     **read_scope,
-                    min_match_score=float(
-                        self._config.get("relevance_min_match_score", 0.45)
+                    min_match_score=(
+                        float(
+                            self._config.get("relevance_min_match_score", 0.45)
+                        )
+                        if has_summary_scores
+                        else 0.0
                     ),
-                    min_vector=float(
-                        self._config.get("relevance_min_vector", 0.30)
+                    min_vector=(
+                        float(self._config.get("relevance_min_vector", 0.30))
+                        if has_summary_scores
+                        else 0.0
                     ),
                     multilingual_fallback=bool(
                         self._config.get("multilingual_fallback", False)
@@ -6342,11 +6386,14 @@ class LocalMemoryProvider(MemoryProvider):
         facts: list[dict[str, Any]] = []
         sessions: list[dict[str, Any]] = []
         read_scope = self._read_scope_kwargs()
+        fact_scores: dict[str, float] = {}
+        summary_scores: dict[str, float] = {}
         try:
             if query_vector:
                 fact_scores = self._embedding_scores(
                     "fact", query_vector, limit=max(50, limit * 4)
                 )
+                has_vector_scores = bool(fact_scores)
                 facts = self._store.search_hybrid(
                     question,
                     vector_scores=fact_scores,
@@ -6361,11 +6408,17 @@ class LocalMemoryProvider(MemoryProvider):
                     user_pref_min_vector=float(
                         self._config.get("relevance_user_pref_vector", 0.45)
                     ),
-                    min_match_score=float(
-                        self._config.get("relevance_min_match_score", 0.45)
+                    min_match_score=(
+                        float(
+                            self._config.get("relevance_min_match_score", 0.45)
+                        )
+                        if has_vector_scores
+                        else 0.0
                     ),
-                    min_vector=float(
-                        self._config.get("relevance_min_vector", 0.30)
+                    min_vector=(
+                        float(self._config.get("relevance_min_vector", 0.30))
+                        if has_vector_scores
+                        else 0.0
                     ),
                     profile_min_match_score=float(
                         self._config.get("profile_min_match_score", 0.20)
@@ -6405,6 +6458,7 @@ class LocalMemoryProvider(MemoryProvider):
                 summary_scores = self._embedding_scores(
                     "summary", query_vector, limit=30
                 )
+                has_summary_scores = bool(summary_scores)
                 sessions = self._sessions.search_summaries_hybrid(
                     question,
                     vector_scores=summary_scores,
@@ -6412,11 +6466,17 @@ class LocalMemoryProvider(MemoryProvider):
                     peer_id=self._peer_id,
                     workspace_id=self._workspace_id,
                     **read_scope,
-                    min_match_score=float(
-                        self._config.get("relevance_min_match_score", 0.45)
+                    min_match_score=(
+                        float(
+                            self._config.get("relevance_min_match_score", 0.45)
+                        )
+                        if has_summary_scores
+                        else 0.0
                     ),
-                    min_vector=float(
-                        self._config.get("relevance_min_vector", 0.30)
+                    min_vector=(
+                        float(self._config.get("relevance_min_vector", 0.30))
+                        if has_summary_scores
+                        else 0.0
                     ),
                     multilingual_fallback=bool(
                         self._config.get("multilingual_fallback", False)
@@ -6514,7 +6574,11 @@ class LocalMemoryProvider(MemoryProvider):
                 started,
                 fact_diag=fact_diag,
                 session_diag=session_diag,
-                mode="hybrid" if query_vector else "lexical",
+                mode=(
+                    "hybrid"
+                    if (fact_scores or summary_scores)
+                    else "lexical"
+                ),
             )
             return _json(
                 {
@@ -6575,7 +6639,9 @@ class LocalMemoryProvider(MemoryProvider):
             sessions=len(sessions),
             profile=bool(representation is not None),
             injected=len(evidence),
-            mode="hybrid" if query_vector else "lexical",
+            mode=(
+                "hybrid" if (fact_scores or summary_scores) else "lexical"
+            ),
         )
         return _json(
             {

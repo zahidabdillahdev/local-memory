@@ -10,7 +10,7 @@ import types
 import unittest
 from pathlib import Path
 
-from core.config import _coerce_config
+from core.config import _coerce_config, _resolve_db_path
 from core.doctor import collect_checks
 from core.hardening import sqlite_readonly_uri
 from core.maintenance import backup_if_due, inspect_backup
@@ -281,6 +281,74 @@ class ToolBooleanArgsTests(unittest.TestCase):
                 self.assertNotIn("evidence", row)
             finally:
                 store.close()
+
+
+class MissingVectorFallbackTests(unittest.TestCase):
+    def _make_provider(self, base: Path):
+        from core.preview import _provider_class
+
+        config = _coerce_config(
+            {
+                "semantic_recall": True,
+                "embedding_provider": "hash",
+                "embedding_dimensions": 64,
+                "auto_scope": False,
+            }
+        )
+        db_path = _resolve_db_path(base, config)
+        store = MemoryStore(db_path)
+        try:
+            store.add_fact(
+                "Kopi strong preference for espresso",
+                category="user_pref",
+                peer_id="local-user",
+            )
+        finally:
+            store.close()
+        return _provider_class().for_preview(
+            home=base, db_path=db_path, config=config, session_id=""
+        )
+
+    def test_prefetch_and_ask_fall_back_without_stored_vectors(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-prev-") as tmp:
+            provider = self._make_provider(Path(tmp))
+            try:
+                provider._sessions.upsert_summary(
+                    "s1",
+                    "Kopi brewing notes for espresso",
+                    title="Kopi session",
+                    peer_id="local-user",
+                    workspace_id="hermes",
+                    scope_id="",
+                )
+                block = provider.prefetch("kopi espresso")
+                self.assertIn("Kopi strong preference for espresso", block)
+                self.assertIn("Kopi session", block)
+
+                facts = provider._ask_retrieve("kopi espresso", 5)[0]
+                self.assertTrue(
+                    any(
+                        "Kopi strong preference for espresso" in str(fact.get("text"))
+                        for fact in facts
+                    )
+                )
+
+                class FakeLlm:
+                    model = "fake"
+
+                    def complete(self, **kwargs):
+                        return types.SimpleNamespace(
+                            text="Jawaban [F1] tentang kopi espresso"
+                        )
+
+                provider._llm = FakeLlm()
+                payload = json.loads(
+                    provider._tool_ask({"question": "kopi espresso"})
+                )
+                self.assertIs(payload.get("ok"), True)
+                self.assertGreaterEqual(int(payload.get("evidence_count") or 0), 1)
+            finally:
+                provider.shutdown()
 
 
 if __name__ == "__main__":

@@ -8,6 +8,9 @@ independent of the package version and is called out explicitly.
 
 ### Fixed
 
+- Prefetch and ask now fall back to lexical thresholds when semantic recall is
+  configured but no stored vectors are available, instead of dropping matching
+  FTS5 candidates.
 - Tool boolean arguments now go through `_coerce_bool`, so `"false"`, `"0"`,
   and `"no"` no longer enable flags such as `hard`, `purge_source`, or
   `allow_scope_move`.
