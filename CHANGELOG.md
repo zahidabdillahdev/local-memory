@@ -8,6 +8,10 @@ independent of the package version and is called out explicitly.
 
 ### Fixed
 
+- Read-only SQLite connections in backups and `doctor` now percent-encode
+  database paths, so paths containing `?`, `#`, `%`, spaces, or non-ASCII
+  characters open the intended database and read-only checks never create
+  stray files.
 - Profile prefetch no longer injects empty section headings. Cleanly shortened
   profile bullets stay visible, explicit loss markers and overlong legacy
   ellipsis lines are still dropped, headings without bullets are removed, and

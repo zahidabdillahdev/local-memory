@@ -100,6 +100,7 @@ try:
         checksum_path_for,
         chmod_private,
         harden_database,
+        sqlite_readonly_uri,
         verify_checksum,
         write_checksum,
     )
@@ -108,6 +109,7 @@ except ImportError:  # direct import from the plugin directory
         checksum_path_for,
         chmod_private,
         harden_database,
+        sqlite_readonly_uri,
         verify_checksum,
         write_checksum,
     )
@@ -247,7 +249,7 @@ def backup_if_due(
         temporary = target.with_name(target.name + ".tmp")
 
         source = sqlite3.connect(
-            f"file:{source_path}?mode=ro", uri=True, timeout=5.0
+            sqlite_readonly_uri(source_path), uri=True, timeout=5.0
         )
         destination = sqlite3.connect(str(temporary), timeout=5.0)
         success = False
@@ -404,7 +406,7 @@ def inspect_backup(
 
     conn: sqlite3.Connection | None = None
     try:
-        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)
+        conn = sqlite3.connect(sqlite_readonly_uri(path), uri=True, timeout=5.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA query_only=ON")
         conn.execute("PRAGMA trusted_schema=OFF")
@@ -559,7 +561,7 @@ def _copy_sqlite(source_path: Path, target_path: Path) -> None:
     success = False
     try:
         source = sqlite3.connect(
-            f"{source_path.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0
+            sqlite_readonly_uri(source_path), uri=True, timeout=5.0
         )
         destination = sqlite3.connect(str(temporary), timeout=5.0)
         source.backup(destination)

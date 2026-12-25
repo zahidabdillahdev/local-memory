@@ -19,7 +19,7 @@ from typing import Any, Iterable, Sequence
 try:  # package import from the provider
     from .embeddings import EMBEDDING_TABLE_SQL, bump_embedding_cache_epoch
     from .graph import SessionGraph
-    from .hardening import harden_database
+    from .hardening import harden_database, sqlite_readonly_uri
     from .retrieval import (
         CANDIDATE_POOL,
         anchor_match_score,
@@ -55,7 +55,7 @@ try:  # package import from the provider
 except ImportError:  # direct import from the plugin directory
     from core.embeddings import EMBEDDING_TABLE_SQL, bump_embedding_cache_epoch
     from core.graph import SessionGraph
-    from core.hardening import harden_database
+    from core.hardening import harden_database, sqlite_readonly_uri
     from core.retrieval import (
         CANDIDATE_POOL,
         anchor_match_score,
@@ -237,10 +237,8 @@ def _open_readonly_connection(db_path: str | Path) -> sqlite3.Connection:
     path = Path(db_path).expanduser()
     if not path.is_absolute():
         path = path.resolve()
-    uri = path.resolve().as_uri()
-    separator = "&" if "?" in uri else "?"
     conn = sqlite3.connect(
-        f"{uri}{separator}mode=ro", uri=True, timeout=2.0
+        sqlite_readonly_uri(path), uri=True, timeout=2.0
     )
     try:
         conn.row_factory = sqlite3.Row
@@ -3398,7 +3396,7 @@ class SessionRecall:
         if marker is not None and not force:
             return {"status": "already_backfilled", "events_inserted": 0, "summaries": 0}
 
-        state = sqlite3.connect(f"file:{state_path}?mode=ro", uri=True)
+        state = sqlite3.connect(sqlite_readonly_uri(state_path), uri=True)
         state.row_factory = sqlite3.Row
         events_inserted = 0
         summaries = 0
