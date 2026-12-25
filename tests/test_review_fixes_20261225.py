@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import argparse
+import contextlib
 import importlib.util
+import io
 import json
 import sys
 import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from core.config import _coerce_config, _resolve_db_path
 from core.doctor import collect_checks
@@ -523,6 +527,38 @@ class PreviewReadOnlyTests(unittest.TestCase):
                 after_direct = store.get_fact(int(fact["id"]))
                 self.assertEqual(int(after_direct.get("recall_count") or 0), 0)
                 self.assertIsNone(after_direct.get("last_recalled_at"))
+            finally:
+                store.close()
+
+    def test_cli_trace_does_not_update_recall_counters(self) -> None:
+        import core.cli as cli
+
+        with tempfile.TemporaryDirectory(prefix="lm-trace-") as tmp:
+            base = Path(tmp)
+            db_path = base / "local_memory.db"
+            store = MemoryStore(db_path)
+            try:
+                fact = store.add_fact(
+                    "Trace read-only fact about coffee",
+                    category="general",
+                    peer_id="local-user",
+                )
+            finally:
+                store.close()
+
+            with mock.patch.object(cli, "_home", return_value=base):
+                parser = argparse.ArgumentParser()
+                cli.register_cli(parser)
+                args = parser.parse_args(["trace", "coffee", "--json"])
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rc = args.func(args)
+            self.assertEqual(rc, 0)
+
+            store = MemoryStore(db_path)
+            try:
+                row = store.get_fact(int(fact["id"]))
+                self.assertEqual(int(row.get("recall_count") or 0), 0)
+                self.assertIsNone(row.get("last_recalled_at"))
             finally:
                 store.close()
 
