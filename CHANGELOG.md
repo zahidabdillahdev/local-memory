@@ -8,6 +8,9 @@ independent of the package version and is called out explicitly.
 
 ### Fixed
 
+- Preview, trace, and explain now use `record_recall=False` on hybrid search,
+  so inspecting results no longer changes `recall_count` or
+  `last_recalled_at`.
 - Session hybrid search now keeps the session vector-rank map when turn hits
   are scored, so vector-only session candidates keep their RRF contribution
   and trace rank.

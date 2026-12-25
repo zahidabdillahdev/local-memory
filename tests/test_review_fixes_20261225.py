@@ -12,6 +12,7 @@ from pathlib import Path
 
 from core.config import _coerce_config, _resolve_db_path
 from core.doctor import collect_checks
+from core.embeddings import EmbeddingIndex, HashEmbeddingProvider
 from core.hardening import sqlite_readonly_uri
 from core.maintenance import backup_if_due, inspect_backup
 from core.sessions import SessionRecall
@@ -458,6 +459,71 @@ class SessionTurnVectorRankTests(unittest.TestCase):
                 )
             finally:
                 recall.close()
+                store.close()
+
+
+class PreviewReadOnlyTests(unittest.TestCase):
+    def test_preview_and_explain_do_not_update_recall_counters(self) -> None:
+        from core.preview import _provider_class
+
+        with tempfile.TemporaryDirectory(prefix="lm-prev-") as tmp:
+            base = Path(tmp)
+            config = _coerce_config(
+                {
+                    "semantic_recall": True,
+                    "embedding_provider": "hash",
+                    "embedding_dimensions": 64,
+                    "auto_scope": False,
+                }
+            )
+            db_path = _resolve_db_path(base, config)
+            store = MemoryStore(db_path)
+            embedder = HashEmbeddingProvider(64)
+            index = EmbeddingIndex(db_path, embedder)
+            try:
+                fact = store.add_fact(
+                    "Kopi strong preference for espresso",
+                    category="user_pref",
+                    peer_id="local-user",
+                )
+                index.upsert(
+                    "fact",
+                    int(fact["id"]),
+                    embedder.embed_one(str(fact["text"])),
+                )
+            finally:
+                index.close()
+                store.close()
+
+            provider = _provider_class().for_preview(
+                home=base, db_path=db_path, config=config, session_id=""
+            )
+            try:
+                payload = provider.preview_context("kopi espresso")
+                self.assertIs(payload.get("empty"), False)
+                self.assertIn(
+                    "Kopi strong preference for espresso",
+                    str(payload.get("block") or ""),
+                )
+                provider.explain_query("kopi espresso")
+            finally:
+                provider.shutdown()
+
+            store = MemoryStore(db_path)
+            try:
+                after = store.get_fact(int(fact["id"]))
+                self.assertEqual(int(after.get("recall_count") or 0), 0)
+                self.assertIsNone(after.get("last_recalled_at"))
+                rows = store.search_hybrid(
+                    "kopi espresso",
+                    vector_scores={str(fact["id"]): 0.99},
+                    record_recall=False,
+                )
+                self.assertEqual(len(rows), 1)
+                after_direct = store.get_fact(int(fact["id"]))
+                self.assertEqual(int(after_direct.get("recall_count") or 0), 0)
+                self.assertIsNone(after_direct.get("last_recalled_at"))
+            finally:
                 store.close()
 
 

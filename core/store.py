@@ -3078,6 +3078,7 @@ class MemoryStore:
         scope_ids: Sequence[str] | None = None,
         all_scopes: bool = False,
         include_superseded: bool = False,
+        record_recall: bool = True,
         weights: dict[str, float] | None = None,
         min_trust: float = 0.0,
         profile_intent: bool = False,
@@ -3932,7 +3933,7 @@ class MemoryStore:
                     temporal_match=temporal_match,
                 )
                 row["evidence"] = evidence
-        if selected:
+        if selected and record_recall:
             ids = [int(row["id"]) for row in selected]
             placeholders = ",".join("?" for _ in ids)
             now_text = utc_now()
