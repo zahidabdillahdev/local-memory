@@ -8,6 +8,9 @@ independent of the package version and is called out explicitly.
 
 ### Fixed
 
+- Tool boolean arguments now go through `_coerce_bool`, so `"false"`, `"0"`,
+  and `"no"` no longer enable flags such as `hard`, `purge_source`, or
+  `allow_scope_move`.
 - Read-only SQLite connections in backups and `doctor` now percent-encode
   database paths, so paths containing `?`, `#`, `%`, spaces, or non-ASCII
   characters open the intended database and read-only checks never create

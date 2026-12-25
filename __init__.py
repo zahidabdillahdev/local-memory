@@ -260,6 +260,12 @@ def _error_meta(
     return _json(payload)
 
 
+def _arg_bool(args: dict[str, Any] | None, key: str, default: bool = False) -> bool:
+    """Read a JSON tool flag without treating strings like ``"false"`` as true."""
+
+    return _coerce_bool((args or {}).get(key), default)
+
+
 _NOISE_TURN_RE = re.compile(
     r"^\s*(?:"
     r"\[\s*(?:heartbeat|gateway(?:\s+notification)?|scheduled\s+heartbeat|"
@@ -1271,7 +1277,7 @@ class LocalMemoryProvider(MemoryProvider):
             return self._read_scope_kwargs()
         explicit = args.get("scope_id") if "scope_id" in args else None
         return self._read_scope_kwargs(
-            all_scopes=bool(args.get("all_scopes", False)),
+            all_scopes=_arg_bool(args, "all_scopes"),
             explicit_scope=str(explicit) if explicit is not None else None,
         )
 
@@ -5233,7 +5239,7 @@ class LocalMemoryProvider(MemoryProvider):
                 session_id=str(getattr(self, "_session_id", "") or ""),
                 supersedes_id=supersedes_id,
                 reference_time=str(args.get("reference_time") or ""),
-                conflict_enabled=not bool(args.get("outcome_status")),
+                conflict_enabled=not str(args.get("outcome_status") or ""),
                 outcome_status=str(args.get("outcome_status") or ""),
                 evidence_exit_code=args.get("evidence_exit_code"),
                 evidence_summary=str(args.get("evidence_summary") or ""),
@@ -5391,7 +5397,7 @@ class LocalMemoryProvider(MemoryProvider):
             if (
                 scope_move_requested
                 and target_scope == ""
-                and not bool(args.get("allow_scope_move", False))
+                and not _arg_bool(args, "allow_scope_move")
             ):
                 return _error_meta(
                     "scope_id="" targets Global and would move this fact "
@@ -5488,7 +5494,7 @@ class LocalMemoryProvider(MemoryProvider):
         except (TypeError, ValueError):
             related_limit = 0
         related_limit = max(0, min(5, related_limit))
-        diagnostics = bool(args.get("diagnostics", False))
+        diagnostics = _arg_bool(args, "diagnostics")
         raw_token_budget = args.get("token_budget")
         token_budget: int | None = None
         if raw_token_budget not in (None, ""):
@@ -5503,7 +5509,7 @@ class LocalMemoryProvider(MemoryProvider):
                 )
         category = args.get("category") or None
         read_scope = self._read_scope_kwargs(
-            all_scopes=bool(args.get("all_scopes", False)),
+            all_scopes=_arg_bool(args, "all_scopes"),
             explicit_scope=args.get("scope_id") if "scope_id" in args else None,
         )
         try:
@@ -5520,7 +5526,7 @@ class LocalMemoryProvider(MemoryProvider):
                 field="as_of",
                 hint="Use an ISO-8601 date such as '2025-12-31' or a full timestamp.",
             )
-        historical = bool(args.get("historical", False)) or bool(as_of) or bool(
+        historical = _arg_bool(args, "historical") or bool(as_of) or bool(
             float(self._config.get("temporal_arm_weight", 0.0) or 0.0) > 0.0
             and classify_temporal_intent(query).historical
         )
@@ -5667,7 +5673,7 @@ class LocalMemoryProvider(MemoryProvider):
             limit = 8
         max_chars = clamp_event_chars(args.get("max_chars", 500))
         read_scope = self._read_scope_kwargs(
-            all_scopes=bool(args.get("all_scopes", False)),
+            all_scopes=_arg_bool(args, "all_scopes"),
             explicit_scope=args.get("scope_id") if "scope_id" in args else None,
         )
         rows = self._sessions.search_events(
@@ -5708,7 +5714,7 @@ class LocalMemoryProvider(MemoryProvider):
         started = time.perf_counter()
         diag: dict[str, Any] = {}
         read_scope = self._read_scope_kwargs(
-            all_scopes=bool(args.get("all_scopes", False)),
+            all_scopes=_arg_bool(args, "all_scopes"),
             explicit_scope=args.get("scope_id") if "scope_id" in args else None,
         )
         query_vector = self._embed_query(query) if self._can_embed() else []
@@ -5917,7 +5923,7 @@ class LocalMemoryProvider(MemoryProvider):
                 explicit_scope=str(explicit) if explicit is not None else None
             )
         if "all_scopes" in args and args.get("all_scopes") is not None:
-            if bool(args.get("all_scopes")):
+            if _arg_bool(args, "all_scopes"):
                 return {"all_scopes": True}
         if "scope_id" in args and args.get("scope_id") is not None:
             return {
@@ -6588,7 +6594,7 @@ class LocalMemoryProvider(MemoryProvider):
         except (TypeError, ValueError):
             limit = 20
         read_scope = self._read_scope_kwargs(
-            all_scopes=bool(args.get("all_scopes", False)),
+            all_scopes=_arg_bool(args, "all_scopes"),
             explicit_scope=args.get("scope_id") if "scope_id" in args else None,
         )
         rows = self._store.list_observations(
@@ -6658,7 +6664,7 @@ class LocalMemoryProvider(MemoryProvider):
     def _tool_approve(self, args: dict[str, Any]) -> str:
         if not self._store or self._resolver is None:
             return _error("local memory is not initialized")
-        if bool(args.get("all", False)):
+        if _arg_bool(args, "all"):
             try:
                 minimum = max(0.0, min(1.0, float(args.get("min_confidence", 0.0))))
             except (TypeError, ValueError):
@@ -6697,7 +6703,7 @@ class LocalMemoryProvider(MemoryProvider):
     def _tool_reject(self, args: dict[str, Any]) -> str:
         if not self._store:
             return _error("local memory is not initialized")
-        if bool(args.get("all", False)):
+        if _arg_bool(args, "all"):
             scope_kwargs = self._mutation_scope_kwargs(args)
             rejected = 0
             for rows in self._candidate_observation_batches(scope_kwargs):
@@ -6758,7 +6764,7 @@ class LocalMemoryProvider(MemoryProvider):
             peer_id=self._peer_id,
             workspace_id=self._workspace_id,
             scope_id=self._write_scope("general"),
-            dry_run=bool(args.get("dry_run", False)),
+            dry_run=_arg_bool(args, "dry_run"),
             embed_fact=self._embed_fact,
             duplicate_check=self._find_duplicate_fact,
             evolution_config=self._config,
@@ -6803,8 +6809,8 @@ class LocalMemoryProvider(MemoryProvider):
             session_id=str(args.get("session") or ""),
             since=str(args.get("since") or ""),
             budget=int(args.get("budget", 5) or 5),
-            auto_accept=bool(args.get("auto_accept", False)),
-            dry_run=bool(args.get("dry_run", False)),
+            auto_accept=_arg_bool(args, "auto_accept"),
+            dry_run=_arg_bool(args, "dry_run"),
             peer_id=self._peer_id,
             workspace_id=self._workspace_id,
             scope_id=self._event_scope(),
@@ -6834,7 +6840,7 @@ class LocalMemoryProvider(MemoryProvider):
             peer_id=self._peer_id,
             workspace_id=self._workspace_id,
             scope_id=self._event_scope(),
-            dry_run=bool(args.get("dry_run", False)),
+            dry_run=_arg_bool(args, "dry_run"),
         )
         record_stage(
             self._store,
@@ -6886,7 +6892,7 @@ class LocalMemoryProvider(MemoryProvider):
         if target not in {"all", "facts", "summaries"}:
             return _error("target must be all, facts, or summaries")
         cleared = 0
-        if bool(args.get("force", False)):
+        if _arg_bool(args, "force"):
             owner_type = {"facts": "fact", "summaries": "summary"}.get(target)
             cleared = self._embedding_index.clear(owner_type=owner_type)
         result = self._embedding_index.backfill(
@@ -6908,8 +6914,8 @@ class LocalMemoryProvider(MemoryProvider):
                     "do not pass a guess or a text label."
                 ),
             )
-        hard = bool(args.get("hard", False))
-        purge_source = bool(args.get("purge_source", False))
+        hard = _arg_bool(args, "hard")
+        purge_source = _arg_bool(args, "purge_source")
         if purge_source and not hard:
             return _error_meta(
                 "purge_source requires hard=true",
@@ -7025,7 +7031,7 @@ class LocalMemoryProvider(MemoryProvider):
         session_id = str(args.get("session_id") or "").strip()
         if not session_id:
             return _error("session_id is required")
-        include_facts = bool(args.get("include_facts", False))
+        include_facts = _arg_bool(args, "include_facts")
         try:
             result = self._sessions.purge_session(
                 session_id,
@@ -7045,7 +7051,7 @@ class LocalMemoryProvider(MemoryProvider):
             limit = 20
         category = args.get("category") or None
         read_scope = self._read_scope_kwargs(
-            all_scopes=bool(args.get("all_scopes", False)),
+            all_scopes=_arg_bool(args, "all_scopes"),
             explicit_scope=args.get("scope_id") if "scope_id" in args else None,
         )
         rows = self._store.list_facts(  # type: ignore[union-attr]

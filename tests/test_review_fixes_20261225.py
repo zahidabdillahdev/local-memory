@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import importlib.util
+import json
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -101,6 +105,182 @@ class SqliteReadonlyUriTests(unittest.TestCase):
                 ],
                 [],
             )
+
+
+def _load_provider_module():
+    if "agent.memory_provider" not in sys.modules:
+        agent = types.ModuleType("agent")
+        memory_provider = types.ModuleType("agent.memory_provider")
+
+        class MemoryProvider:
+            pre_compress_checkpoint_api_version = 1
+
+        class RecallStatus:
+            def __init__(self, label: str, count: int) -> None:
+                self.label = label
+                self.count = count
+
+        memory_provider.MemoryProvider = MemoryProvider
+        memory_provider.RecallStatus = RecallStatus
+        memory_provider.is_trivial_prompt = lambda text: not str(text or "").strip()
+        sys.modules["agent"] = agent
+        sys.modules["agent.memory_provider"] = memory_provider
+
+    name = "local_memory_review_fixes_provider"
+    if name in sys.modules:
+        return sys.modules[name]
+    path = Path(__file__).resolve().parents[1] / "__init__.py"
+    spec = importlib.util.spec_from_file_location(
+        name,
+        path,
+        submodule_search_locations=[str(path.parent)],
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _make_provider(store: MemoryStore, *, scope_id: str = ""):
+    module = _load_provider_module()
+    provider = object.__new__(module.LocalMemoryProvider)
+    provider._store = store
+    provider._peer_id = "local-user"
+    provider._workspace_id = "hermes"
+    provider._scope_id = scope_id
+    provider._active_scope = scope_id
+    provider._scope_auto_resolved = False
+    provider._config = dict(module.DEFAULT_CONFIG)
+    provider._session_id = "review-fix-test"
+    provider._embedding_index = None
+    provider._embedder = None
+    provider._llm = None
+    return provider
+
+
+class ToolBooleanArgsTests(unittest.TestCase):
+    def test_false_strings_do_not_hard_delete(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-bool-") as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            provider = _make_provider(store)
+            try:
+                for raw in ("false", "0", "no", "False", " off "):
+                    with self.subTest(raw=raw):
+                        fact = store.add_fact(
+                            f"Soft forget candidate {raw}", category="general"
+                        )
+                        payload = json.loads(
+                            provider._tool_forget(
+                                {"fact_id": int(fact["id"]), "hard": raw}
+                            )
+                        )
+                        self.assertEqual(payload.get("status"), "forgotten")
+                        self.assertIsNotNone(
+                            store.get_fact_any_state(int(fact["id"]))
+                        )
+                        self.assertIsNone(store.get_fact(int(fact["id"])))
+            finally:
+                store.close()
+
+    def test_true_strings_still_hard_delete(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-bool-") as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            provider = _make_provider(store)
+            try:
+                for raw in ("true", "1", "yes"):
+                    with self.subTest(raw=raw):
+                        fact = store.add_fact(
+                            f"Hard forget candidate {raw}", category="general"
+                        )
+                        payload = json.loads(
+                            provider._tool_forget(
+                                {"fact_id": int(fact["id"]), "hard": raw}
+                            )
+                        )
+                        self.assertEqual(payload.get("status"), "hard_deleted")
+                        self.assertIsNone(
+                            store.get_fact_any_state(int(fact["id"]))
+                        )
+            finally:
+                store.close()
+
+    def test_scope_move_requires_consent_for_false_strings(self) -> None:
+        scope = "git:demo-12345678"
+        with tempfile.TemporaryDirectory(prefix="lm-bool-") as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            provider = _make_provider(store, scope_id=scope)
+            try:
+                for raw in ("false", "0", "no"):
+                    with self.subTest(raw=raw):
+                        fact = store.add_fact(
+                            f"Scoped update candidate {raw}",
+                            category="project",
+                            scope_id=scope,
+                        )
+                        payload = json.loads(
+                            provider._tool_update(
+                                {
+                                    "fact_id": int(fact["id"]),
+                                    "text": f"Updated scoped fact {raw}",
+                                    "scope_id": "",
+                                    "allow_scope_move": raw,
+                                }
+                            )
+                        )
+                        self.assertIs(payload.get("ok"), False)
+                        self.assertEqual(
+                            payload.get("error_code"),
+                            "SCOPE_MOVE_REQUIRES_CONSENT",
+                        )
+                        self.assertIsNotNone(store.get_fact(int(fact["id"])))
+            finally:
+                store.close()
+
+    def test_scope_move_true_string_allows_move(self) -> None:
+        scope = "git:demo-12345678"
+        with tempfile.TemporaryDirectory(prefix="lm-bool-") as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            provider = _make_provider(store, scope_id=scope)
+            try:
+                fact = store.add_fact(
+                    "Scoped update true candidate",
+                    category="project",
+                    scope_id=scope,
+                )
+                payload = json.loads(
+                    provider._tool_update(
+                        {
+                            "fact_id": int(fact["id"]),
+                            "text": "Updated scoped fact true",
+                            "scope_id": "",
+                            "allow_scope_move": "true",
+                        }
+                    )
+                )
+                self.assertIs(payload.get("ok"), True)
+                new_fact = store.get_fact(int(payload["new_fact_id"]))
+                self.assertEqual(new_fact.get("scope_id"), "")
+            finally:
+                store.close()
+
+    def test_diagnostics_false_string_does_not_attach_signals(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-bool-") as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            provider = _make_provider(store)
+            try:
+                store.add_fact("Boolean diagnostics candidate", category="general")
+                payload = json.loads(
+                    provider._tool_search(
+                        {"query": "boolean diagnostics", "diagnostics": "false"}
+                    )
+                )
+                self.assertEqual(payload.get("count"), 1)
+                row = payload["results"][0]
+                self.assertNotIn("signals", row)
+                self.assertNotIn("evidence", row)
+            finally:
+                store.close()
 
 
 if __name__ == "__main__":
