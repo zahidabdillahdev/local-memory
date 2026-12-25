@@ -137,7 +137,11 @@ def transcript_for_llm(
     clean = clean_messages(messages)
     if not clean:
         return ""
-    selected = clean[:2] + clean[-24:]
+    if len(clean) <= 24:
+        selected = clean
+    else:
+        head_count = min(2, len(clean) - 24)
+        selected = clean[:head_count] + clean[-24:]
     rendered = [f"{m['role'].upper()}: {m['content']}" for m in selected]
     text = "\n\n".join(rendered)
     if len(text) <= max_chars:

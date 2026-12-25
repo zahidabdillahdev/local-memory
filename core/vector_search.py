@@ -734,7 +734,7 @@ def build_vector_matrix(
             continue
         try:
             fmt = vector_blob_format(blob)
-            if fmt == VECTOR_FORMAT_FLOAT32:
+            if fmt == VECTOR_FORMAT_FLOAT32 and not is_container_vector_blob(blob):
                 values = numpy.frombuffer(blob, dtype=numpy.float32)
             else:
                 values = decode_vector_array(blob, expected_dim)

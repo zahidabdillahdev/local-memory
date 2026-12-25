@@ -98,8 +98,10 @@ CONFIG_SCHEMA = ProviderConfigSchema(
             kind=KIND_BOOL,
             default="false",
             description=(
-                "Adds local_memory_explain and local_memory_improve to the "
-                "agent tool list. Default keeps the 7-tool surface."
+                "Adds local_memory_explain, local_memory_health, "
+                "local_memory_review, local_memory_feedback, and "
+                "local_memory_improve to the agent tool list. Default keeps "
+                "the 7-tool surface."
             ),
             group="Operator",
         ),

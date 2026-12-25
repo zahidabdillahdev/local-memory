@@ -340,11 +340,13 @@ hermes local-memory doctor --fix                      # permissions/checksums on
 hermes local-memory doctor --fix-orphans              # explicit orphan event_chunks repair
 ```
 
-With `expose_operator_tools: true`, the agent can call read-only
-`local_memory_health` and `local_memory_review` (`action=list`, with `limit` up
-to 5000, or dry-run `action=revalidate`, which classifies all pending
-observations including unannotated ones); neither exposes approve, reject,
-merge, or apply.
+With `expose_operator_tools: true`, the agent can call the read-only operator
+tools `local_memory_explain`, `local_memory_health`, and `local_memory_review`
+(`action=list`, with `limit` up to 5000, or dry-run `action=revalidate`, which
+classifies all pending observations including unannotated ones; `review`
+exposes no approve, reject, merge, or apply). The same opt-in also adds
+`local_memory_feedback` (writes stored retrieval feedback) and
+`local_memory_improve` (can write because its `dry_run` defaults to `false`).
 
 Full docs: `README.md`, `docs/OPERATIONS.md`, `docs/RECIPES.md`,
 `docs/configuration.md`, `docs/COMPATIBILITY.md`, `SECURITY.md`. Repository

@@ -2577,14 +2577,14 @@ class LocalMemoryProvider(MemoryProvider):
         except ValueError:
             return ""
 
-    def _embed_query(self, query: str) -> list[float]:
+    def _embed_query_with_fallback(self, query: str) -> tuple[list[float], str]:
         if not self._can_embed():
-            return []
+            return [], ""
         if self._embedding_circuit_open():
-            return []
+            return [], ""
         safe_query = self._safe_embedding_text(query, field="query")
         if not safe_query:
-            return []
+            return [], ""
         timeout = float(self._config.get("embedding_prefetch_timeout", 5.0))
         try:
             embed_query = getattr(self._embedder, "embed_query", None)
@@ -2594,7 +2594,7 @@ class LocalMemoryProvider(MemoryProvider):
                 else self._embedder.embed_one(safe_query, timeout=timeout)  # type: ignore[union-attr]
             )
             self._record_embedding_success()
-            return vector
+            return vector, ""
         except EmbeddingTimeoutError as exc:
             # A deadline/contention timeout is not a provider fault: fall
             # back to lexical recall without tripping the circuit breaker.
@@ -2602,11 +2602,14 @@ class LocalMemoryProvider(MemoryProvider):
                 "local-memory: interactive embedding timed out; using lexical recall: %s",
                 exc,
             )
-            return []
+            return [], "fts_fallback_timeout"
         except Exception as exc:
             logger.debug("local-memory: query embedding failed: %s", exc)
             self._record_embedding_failure(exc)
-            return []
+            return [], "fts_fallback_error"
+
+    def _embed_query(self, query: str) -> list[float]:
+        return self._embed_query_with_fallback(query)[0]
 
     def _embedding_scores(
         self,
@@ -2907,23 +2910,20 @@ class LocalMemoryProvider(MemoryProvider):
             if belief_as_of
             else ""
         )
-        query_vector = self._embed_query(normalized)
+        query_vector, embed_fallback = self._embed_query_with_fallback(normalized)
         embedding_status = self._embedding_status()
         try:
             from .core.doctor import embedding_fallback_reason
         except ImportError:
             from core.doctor import embedding_fallback_reason
         fallback = ""
-        if query_vector is None:
-            if embedding_status == "ready":
-                last_error = str(self._embedding_last_error or "").lower()
-                fallback = (
-                    "fts_fallback_timeout"
-                    if "deadline" in last_error or "timed out" in last_error
-                    else "fts_fallback_error"
-                )
+        if not query_vector:
+            if embed_fallback:
+                fallback = embed_fallback
             elif embedding_status == "fts_only":
                 fallback = "fts_only"
+            elif embedding_status == "ready":
+                fallback = "fts_fallback_error"
             else:
                 fallback = embedding_fallback_reason(embedding_status)
         weights = {
@@ -5082,7 +5082,7 @@ class LocalMemoryProvider(MemoryProvider):
             if tool_name == "local_memory_stats":
                 return self._tool_stats()
             if tool_name == "local_memory_explain":
-                return _json(self.explain_query(**{
+                result = self.explain_query(**{
                     "query": str(args.get("query") or ""),
                     "scope_id": str(args.get("scope_id") or ""),
                     "as_of": str(args.get("as_of") or ""),
@@ -5093,7 +5093,13 @@ class LocalMemoryProvider(MemoryProvider):
                         if args.get("fact_id") not in (None, "")
                         else None
                     ),
-                }))
+                })
+                return _json(
+                    {
+                        "untrusted_notice": UNTRUSTED_HEADER,
+                        **result,
+                    }
+                )
             if tool_name == "local_memory_improve":
                 return self._tool_improve(args or {})
             if tool_name == "local_memory_reindex":
@@ -5244,6 +5250,7 @@ class LocalMemoryProvider(MemoryProvider):
                 return _json(
                     {
                         "ok": True,
+                        "untrusted_notice": UNTRUSTED_HEADER,
                         "status": "duplicate",
                         "id": duplicate_id,
                         "text": text,
@@ -5302,7 +5309,9 @@ class LocalMemoryProvider(MemoryProvider):
             return _error(str(exc))
         if result.get("status") not in {"pending_conflict", "quarantined"}:
             self._refresh_representation()
-        return _json({"ok": True, **result})
+        return _json(
+            {"ok": True, "untrusted_notice": UNTRUSTED_HEADER, **result}
+        )
 
     def _tool_record_outcome(self, args: dict[str, Any]) -> str:
         text = normalize_text(args.get("text"))
@@ -5350,7 +5359,9 @@ class LocalMemoryProvider(MemoryProvider):
         )
         if result.get("status") not in {"pending_conflict", "quarantined"}:
             self._refresh_representation()
-        return _json({"ok": True, **result})
+        return _json(
+            {"ok": True, "untrusted_notice": UNTRUSTED_HEADER, **result}
+        )
 
     def _tool_update(self, args: dict[str, Any]) -> str:
         self._turn_memory_written = True
@@ -5504,6 +5515,7 @@ class LocalMemoryProvider(MemoryProvider):
                 "old_fact_id": fact_id,
                 "new_fact_id": result.get("id"),
                 "text": text,
+                "untrusted_notice": UNTRUSTED_HEADER,
             }
         )
 
@@ -5941,7 +5953,9 @@ class LocalMemoryProvider(MemoryProvider):
                 self._config.get("embedding_prefetch_timeout", 5.0)
             )
             stats["plugin_version"] = _PLUGIN_VERSION
-        return _json({"ok": True, **stats})
+        return _json(
+            {"ok": True, "untrusted_notice": UNTRUSTED_HEADER, **stats}
+        )
 
     def _agent_scope_kwargs(
         self,
@@ -6026,6 +6040,7 @@ class LocalMemoryProvider(MemoryProvider):
         return _json(
             {
                 "ok": True,
+                "untrusted_notice": UNTRUSTED_HEADER,
                 "read_only": True,
                 "embedding_status": embedding_status,
                 "db": overview.get("db") or {},
@@ -6070,6 +6085,7 @@ class LocalMemoryProvider(MemoryProvider):
             return _json(
                 {
                     "ok": bool(report.get("ok", True)),
+                    "untrusted_notice": UNTRUSTED_HEADER,
                     "action": "revalidate",
                     "read_only": True,
                     "dry_run": True,
@@ -6117,6 +6133,7 @@ class LocalMemoryProvider(MemoryProvider):
         return _json(
             {
                 "ok": True,
+                "untrusted_notice": UNTRUSTED_HEADER,
                 "action": "list",
                 "read_only": True,
                 **queue,
@@ -6137,7 +6154,14 @@ class LocalMemoryProvider(MemoryProvider):
             workspace_id=self._workspace_id,
             **self._agent_scope_kwargs(args),
         )
-        return _json({"ok": True, "count": len(rows), "results": rows})
+        return _json(
+            {
+                "ok": True,
+                "untrusted_notice": UNTRUSTED_HEADER,
+                "count": len(rows),
+                "results": rows,
+            }
+        )
 
     def _rewrite_query(self, question: str) -> str:
         if not question:
@@ -6585,6 +6609,7 @@ class LocalMemoryProvider(MemoryProvider):
             return _json(
                 {
                     "ok": True,
+                    "untrusted_notice": UNTRUSTED_HEADER,
                     "answer": "Tidak ada memory yang cukup untuk menjawab pertanyaan itu.",
                     "citations": [],
                     "evidence_count": 0,
@@ -6648,6 +6673,7 @@ class LocalMemoryProvider(MemoryProvider):
         return _json(
             {
                 "ok": True,
+                "untrusted_notice": UNTRUSTED_HEADER,
                 "answer": answer,
                 "citations": citations,
                 "evidence_count": len(evidence),
@@ -6672,7 +6698,14 @@ class LocalMemoryProvider(MemoryProvider):
             workspace_id=self._workspace_id,
             **read_scope,
         )
-        return _json({"ok": True, "count": len(rows), "results": rows})
+        return _json(
+            {
+                "ok": True,
+                "untrusted_notice": UNTRUSTED_HEADER,
+                "count": len(rows),
+                "results": rows,
+            }
+        )
 
     def _approve_one(
         self,
@@ -6749,6 +6782,7 @@ class LocalMemoryProvider(MemoryProvider):
             return _json(
                 {
                     "ok": True,
+                    "untrusted_notice": UNTRUSTED_HEADER,
                     "approved": sum(
                         1 for item in results if item.get("status") in {"created", "duplicate", "superseded"}
                     ),
@@ -6762,6 +6796,7 @@ class LocalMemoryProvider(MemoryProvider):
         return _json(
             {
                 "ok": True,
+                "untrusted_notice": UNTRUSTED_HEADER,
                 **self._approve_one(
                     observation_id, self._mutation_scope_kwargs(args)
                 ),
@@ -6837,7 +6872,9 @@ class LocalMemoryProvider(MemoryProvider):
             duplicate_check=self._find_duplicate_fact,
             evolution_config=self._config,
         )
-        return _json({"ok": True, **result})
+        return _json(
+            {"ok": True, "untrusted_notice": UNTRUSTED_HEADER, **result}
+        )
 
     def _tool_feedback(self, args: dict[str, Any]) -> str:
         """Persist operator/agent retrieval feedback for one fact."""
@@ -6886,13 +6923,14 @@ class LocalMemoryProvider(MemoryProvider):
             all_scopes=bool(read_scope.get("all_scopes", False)),
             isolated_scope=str(getattr(self, "_isolated_scope", "") or ""),
         )
+        result = Distiller(
+            self._store,
+            self._sessions,
+            llm=self._llm,
+            config=self._config,
+        ).run(options)
         return _json(
-            Distiller(
-                self._store,
-                self._sessions,
-                llm=self._llm,
-                config=self._config,
-            ).run(options)
+            {"untrusted_notice": UNTRUSTED_HEADER, **result}
         )
 
     def _tool_consolidate(self, args: dict[str, Any]) -> str:
@@ -6916,7 +6954,9 @@ class LocalMemoryProvider(MemoryProvider):
                 result, (time.perf_counter() - started) * 1000.0
             ),
         )
-        return _json({"ok": True, **result})
+        return _json(
+            {"ok": True, "untrusted_notice": UNTRUSTED_HEADER, **result}
+        )
 
     def _tool_profile(self) -> str:
         if not self._store:
@@ -6945,10 +6985,17 @@ class LocalMemoryProvider(MemoryProvider):
                 return _json(
                     {
                         "ok": True,
+                        "untrusted_notice": UNTRUSTED_HEADER,
                         "representation": result.get("representation", ""),
                     }
                 )
-        return _json({"ok": True, "representation": representation})
+        return _json(
+            {
+                "ok": True,
+                "untrusted_notice": UNTRUSTED_HEADER,
+                "representation": representation,
+            }
+        )
 
     def _tool_reindex(self, args: dict[str, Any]) -> str:
         if self._embedding_index is None or self._embedder is None:
@@ -7053,7 +7100,13 @@ class LocalMemoryProvider(MemoryProvider):
             self._refresh_representation()
         # Keep status/id/text as the first visible fields for tool-result cards;
         # ``ok`` stays present for backward compatibility but moves last.
-        return _json({**result, "ok": True})
+        return _json(
+            {
+                **result,
+                "ok": True,
+                "untrusted_notice": UNTRUSTED_HEADER,
+            }
+        )
 
     def _tool_restore(self, args: dict[str, Any]) -> str:
         try:
@@ -7069,7 +7122,13 @@ class LocalMemoryProvider(MemoryProvider):
         )
         if str(result.get("status") or "") == "restored":
             self._refresh_representation()
-        return _json({"ok": True, **result})
+        return _json(
+            {
+                **result,
+                "ok": True,
+                "untrusted_notice": UNTRUSTED_HEADER,
+            }
+        )
 
     def _tool_inspect_fact(self, args: dict[str, Any]) -> str:
         try:
@@ -7091,7 +7150,13 @@ class LocalMemoryProvider(MemoryProvider):
         )
         if not lineage.get("fact"):
             return _error(f"fact {fact_id} was not found")
-        return _json({"ok": True, **lineage})
+        return _json(
+            {
+                "ok": True,
+                "untrusted_notice": UNTRUSTED_HEADER,
+                **lineage,
+            }
+        )
 
     def _tool_purge_session(self, args: dict[str, Any]) -> str:
         if self._sessions is None:
