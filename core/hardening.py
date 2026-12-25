@@ -80,6 +80,15 @@ def checksum_path_for(path: str | Path) -> Path:
 
     return Path(f"{Path(path)}{CHECKSUM_SUFFIX}")
 
+
+def sqlite_readonly_uri(path: str | Path) -> str:
+    """Return a percent-encoded SQLite URI that opens *path* read-only."""
+
+    uri = Path(path).expanduser().resolve().as_uri()
+    separator = "&" if "?" in uri else "?"
+    return f"{uri}{separator}mode=ro"
+
+
 def write_checksum(path: str | Path) -> tuple[str, Path]:
     """Write a ``sha256sum``-compatible sidecar and return digest and path."""
 

@@ -74,11 +74,13 @@ class TurnFusionTests(unittest.TestCase):
             turn_embedding_model="test",
         )
         self.assertTrue(rows)
-        self.assertEqual(rows[0]["session_id"], "s-rescued")
-        self.assertTrue(rows[0]["rescued_by_turn"])
-        self.assertIsNotNone(rows[0]["best_turn_chunk"])
-        self.assertIn("ZephyrDB 2.4", rows[0]["best_turn_chunk"]["content"])
-        self.assertEqual(rows[0]["turn_hits"], 1)
+        by_id = {row["session_id"]: row for row in rows}
+        self.assertEqual(set(by_id), {"s-rescued", "s-neighbor"})
+        rescued = by_id["s-rescued"]
+        self.assertTrue(rescued["rescued_by_turn"])
+        self.assertIsNotNone(rescued["best_turn_chunk"])
+        self.assertIn("ZephyrDB 2.4", rescued["best_turn_chunk"]["content"])
+        self.assertEqual(rescued["turn_hits"], 1)
 
     def test_maxp_corroboration_and_no_penalty_fallback(self) -> None:
         self.store.archive_turn(

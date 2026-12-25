@@ -30,6 +30,7 @@ try:
         checksum_path_for,
         chmod_private,
         sha256_file,
+        sqlite_readonly_uri,
         verify_checksum,
     )
     from .maintenance import resolve_backup_dir
@@ -39,6 +40,7 @@ except ImportError:  # direct import from the plugin directory
         checksum_path_for,
         chmod_private,
         sha256_file,
+        sqlite_readonly_uri,
         verify_checksum,
     )
     from core.maintenance import resolve_backup_dir
@@ -543,7 +545,7 @@ def _retention_check(db_path: Path, config: dict[str, Any]) -> Check:
     if db_path.is_file():
         try:
             connection = sqlite3.connect(
-                f"file:{db_path}?mode=ro", uri=True, timeout=2.0
+                sqlite_readonly_uri(db_path), uri=True, timeout=2.0
             )
             try:
                 row = connection.execute("SELECT COUNT(*) FROM events").fetchone()
@@ -617,7 +619,7 @@ def _events_retention_check(db_path: Path, config: dict[str, Any]) -> Check:
     error = ""
     if db_path.is_file():
         try:
-            uri = db_path.resolve().as_uri() + "?mode=ro"
+            uri = sqlite_readonly_uri(db_path)
             connection = sqlite3.connect(uri, uri=True, timeout=2.0)
             try:
                 connection.execute("PRAGMA query_only=ON")
@@ -817,7 +819,7 @@ def _embedding_index_state(
     if not path.is_file():
         return {}
     try:
-        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
+        connection = sqlite3.connect(sqlite_readonly_uri(path), uri=True, timeout=2.0)
         connection.row_factory = sqlite3.Row
         try:
             try:
@@ -1595,7 +1597,7 @@ def _db_checks(
     checks: list[Check] = []
     try:
         connection = sqlite3.connect(
-            f"file:{db_path}?mode=ro", uri=True, timeout=2.0
+            sqlite_readonly_uri(db_path), uri=True, timeout=2.0
         )
         try:
             connection.execute("PRAGMA query_only=ON")
@@ -2023,7 +2025,7 @@ def _sqlite_backup_status(path: Path) -> tuple[bool, str]:
 
     try:
         connection = sqlite3.connect(
-            f"file:{path}?mode=ro", uri=True, timeout=2.0
+            sqlite_readonly_uri(path), uri=True, timeout=2.0
         )
         try:
             connection.execute("PRAGMA query_only=ON")
@@ -2204,7 +2206,7 @@ def _pipeline_check(db_path: Path) -> Check:
             details={},
         )
     try:
-        connection = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+        connection = sqlite3.connect(sqlite_readonly_uri(db_path), uri=True, timeout=2.0)
         connection.row_factory = sqlite3.Row
         try:
             tables = {
@@ -2448,7 +2450,7 @@ def _orphan_chunk_count(db_path: str | Path) -> int:
         return 0
     try:
         connection = sqlite3.connect(
-            f"file:{path}?mode=ro", uri=True, timeout=2.0
+            sqlite_readonly_uri(path), uri=True, timeout=2.0
         )
         try:
             return int(
@@ -2524,7 +2526,7 @@ def fix_orphan_rows(
         )
     try:
         connection = sqlite3.connect(
-            f"file:{path}?mode=ro", uri=True, timeout=2.0
+            sqlite_readonly_uri(path), uri=True, timeout=2.0
         )
         try:
             violations = len(

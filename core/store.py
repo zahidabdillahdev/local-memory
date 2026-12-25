@@ -38,7 +38,11 @@ try:
     )
     from .fact_semantics import active_fact_sql as _active_fact_sql
     from .fact_semantics import fact_is_active, utc_now  # noqa: F401
-    from .hardening import harden_database, normalize_unicode_text
+    from .hardening import (
+        harden_database,
+        normalize_unicode_text,
+        sqlite_readonly_uri,
+    )
     from .retrieval import (
         ASSOCIATIVE_RELATION_WEIGHTS,
         CANDIDATE_POOL,
@@ -92,7 +96,11 @@ except ImportError:  # direct import from the plugin directory
     )
     from core.fact_semantics import active_fact_sql as _active_fact_sql
     from core.fact_semantics import fact_is_active, utc_now  # noqa: F401
-    from core.hardening import harden_database, normalize_unicode_text
+    from core.hardening import (
+        harden_database,
+        normalize_unicode_text,
+        sqlite_readonly_uri,
+    )
     from core.retrieval import (
         CANDIDATE_POOL,
         anchor_match_score,
@@ -3070,6 +3078,7 @@ class MemoryStore:
         scope_ids: Sequence[str] | None = None,
         all_scopes: bool = False,
         include_superseded: bool = False,
+        record_recall: bool = True,
         weights: dict[str, float] | None = None,
         min_trust: float = 0.0,
         profile_intent: bool = False,
@@ -3924,7 +3933,7 @@ class MemoryStore:
                     temporal_match=temporal_match,
                 )
                 row["evidence"] = evidence
-        if selected:
+        if selected and record_recall:
             ids = [int(row["id"]) for row in selected]
             placeholders = ",".join("?" for _ in ids)
             now_text = utc_now()
@@ -11463,11 +11472,9 @@ class ReadOnlyStore:
         self.db_path = Path(db_path).expanduser()
         if not self.db_path.is_absolute():
             self.db_path = self.db_path.resolve()
-        uri = self.db_path.resolve().as_uri()
-        separator = "&" if "?" in uri else "?"
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(
-            f"{uri}{separator}mode=ro", uri=True, timeout=float(timeout)
+            sqlite_readonly_uri(self.db_path), uri=True, timeout=float(timeout)
         )
         try:
             self._conn.row_factory = sqlite3.Row

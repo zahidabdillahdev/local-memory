@@ -748,6 +748,7 @@ def _trace(args: argparse.Namespace) -> int:
             workspace_id=workspace,
             **scope,
             include_superseded=bool(as_of or belief_as_of),
+            record_recall=False,
             weights=weights,
             min_trust=float(config.get("min_trust", 0.3)),
             profile_intent=is_profile_query(query),

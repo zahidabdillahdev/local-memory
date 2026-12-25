@@ -699,11 +699,11 @@ class Consolidator:
             "consolidation_contradiction_similarity", 0.72
         )
         clusters: list[list[dict[str, Any]]] = []
-        for scope in {str(fact.get("scope_id") or "") for fact in facts}:
+        for fact_scope in {str(fact.get("scope_id") or "") for fact in facts}:
             scoped = [
                 fact
                 for fact in facts
-                if str(fact.get("scope_id") or "") == scope
+                if str(fact.get("scope_id") or "") == fact_scope
                 and not bool(fact.get("pinned"))
                 and str(fact.get("category") or "") != "outcome"
             ]
@@ -746,11 +746,11 @@ class Consolidator:
                     )
 
             contradictions: list[dict[str, Any]] = []
-            for scope in {str(fact.get("scope_id") or "") for fact in active_facts}:
+            for fact_scope in {str(fact.get("scope_id") or "") for fact in active_facts}:
                 scoped = [
                     fact
                     for fact in active_facts
-                    if str(fact.get("scope_id") or "") == scope
+                    if str(fact.get("scope_id") or "") == fact_scope
                 ]
                 contradictions.extend(
                     self._contradictions(

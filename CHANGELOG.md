@@ -8,6 +8,24 @@ independent of the package version and is called out explicitly.
 
 ### Fixed
 
+- Preview, trace, and explain now use `record_recall=False` on hybrid search,
+  so inspecting results no longer changes `recall_count` or
+  `last_recalled_at`.
+- Session hybrid search now keeps the session vector-rank map when turn hits
+  are scored, so vector-only session candidates keep their RRF contribution
+  and trace rank.
+- Consolidation now saves the generated profile under the requested scope
+  instead of the last fact scope visited while clustering.
+- Prefetch and ask now fall back to lexical thresholds when semantic recall is
+  configured but no stored vectors are available, instead of dropping matching
+  FTS5 candidates.
+- Tool boolean arguments now go through `_coerce_bool`, so `"false"`, `"0"`,
+  and `"no"` no longer enable flags such as `hard`, `purge_source`, or
+  `allow_scope_move`.
+- Read-only SQLite connections in backups and `doctor` now percent-encode
+  database paths, so paths containing `?`, `#`, `%`, spaces, or non-ASCII
+  characters open the intended database and read-only checks never create
+  stray files.
 - Profile prefetch no longer injects empty section headings. Cleanly shortened
   profile bullets stay visible, explicit loss markers and overlong legacy
   ellipsis lines are still dropped, headings without bullets are removed, and

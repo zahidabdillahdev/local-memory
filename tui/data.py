@@ -1049,6 +1049,7 @@ class MemoryTUI:
             peer_id=self.peer_id,
             workspace_id=self._selected_scope_row().get("workspace_id", ""),
             **self._read_scope_kwargs(),
+            record_recall=False,
             trace_out=trace,
         )
         session_trace: dict[str, Any] = {}
