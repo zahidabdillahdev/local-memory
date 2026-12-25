@@ -4462,7 +4462,7 @@ def register_cli(subparser: Any) -> None:
         help_text="peer id to review (default: local_memory.json peer_id or local-user)",
     )
     _add_output_args(pending)
-    pending.set_defaults(func=_pending)
+    pending.set_defaults(func=_wrap_cli_handler(_pending))
 
     approve = subs.add_parser("approve", help="Approve pending observations")
     approve.add_argument("id", nargs="?", type=int)
@@ -4475,7 +4475,7 @@ def register_cli(subparser: Any) -> None:
         approve,
         help_text="peer id to review (default: local_memory.json peer_id or local-user)",
     )
-    approve.set_defaults(func=_approve)
+    approve.set_defaults(func=_wrap_cli_handler(_approve))
 
     reject = subs.add_parser("reject", help="Reject pending observations")
     reject.add_argument("id", nargs="?", type=int)
@@ -4488,7 +4488,7 @@ def register_cli(subparser: Any) -> None:
         reject,
         help_text="peer id to review (default: local_memory.json peer_id or local-user)",
     )
-    reject.set_defaults(func=_reject)
+    reject.set_defaults(func=_wrap_cli_handler(_reject))
 
     resolve = subs.add_parser(
         "resolve", help="Resolve a pending observation or session learning"
@@ -4503,7 +4503,7 @@ def register_cli(subparser: Any) -> None:
     resolve.add_argument("--by", default="local-user")
     resolve.add_argument("--reason", default="")
     _add_output_args(resolve)
-    resolve.set_defaults(func=_resolve)
+    resolve.set_defaults(func=_wrap_cli_handler(_resolve))
 
     promote = subs.add_parser("promote", help="Promote a fact into built-in memory")
     promote.add_argument("fact_id", type=int)
@@ -4511,13 +4511,13 @@ def register_cli(subparser: Any) -> None:
         "--target", choices=["auto", "memory", "user"], default="auto"
     )
     _add_scope_args(promote)
-    promote.set_defaults(func=_promote)
+    promote.set_defaults(func=_wrap_cli_handler(_promote))
 
     profile = subs.add_parser("profile", help="Show the latest representation")
     _add_peer_arg(profile)
     _add_workspace_arg(profile)
     _add_unsupported_scope_args(profile)
-    profile.set_defaults(func=_profile)
+    profile.set_defaults(func=_wrap_cli_handler(_profile))
 
     import_builtin = subs.add_parser(
         "import-builtin", help="Import approved built-in memory into local-memory"
@@ -4525,7 +4525,7 @@ def register_cli(subparser: Any) -> None:
     import_builtin.add_argument("--dry-run", action="store_true")
     _add_peer_arg(import_builtin)
     _add_scope_args(import_builtin)
-    import_builtin.set_defaults(func=_import_builtin)
+    import_builtin.set_defaults(func=_wrap_cli_handler(_import_builtin))
 
     improve = subs.add_parser(
         "improve",
@@ -4539,14 +4539,14 @@ def register_cli(subparser: Any) -> None:
     _add_peer_arg(improve)
     _add_scope_args(improve)
     _add_output_args(improve)
-    improve.set_defaults(func=_improve)
+    improve.set_defaults(func=_wrap_cli_handler(_improve))
 
     consolidate = subs.add_parser("consolidate", help="Run Dream-lite")
     consolidate.add_argument("--dry-run", action="store_true")
     _add_peer_arg(consolidate)
     _add_workspace_arg(consolidate)
     _add_unsupported_scope_args(consolidate)
-    consolidate.set_defaults(func=_consolidate)
+    consolidate.set_defaults(func=_wrap_cli_handler(_consolidate))
 
     dream = subs.add_parser(
         "dream", help="Run deterministic offline Zettelkasten consolidation"
@@ -4569,7 +4569,7 @@ def register_cli(subparser: Any) -> None:
     )
     _add_workspace_arg(dream)
     _add_output_args(dream)
-    dream.set_defaults(func=_dream)
+    dream.set_defaults(func=_wrap_cli_handler(_dream))
 
     link = subs.add_parser("link", help="Create a Zettelkasten fact link")
     link.add_argument("source_id", type=int)
@@ -4579,7 +4579,7 @@ def register_cli(subparser: Any) -> None:
     )
     link.add_argument("--weight", type=float, default=0.8)
     link.add_argument("--confidence", type=float, default=0.8)
-    link.set_defaults(func=_link)
+    link.set_defaults(func=_wrap_cli_handler(_link))
 
     unlink = subs.add_parser("unlink", help="Soft-retire a Zettelkasten fact link")
     unlink.add_argument("source_id", type=int)
@@ -4587,7 +4587,7 @@ def register_cli(subparser: Any) -> None:
     unlink.add_argument(
         "--relation", choices=sorted(LINK_RELATIONS), default="related"
     )
-    unlink.set_defaults(func=_unlink)
+    unlink.set_defaults(func=_wrap_cli_handler(_unlink))
 
     links = subs.add_parser("links", help="List active links for a fact")
     links.add_argument("fact_id", type=int)
@@ -4596,7 +4596,7 @@ def register_cli(subparser: Any) -> None:
     )
     links.add_argument("--limit", type=int, default=50)
     _add_output_args(links)
-    links.set_defaults(func=_links)
+    links.set_defaults(func=_wrap_cli_handler(_links))
 
     record_outcome = subs.add_parser(
         "record-outcome", help="Store a verified success, failure, or workaround"
@@ -4615,7 +4615,7 @@ def register_cli(subparser: Any) -> None:
     _add_peer_arg(record_outcome)
     _add_scope_args(record_outcome)
     _add_workspace_arg(record_outcome)
-    record_outcome.set_defaults(func=_record_outcome)
+    record_outcome.set_defaults(func=_wrap_cli_handler(_record_outcome))
 
     add = subs.add_parser("add", help="Store one explicit human fact")
     add.add_argument("text")
@@ -4644,7 +4644,7 @@ def register_cli(subparser: Any) -> None:
     _add_peer_arg(add)
     _add_scope_args(add)
     _add_workspace_arg(add)
-    add.set_defaults(func=_add)
+    add.set_defaults(func=_wrap_cli_handler(_add))
 
     search = subs.add_parser("search", help="Hybrid search over durable facts")
     search.add_argument("query")
@@ -4683,7 +4683,7 @@ def register_cli(subparser: Any) -> None:
     _add_temporal_args(search)
     _add_scope_args(search)
     _add_output_args(search)
-    search.set_defaults(func=_search)
+    search.set_defaults(func=_wrap_cli_handler(_search))
 
     setup = subs.add_parser(
         "setup",
@@ -4731,7 +4731,7 @@ def register_cli(subparser: Any) -> None:
         help="save without prompting, even if the key or packages are not detected",
     )
     _add_output_args(setup)
-    setup.set_defaults(func=_setup)
+    setup.set_defaults(func=_wrap_cli_handler(_setup))
 
     reindex = subs.add_parser("reindex", help="Re-embed facts and summaries")
     reindex.add_argument(
@@ -4751,14 +4751,14 @@ def register_cli(subparser: Any) -> None:
         action="store_true",
         help="Delete the active model's vectors first (after instruction changes)",
     )
-    reindex.set_defaults(func=_reindex)
+    reindex.set_defaults(func=_wrap_cli_handler(_reindex))
 
     health = subs.add_parser("health", help="Status, jobs, backup, and DB check")
     _add_peer_arg(health)
     _add_workspace_arg(health)
     _add_unsupported_scope_args(health)
     _add_output_args(health)
-    health.set_defaults(func=_health)
+    health.set_defaults(func=_wrap_cli_handler(_health))
 
     doctor = subs.add_parser(
         "doctor",
@@ -4793,7 +4793,7 @@ def register_cli(subparser: Any) -> None:
         default=True,
         help="skip the short online check for a newer local-memory release",
     )
-    doctor.set_defaults(func=_doctor)
+    doctor.set_defaults(func=_wrap_cli_handler(_doctor))
 
     keywords = subs.add_parser(
         "keywords", help="Fill empty fact keywords with deterministic terms"
@@ -4803,7 +4803,7 @@ def register_cli(subparser: Any) -> None:
     keywords.add_argument("--limit", type=int, default=1000)
     _add_peer_arg(keywords)
     _add_scope_args(keywords)
-    keywords.set_defaults(func=_keywords)
+    keywords.set_defaults(func=_wrap_cli_handler(_keywords))
 
     backup = subs.add_parser(
         "backup", help="Create, list, verify, or restore verified SQLite backups"
@@ -4858,7 +4858,7 @@ def register_cli(subparser: Any) -> None:
         action="store_true",
         help="allow a backup with a missing or mismatched checksum sidecar",
     )
-    backup.set_defaults(func=_backup)
+    backup.set_defaults(func=_wrap_cli_handler(_backup))
 
     list_facts = subs.add_parser("list", help="List active facts without loading embeddings")
     list_facts.add_argument("--limit", type=int, default=50)
@@ -4872,7 +4872,7 @@ def register_cli(subparser: Any) -> None:
     _add_temporal_args(list_facts)
     _add_scope_args(list_facts)
     _add_output_args(list_facts)
-    list_facts.set_defaults(func=_list_facts)
+    list_facts.set_defaults(func=_wrap_cli_handler(_list_facts))
 
     pin = subs.add_parser("pin", help="Pin/unpin a human rule")
     pin.add_argument("fact_id", type=int)
@@ -4885,25 +4885,25 @@ def register_cli(subparser: Any) -> None:
         default="",
     )
     _add_peer_arg(pin)
-    pin.set_defaults(func=_pin)
+    pin.set_defaults(func=_wrap_cli_handler(_pin))
 
     unpin = subs.add_parser("unpin", help="Unpin a human rule")
     unpin.add_argument("fact_id", type=int)
     _add_peer_arg(unpin)
-    unpin.set_defaults(func=_pin, unpin=True, trust_tier="")
+    unpin.set_defaults(func=_wrap_cli_handler(_pin), unpin=True, trust_tier="")
 
     inspect = subs.add_parser("inspect", help="Show fact provenance and lineage")
     inspect.add_argument("fact_id", type=int)
     _add_peer_arg(inspect)
     _add_output_args(inspect)
-    inspect.set_defaults(func=_inspect)
+    inspect.set_defaults(func=_wrap_cli_handler(_inspect))
 
     stats = subs.add_parser(
         "stats",
         help="Show storage, memory, and embedding coverage without embedding load",
     )
     _add_output_args(stats)
-    stats.set_defaults(func=_stats_overview)
+    stats.set_defaults(func=_wrap_cli_handler(_stats_overview))
 
     review = subs.add_parser(
         "review",
@@ -4972,7 +4972,7 @@ def register_cli(subparser: Any) -> None:
         help="apply --merge (creates one fact, retires target, resolves observation)",
     )
     _add_output_args(review)
-    review.set_defaults(func=_review)
+    review.set_defaults(func=_wrap_cli_handler(_review))
 
     conflicts = subs.add_parser(
         "conflicts",
@@ -5014,7 +5014,7 @@ def register_cli(subparser: Any) -> None:
         help="maximum pairs to compare before truncating (default: 50000)",
     )
     _add_output_args(conflicts)
-    conflicts.set_defaults(func=_conflicts)
+    conflicts.set_defaults(func=_wrap_cli_handler(_conflicts))
 
     compact = subs.add_parser(
         "compact",
@@ -5039,7 +5039,7 @@ def register_cli(subparser: Any) -> None:
         ),
     )
     _add_output_args(compact)
-    compact.set_defaults(func=_compact)
+    compact.set_defaults(func=_wrap_cli_handler(_compact))
 
     maintain = subs.add_parser(
         "maintain",
@@ -5161,7 +5161,7 @@ def register_cli(subparser: Any) -> None:
         help="apply the selected cleanup (destructive; default is dry-run)",
     )
     _add_output_args(maintain)
-    maintain.set_defaults(func=_maintain)
+    maintain.set_defaults(func=_wrap_cli_handler(_maintain))
 
     restore = subs.add_parser(
         "restore", help="Restore a soft-deleted fact and re-embed when configured"
@@ -5169,7 +5169,7 @@ def register_cli(subparser: Any) -> None:
     restore.add_argument("fact_id", type=int)
     _add_peer_arg(restore)
     _add_scope_args(restore)
-    restore.set_defaults(func=_restore)
+    restore.set_defaults(func=_wrap_cli_handler(_restore))
 
     forget = subs.add_parser("forget", help="Forget a fact by id, no embedding load")
     forget.add_argument("fact_id", type=int)
@@ -5189,7 +5189,7 @@ def register_cli(subparser: Any) -> None:
     )
     _add_peer_arg(forget)
     _add_scope_args(forget)
-    forget.set_defaults(func=_forget)
+    forget.set_defaults(func=_wrap_cli_handler(_forget))
 
     trace = subs.add_parser(
         "trace", help="Inspect deterministic recall channels and gates"
@@ -5201,7 +5201,7 @@ def register_cli(subparser: Any) -> None:
     _add_temporal_args(trace)
     _add_scope_args(trace)
     _add_output_args(trace)
-    trace.set_defaults(func=_trace)
+    trace.set_defaults(func=_wrap_cli_handler(_trace))
 
     preview = subs.add_parser(
         "preview",
@@ -5240,7 +5240,7 @@ def register_cli(subparser: Any) -> None:
         action="store_true",
         help="print the exact verbatim block sent to the LLM (no wrapping/colors)",
     )
-    preview.set_defaults(func=_preview)
+    preview.set_defaults(func=_wrap_cli_handler(_preview))
 
     quality = subs.add_parser(
         "quality", help="Report recall quality and pending operator work"
@@ -5248,20 +5248,20 @@ def register_cli(subparser: Any) -> None:
     quality.add_argument("--since", default="7d")
     _add_scope_args(quality)
     _add_output_args(quality)
-    quality.set_defaults(func=_quality)
+    quality.set_defaults(func=_wrap_cli_handler(_quality))
 
     status = subs.add_parser("status", help="Show local-memory status")
     _add_peer_arg(status)
     _add_workspace_arg(status)
     _add_unsupported_scope_args(status)
     _add_output_args(status)
-    status.set_defaults(func=_status)
+    status.set_defaults(func=_wrap_cli_handler(_status))
 
     session = subs.add_parser(
         "session", help="List, inspect, prune, or purge archived sessions"
     )
     session_subs = session.add_subparsers(dest="local_memory_session_cmd")
-    session.set_defaults(func=_session_usage)
+    session.set_defaults(func=_wrap_cli_handler(_session_usage))
 
     session_list = session_subs.add_parser(
         "list", help="List archived sessions with row counts"
@@ -5270,14 +5270,14 @@ def register_cli(subparser: Any) -> None:
         "--limit", type=int, default=50, help="maximum sessions to show"
     )
     _add_output_args(session_list)
-    session_list.set_defaults(func=_session_list)
+    session_list.set_defaults(func=_wrap_cli_handler(_session_list))
 
     session_show = session_subs.add_parser(
         "show", help="Show one session, its summary, and purge counts"
     )
     session_show.add_argument("session_id")
     _add_output_args(session_show)
-    session_show.set_defaults(func=_session_show)
+    session_show.set_defaults(func=_wrap_cli_handler(_session_show))
 
     session_prune = session_subs.add_parser(
         "prune",
@@ -5317,7 +5317,7 @@ def register_cli(subparser: Any) -> None:
         help="explicitly request the default read-only preview",
     )
     session_prune.add_argument("--json", action="store_true")
-    session_prune.set_defaults(func=_session_prune)
+    session_prune.set_defaults(func=_wrap_cli_handler(_session_prune))
 
     session_purge = session_subs.add_parser(
         "purge",
@@ -5345,7 +5345,7 @@ def register_cli(subparser: Any) -> None:
         ),
     )
     session_purge.add_argument("--json", action="store_true")
-    session_purge.set_defaults(func=_session_purge)
+    session_purge.set_defaults(func=_wrap_cli_handler(_session_purge))
 
     tui = subs.add_parser(
         "tui", help="Open the keyboard-driven terminal UI"
@@ -5358,7 +5358,7 @@ def register_cli(subparser: Any) -> None:
         help="exercise the TUI data path without starting Textual",
     )
     _add_scope_args(tui)
-    tui.set_defaults(func=_tui)
+    tui.set_defaults(func=_wrap_cli_handler(_tui))
 
     scopes = subs.add_parser(
         "scopes", help="List active scopes with fact/session/pending counts"
@@ -5366,7 +5366,7 @@ def register_cli(subparser: Any) -> None:
     scopes.add_argument("--workspace", default=None)
     _add_peer_arg(scopes)
     _add_output_args(scopes)
-    scopes.set_defaults(func=_scopes)
+    scopes.set_defaults(func=_wrap_cli_handler(_scopes))
 
     promote_scope = subs.add_parser(
         "promote-scope",
@@ -5380,7 +5380,7 @@ def register_cli(subparser: Any) -> None:
     )
     promote_scope.add_argument("--reason", default="")
     _add_output_args(promote_scope)
-    promote_scope.set_defaults(func=_promote_scope)
+    promote_scope.set_defaults(func=_wrap_cli_handler(_promote_scope))
 
     export = subs.add_parser(
         "export",
@@ -5399,7 +5399,7 @@ def register_cli(subparser: Any) -> None:
         help="mask emails, phones, cards, IDs, and IPs in export output and logs",
     )
     _add_output_args(export)
-    export.set_defaults(func=_export)
+    export.set_defaults(func=_wrap_cli_handler(_export))
 
     import_cmd = subs.add_parser(
         "import", help="Import a JSONL export idempotently"
@@ -5413,7 +5413,7 @@ def register_cli(subparser: Any) -> None:
     )
     import_cmd.add_argument("--dry-run", action="store_true")
     _add_output_args(import_cmd)
-    import_cmd.set_defaults(func=_import_archive)
+    import_cmd.set_defaults(func=_wrap_cli_handler(_import_archive))
 
     feedback = subs.add_parser(
         "feedback",
@@ -5428,10 +5428,56 @@ def register_cli(subparser: Any) -> None:
     feedback.add_argument("--query", default="")
     feedback.add_argument("--reason", default="")
     _add_output_args(feedback)
-    feedback.set_defaults(func=_feedback)
+    feedback.set_defaults(func=_wrap_cli_handler(_feedback))
 
 
     _group_subcommands(subs)
+
+
+def _command_label(args: argparse.Namespace) -> str:
+    parts = ["local-memory"]
+    top = str(getattr(args, "local_memory_cmd", "") or "").strip()
+    if top:
+        parts.append(top)
+    session_command = str(
+        getattr(args, "local_memory_session_cmd", "") or ""
+    ).strip()
+    if top == "session" and session_command:
+        parts.append(session_command)
+    return " ".join(parts)
+
+
+def _input_error(
+    args: argparse.Namespace, command: str, exc: Exception
+) -> int:
+    from .render import print_json
+    message = str(exc) or exc.__class__.__name__
+    if getattr(args, "json", False):
+        print_json(
+            {"ok": False, "error": message, "command": command}
+        )
+    else:
+        print(f"{command}: {message}", file=sys.stderr)
+    return 2
+
+
+def _run_cli_handler(handler: Any, args: argparse.Namespace) -> int:
+    from .store import SchemaVersionError
+
+    try:
+        return int(handler(args) or 0)
+    except (ValueError, OverflowError) as exc:
+        return _input_error(args, _command_label(args), exc)
+    except (sqlite3.Error, SchemaVersionError, OSError) as exc:
+        return _storage_error(args, _command_label(args), exc)
+
+
+def _wrap_cli_handler(handler: Any) -> Any:
+    def run(args: argparse.Namespace) -> int:
+        return _run_cli_handler(handler, args)
+
+    run._local_memory_handler = handler  # type: ignore[attr-defined]
+    return run
 
 
 def local_memory_command(args: argparse.Namespace) -> int:
@@ -5446,4 +5492,4 @@ def local_memory_command(args: argparse.Namespace) -> int:
             "session|scopes|promote-scope|export|import|feedback|tui>"
         )
         return 2
-    return int(handler(args) or 0)
+    return _run_cli_handler(handler, args)

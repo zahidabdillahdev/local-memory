@@ -374,7 +374,7 @@ The full command reference, TUI keys, review queue, stale lifecycle, evolution j
 - **Event retention:** `event_retention_days` and `max_events` default to `0`, which keeps events forever. Recommended values are `90` days and `50000` events. `doctor` prints an advisory when both are unbounded.
 - The database uses `0600` permissions, WAL, `PRAGMA secure_delete=ON`, and redaction before persistence. There is no telemetry and no remote configuration.
 - Recall makes no LLM calls and no network calls beyond an explicitly configured embedding endpoint.
-- The default tool surface stays at 7 tools. Opt-in `expose_operator_tools` adds read-only `local_memory_health` and `local_memory_review`, plus `local_memory_feedback` (writes stored feedback) and `local_memory_improve` (can write because `dry_run` defaults to `false`).
+- The default tool surface stays at 7 tools. Opt-in `expose_operator_tools` adds read-only `local_memory_explain`, `local_memory_health`, and `local_memory_review`, plus `local_memory_feedback` (writes stored feedback) and `local_memory_improve` (can write because `dry_run` defaults to `false`).
 - Report vulnerabilities privately per [SECURITY.md](SECURITY.md). The threat model is in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 
 ## Checkout Development Setup

@@ -8,6 +8,27 @@ independent of the package version and is called out explicitly.
 
 ### Fixed
 
+- CLI commands now share one top-level error boundary: storage,
+  schema-version, and OS errors print the original message and exit 1, while
+  date/input errors print the original message and exit 2. With `--json` the
+  error is emitted as JSON instead of a traceback.
+- Tool JSON results that return stored text now include `untrusted_notice`,
+  including `review`, `profile`, `pending`, `health`, `inspect_fact`, `forget`,
+  `restore`, `ask`, `observations`, `explain`, `improve`, `consolidate`,
+  `add`, `update`, `record_outcome`, and `approve`. Tools that return no stored
+  text keep their existing payload.
+- Operator-tool lists now agree across `README.md`, `README.zh-CN.md`,
+  `llms.txt`, and the `expose_operator_tools` config schema description,
+  including `local_memory_explain`, `local_memory_health`,
+  `local_memory_review`, `local_memory_feedback`, and `local_memory_improve`.
+- `explain_query` now reports the exact embedding fallback reason when no
+  query vector is available, including `fts_fallback_timeout` without counting
+  a timeout as a provider failure, instead of checking for `None` after
+  `_embed_query` already returned an empty list.
+- `build_vector_matrix` now decodes container float32 vectors after their
+  header, so cached NumPy scores match the scalar decoder.
+- `transcript_for_llm` no longer duplicates the opening messages when a session
+  has 24 or fewer messages, and avoids overlapping head and tail selections.
 - CLI and TUI commands now resolve `peer_id` from `local_memory.json` when
   `--peer` is omitted. `forget` and `restore` pass the resolved peer to the
   store, so one peer cannot retire or restore another peer's facts; listing,
