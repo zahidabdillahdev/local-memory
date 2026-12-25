@@ -38,7 +38,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Keyboard-driven terminal UI for local-memory"
     )
     parser.add_argument("--db", default="", help="path to local_memory.db")
-    parser.add_argument("--peer", default="local-user")
+    parser.add_argument("--peer", default=None)
     parser.add_argument("--workspace", default=None)
     parser.add_argument("--scope", default=None)
     parser.add_argument("--home", default="", help=argparse.SUPPRESS)
@@ -71,6 +71,12 @@ def resolve_runtime(args: argparse.Namespace) -> dict[str, Any]:
         or config.get("workspace_id")
         or "hermes"
     )
+    raw_peer = getattr(args, "peer", None)
+    peer = str(
+        raw_peer
+        if raw_peer is not None
+        else (config.get("peer_id") or "local-user")
+    ).strip() or "local-user"
     scope_id = (
         str(args.scope)
         if getattr(args, "scope", None) is not None
@@ -87,6 +93,7 @@ def resolve_runtime(args: argparse.Namespace) -> dict[str, Any]:
         "config_path": config_path,
         "db_path": db_path,
         "workspace": workspace,
+        "peer": peer,
         "scope_id": scope_id,
         "backup_dir": backup_dir,
     }
@@ -133,7 +140,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
         return run_tui(
             runtime["db_path"],
-            peer_id=args.peer,
+            peer_id=runtime["peer"],
             workspace_id=runtime["workspace"],
             scope_id=runtime["scope_id"],
             home=runtime["home"],

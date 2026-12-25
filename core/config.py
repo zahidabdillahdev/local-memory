@@ -420,28 +420,42 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
     # JSON can represent non-finite floats (for example 1e999 -> inf).
     # Drop them before integer/float coercion so they fall back to defaults
     # instead of raising OverflowError or producing surprising bounds.
+    def _numeric_default(key: str) -> bool:
+        default = DEFAULT_CONFIG.get(key)
+        return isinstance(default, (int, float)) and not isinstance(default, bool)
+
+    def _nonfinite(key: str, value: Any) -> bool:
+        if isinstance(value, float):
+            return not math.isfinite(value)
+        if _numeric_default(key) and isinstance(value, str):
+            try:
+                return not math.isfinite(float(value.strip()))
+            except ValueError:
+                return False
+        return False
+
     config = {
         key: value
         for key, value in config.items()
-        if not (isinstance(value, float) and not math.isfinite(value))
+        if not _nonfinite(key, value)
     }
     db_path = str(config.get("db_path") or DEFAULT_CONFIG["db_path"]).strip()
     result["db_path"] = db_path or DEFAULT_CONFIG["db_path"]
     try:
         result["prefetch_limit"] = max(
             1, min(20, int(float(config.get("prefetch_limit", 5)))))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["prefetch_limit"] = 5
     try:
         result["prefetch_char_limit"] = max(
             1000, min(20000, int(float(config.get("prefetch_char_limit", 6000)))))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["prefetch_char_limit"] = 6000
     try:
         result["prefetch_relative_floor"] = max(
             0.0, min(1.0, float(config.get("prefetch_relative_floor", 0.6)))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["prefetch_relative_floor"] = 0.6
     result["prefetch_expand_linked"] = _coerce_bool(
         config.get("prefetch_expand_linked"), True
@@ -455,17 +469,17 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
     try:
         result["session_prefetch_limit"] = max(
             0, min(10, int(float(config.get("session_prefetch_limit", 5)))))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["session_prefetch_limit"] = 5
     try:
         result["default_importance"] = max(
             0.0, min(1.0, float(config.get("default_importance", 0.6))))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["default_importance"] = 0.6
     try:
         result["min_trust"] = max(
             0.0, min(1.0, float(config.get("min_trust", 0.3))))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["min_trust"] = 0.3
     result["session_summary_llm"] = _coerce_bool(
         config.get("session_summary_llm"), True
@@ -477,7 +491,7 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
             0.5,
             min(1.0, float(config.get("auto_capture_min_confidence", 0.75))),
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["auto_capture_min_confidence"] = 0.75
     result["auto_backup"] = _coerce_bool(config.get("auto_backup"), True)
     result["multi_user"] = _coerce_bool(config.get("multi_user"), False)
@@ -516,7 +530,7 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
     ):
         try:
             result[key] = max(0.0, min(1.0, float(config.get(key, default))))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             result[key] = default
     backup_dir = str(
         config.get("backup_dir") or DEFAULT_CONFIG["backup_dir"]
@@ -526,13 +540,13 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
         result["backup_interval_hours"] = max(
             0, min(168, int(float(config.get("backup_interval_hours", 24))))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["backup_interval_hours"] = 24
     try:
         result["backup_keep"] = max(
             1, min(30, int(float(config.get("backup_keep", 7))))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["backup_keep"] = 7
     result["purge_on_session_delete"] = _coerce_bool(
         config.get("purge_on_session_delete"), False
@@ -541,13 +555,13 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
         result["event_retention_days"] = max(
             0, min(3650, int(float(config.get("event_retention_days", 0))))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["event_retention_days"] = 0
     try:
         result["max_events"] = max(
             0, min(1_000_000, int(float(config.get("max_events", 0))))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["max_events"] = 0
     result["semantic_recall"] = _coerce_bool(
         config.get("semantic_recall"), False
@@ -587,7 +601,7 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
     ):
         try:
             result[key] = max(low, min(high, float(config.get(key, default))))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             result[key] = default
     result["global_coverage_drop"] = _coerce_bool(
         config.get("global_coverage_drop"), True
@@ -619,7 +633,7 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
             result[key] = max(
                 low, min(high, int(float(config.get(key, default))))
             )
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             result[key] = default
     result["embedding_provider"] = str(
         config.get("embedding_provider") or "none"
@@ -641,25 +655,25 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
         result["embedding_dimensions"] = max(
             0, min(8192, int(float(config.get("embedding_dimensions", 0))))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["embedding_dimensions"] = 0
     try:
         result["embedding_timeout"] = max(
             1.0, min(120.0, float(config.get("embedding_timeout", 20.0)))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["embedding_timeout"] = 20.0
     try:
         result["embedding_batch_size"] = max(
             1, min(128, int(float(config.get("embedding_batch_size", 32))))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["embedding_batch_size"] = 32
     try:
         result["embedding_concurrency"] = max(
             1, min(8, int(float(config.get("embedding_concurrency", 4))))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["embedding_concurrency"] = 4
     try:
         result["embedding_prefetch_timeout"] = max(
@@ -669,7 +683,7 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
                 float(config.get("embedding_prefetch_timeout", 5.0)),
             ),
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["embedding_prefetch_timeout"] = 5.0
     result["embedding_query_instruction"] = str(
         config.get("embedding_query_instruction") or ""
@@ -698,7 +712,7 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
                 int(float(config.get("embedding_max_seq_length", 1024))),
             ),
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["embedding_max_seq_length"] = 1024
     result["embedding_local_files_only"] = _coerce_bool(
         config.get("embedding_local_files_only"), True
@@ -711,7 +725,7 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
             1,
             min(64, int(float(config.get("embedding_local_batch_size", 8)))),
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["embedding_local_batch_size"] = 8
     result["embedding_attn_implementation"] = (
         str(config.get("embedding_attn_implementation") or "sdpa").strip()
@@ -727,7 +741,7 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
         result["embedding_failure_threshold"] = max(
             1, min(20, int(float(config.get("embedding_failure_threshold", 3))))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["embedding_failure_threshold"] = 3
     try:
         result["embedding_cooldown_seconds"] = max(
@@ -737,7 +751,7 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
                 int(float(config.get("embedding_cooldown_seconds", 300))),
             ),
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["embedding_cooldown_seconds"] = 300
     result["llm_extraction"] = _coerce_bool(
         config.get("llm_extraction"), False
@@ -747,19 +761,19 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
             0.0,
             min(1.0, float(config.get("llm_extraction_min_confidence", 0.65))),
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["llm_extraction_min_confidence"] = 0.65
     try:
         result["llm_extraction_max_observations"] = max(
             1, min(20, int(float(config.get("llm_extraction_max_observations", 8))))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["llm_extraction_max_observations"] = 8
     try:
         result["extraction_min_user_chars"] = max(
             1, min(200, int(float(config.get("extraction_min_user_chars", 15))))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["extraction_min_user_chars"] = 15
     result["llm_auto_accept"] = _coerce_bool(
         config.get("llm_auto_accept"), True
@@ -769,13 +783,13 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
             0.0,
             min(1.0, float(config.get("llm_auto_accept_min_confidence", 0.85))),
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["llm_auto_accept_min_confidence"] = 0.85
     try:
         result["llm_duplicate_similarity"] = max(
             0.5, min(1.0, float(config.get("llm_duplicate_similarity", 0.8)))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["llm_duplicate_similarity"] = 0.8
     result["mem0_resolution_enabled"] = _coerce_bool(
         config.get("mem0_resolution_enabled"), True
@@ -784,14 +798,14 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
         result["job_poll_interval"] = max(
             0.05, min(30.0, float(config.get("job_poll_interval", 1.0)))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["job_poll_interval"] = 1.0
     try:
         result["job_idle_max_interval"] = max(
             result["job_poll_interval"],
             min(300.0, float(config.get("job_idle_max_interval", 15.0))),
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["job_idle_max_interval"] = max(15.0, result["job_poll_interval"])
     for key, default, low, high in (
         ("job_lease_seconds", 300, 10, 3600),
@@ -803,7 +817,7 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
             result[key] = max(
                 low, min(high, int(float(config.get(key, default))))
             )
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             result[key] = default
     # A heartbeat longer than the lease lets another process reclaim a
     # still-running job.  Keep at least three renewals inside every lease.
@@ -821,7 +835,7 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
         result["consolidation_interval_hours"] = max(
             1.0, min(720.0, float(config.get("consolidation_interval_hours", 24)))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["consolidation_interval_hours"] = 24.0
     try:
         result["consolidation_trigger_pending_observations"] = max(
@@ -837,7 +851,7 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
                 ),
             ),
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["consolidation_trigger_pending_observations"] = 50
     for key, default in (
         ("consolidation_merge_similarity", 0.84),
@@ -847,7 +861,7 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
     ):
         try:
             result[key] = max(0.0, min(1.0, float(config.get(key, default))))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             result[key] = default
     result["consolidation_decay_enabled"] = _coerce_bool(
         config.get("consolidation_decay_enabled"), False
@@ -856,7 +870,7 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
         result["consolidation_decay_days"] = max(
             7, min(3650, int(float(config.get("consolidation_decay_days", 120))))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["consolidation_decay_days"] = 120
     result["zettelkasten_expand"] = _coerce_bool(
         config.get("zettelkasten_expand"), True
@@ -866,19 +880,19 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
             0,
             min(6, int(float(config.get("zettelkasten_max_neighbors", 2)))),
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["zettelkasten_max_neighbors"] = 2
     try:
         result["zettelkasten_min_weight"] = max(
             0.0, min(1.0, float(config.get("zettelkasten_min_weight", 0.55)))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["zettelkasten_min_weight"] = 0.55
     try:
         result["zettelkasten_max_degree"] = max(
             1, min(64, int(float(config.get("zettelkasten_max_degree", 8))))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["zettelkasten_max_degree"] = 8
     result["proactive_evolution_enabled"] = _coerce_bool(
         config.get("proactive_evolution_enabled"), True
@@ -895,7 +909,7 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
     ):
         try:
             result[key] = max(low, min(high, float(config.get(key, default))))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             result[key] = default
     for key, default, low, high in (
         ("proactive_evolution_max_links", 3, 0, 10),
@@ -907,7 +921,7 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
             result[key] = max(
                 low, min(high, int(float(config.get(key, default))))
             )
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             result[key] = default
     result["associative_recall_enabled"] = _coerce_bool(
         config.get("associative_recall_enabled"), True
@@ -919,13 +933,13 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
         result["dream_interval_hours"] = max(
             1.0, min(720.0, float(config.get("dream_interval_hours", 24)))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["dream_interval_hours"] = 24.0
     try:
         result["dream_max_facts_per_run"] = max(
             10, min(1000, int(float(config.get("dream_max_facts_per_run", 200))))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["dream_max_facts_per_run"] = 200
     try:
         result["dream_candidate_limit"] = max(
@@ -941,7 +955,7 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
                 int(float(config.get("dream_trigger_pending_facts", 25))),
             ),
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["dream_trigger_pending_facts"] = 25
     result["representation_enabled"] = _coerce_bool(
         config.get("representation_enabled"), True
@@ -950,7 +964,7 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
         result["representation_max_facts"] = max(
             1, min(50, int(float(config.get("representation_max_facts", 12))))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["representation_max_facts"] = 12
     result["representation_llm_enabled"] = _coerce_bool(
         config.get("representation_llm_enabled"), False
@@ -959,13 +973,13 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
         result["representation_llm_timeout"] = max(
             1, min(600, int(float(config.get("representation_llm_timeout", 240))))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["representation_llm_timeout"] = 240
     try:
         result["representation_keep"] = max(
             1, min(100, int(float(config.get("representation_keep", 10))))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["representation_keep"] = 10
     result["representation_inject"] = _coerce_bool(
         config.get("representation_inject"), True
@@ -974,43 +988,43 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
         result["representation_char_limit"] = max(
             200, min(5000, int(float(config.get("representation_char_limit", 1400))))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["representation_char_limit"] = 1400
     try:
         result["relevance_user_pref_vector"] = max(
             0.0, min(1.0, float(config.get("relevance_user_pref_vector", 0.45)))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["relevance_user_pref_vector"] = 0.45
     try:
         result["relevance_min_match_score"] = max(
             0.0, min(1.0, float(config.get("relevance_min_match_score", 0.45)))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["relevance_min_match_score"] = 0.45
     try:
         result["relevance_min_vector"] = max(
             0.0, min(1.0, float(config.get("relevance_min_vector", 0.30)))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["relevance_min_vector"] = 0.30
     try:
         result["search_min_match_score"] = max(
             0.0, min(1.0, float(config.get("search_min_match_score", 0.20)))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["search_min_match_score"] = 0.20
     try:
         result["profile_min_match_score"] = max(
             0.0, min(1.0, float(config.get("profile_min_match_score", 0.20)))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["profile_min_match_score"] = 0.20
     try:
         result["recall_metrics_max_rows"] = max(
             50, min(5000, int(float(config.get("recall_metrics_max_rows", 500))))
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result["recall_metrics_max_rows"] = 500
     result["query_rewrite_on_empty"] = _coerce_bool(
         config.get("query_rewrite_on_empty"), False
@@ -1029,7 +1043,7 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
             result[key] = max(
                 0.0, min(1.0, float(config.get(key, default)))
             )
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             result[key] = default
     result["tui_theme"] = str(config.get("tui_theme") or "local-memory").strip()
     if not result["tui_theme"]:

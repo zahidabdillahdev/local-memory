@@ -280,16 +280,19 @@ def parse_temporal_window(
             "nine": 9,
             "ten": 10,
         }
-        amount = int(raw_number) if raw_number.isdigit() else words[raw_number]
-        if unit in {"day", "days", "hari"}:
-            target = ref - timedelta(days=amount)
-        elif unit in {"week", "weeks", "minggu"}:
-            target = ref - timedelta(weeks=amount)
-        elif unit in {"month", "months", "bulan"}:
-            target = ref - timedelta(days=30 * amount)
-        else:
-            target = ref - timedelta(days=365 * amount)
-        return _window_for_day(target, match.group(0))
+        try:
+            amount = int(raw_number) if raw_number.isdigit() else words[raw_number]
+            if unit in {"day", "days", "hari"}:
+                target = ref - timedelta(days=amount)
+            elif unit in {"week", "weeks", "minggu"}:
+                target = ref - timedelta(weeks=amount)
+            elif unit in {"month", "months", "bulan"}:
+                target = ref - timedelta(days=30 * amount)
+            else:
+                target = ref - timedelta(days=365 * amount)
+            return _window_for_day(target, match.group(0))
+        except (OverflowError, ValueError):
+            return None
 
     # Seasons.
     match = re.search(r"\b(last\s+)?(spring|summer|fall|autumn|winter)\b", text)

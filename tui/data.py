@@ -29,7 +29,7 @@ try:
         scope_rows,
     )
     from ..core.sessions import SessionRecall
-    from ..core.store import CATEGORIES, MemoryStore
+    from ..core.store import CATEGORIES, MemoryStore, SchemaVersionError
 except ImportError:  # direct import from the plugin directory
     from core.config import DEFAULT_CONFIG, _coerce_config, _load_config
     from core.embeddings import EmbeddingIndex, build_embedder
@@ -49,7 +49,7 @@ except ImportError:  # direct import from the plugin directory
         scope_rows,
     )
     from core.sessions import SessionRecall
-    from core.store import CATEGORIES, MemoryStore
+    from core.store import CATEGORIES, MemoryStore, SchemaVersionError
 
 logger = logging.getLogger(__name__)
 
@@ -149,7 +149,7 @@ class MemoryTUI:
         self,
         db_path: str | Path,
         *,
-        peer_id: str = "local-user",
+        peer_id: str | None = None,
         workspace_id: str = "hermes",
         scope_id: str = "",
         home: str | Path | None = None,
@@ -160,7 +160,8 @@ class MemoryTUI:
         config_path: str | Path | None = None,
     ) -> None:
         self.db_path = Path(db_path).expanduser()
-        self.peer_id = peer_id
+        self._peer_id_override = str(peer_id).strip() if peer_id is not None else ""
+        self.peer_id = self._peer_id_override or "local-user"
         self.workspace_id = workspace_id
         self.scope_id = scope_id
         self.home = Path(home).expanduser() if home else self.db_path.parent
@@ -265,6 +266,11 @@ class MemoryTUI:
             self._loading_thread = threading.get_ident()
             try:
                 self.config = self._read_config()
+                if not self._peer_id_override:
+                    self.peer_id = (
+                        str(self.config.get("peer_id") or "local-user").strip()
+                        or "local-user"
+                    )
                 auto_scope = bool(self.config.get("auto_scope", True))
                 if self.scope_id:
                     self._scope_context = resolve_scope(
@@ -280,7 +286,7 @@ class MemoryTUI:
                     self.sessions = SessionRecall(
                         self.db_path, store=self.store
                     )
-                except (sqlite3.Error, OSError) as exc:
+                except (sqlite3.Error, OSError, SchemaVersionError) as exc:
                     self._close_partial()
                     raise TUIStartupError(
                         f"cannot open local-memory database "
@@ -398,23 +404,23 @@ class MemoryTUI:
 
     def _load_scopes(self) -> None:
         sql = """
-            SELECT workspace_id, scope_id FROM facts WHERE valid_to IS NULL
+            SELECT workspace_id, scope_id FROM facts WHERE peer_id = ?
             UNION
-            SELECT workspace_id, scope_id FROM facts WHERE valid_to IS NOT NULL
+            SELECT workspace_id, scope_id FROM session_summaries WHERE peer_id = ?
             UNION
-            SELECT workspace_id, scope_id FROM session_summaries
-            UNION
-            SELECT workspace_id, scope_id FROM deleted_sessions
+            SELECT workspace_id, scope_id FROM deleted_sessions WHERE peer_id = ?
             ORDER BY workspace_id, scope_id
         """
         with self.store._lock:
-            rows = self.store._conn.execute(sql).fetchall()
+            rows = self.store._conn.execute(
+                sql, (self.peer_id, self.peer_id, self.peer_id)
+            ).fetchall()
         known = {
             (str(row["workspace_id"] or ""), str(row["scope_id"] or ""))
             for row in rows
         }
         try:
-            for row in self.store.scope_stats():
+            for row in self.store.scope_stats(peer_id=self.peer_id):
                 known.add(
                     (self.workspace_id, str(row.get("scope_id") or ""))
                 )
@@ -1274,6 +1280,7 @@ class MemoryTUI:
         result = self.store.set_fact_pinned(
             int(fact["id"]),
             not bool(fact.get("pinned")),
+            peer_id=self.peer_id,
             trust_tier="human_direct",
             reason="tui toggle",
         )

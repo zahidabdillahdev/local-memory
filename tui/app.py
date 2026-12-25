@@ -166,7 +166,7 @@ class MemoryTUIApp(App[None]):
         self,
         db_path: str | Path,
         *,
-        peer_id: str = "local-user",
+        peer_id: str | None = None,
         workspace_id: str = "hermes",
         scope_id: str = "",
         home: str | Path | None = None,
@@ -1967,7 +1967,7 @@ def _probe_database(db_path: str | Path) -> str:
 def run_tui(
     db_path: str | Path,
     *,
-    peer_id: str = "local-user",
+    peer_id: str | None = None,
     workspace_id: str = "hermes",
     scope_id: str = "",
     home: str | Path | None = None,
