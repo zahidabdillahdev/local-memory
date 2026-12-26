@@ -102,6 +102,14 @@ independent of the package version and is called out explicitly.
 
 ### Changed
 
+- `core/store.py` now keeps `MemoryStore` as the public entrypoint while
+  composing its methods from responsibility mixins: `core/store_schema.py`
+  (schema and migrations), `core/store_facts.py` (fact writes, lifecycle, and
+  observations), `core/store_search.py` (search and hybrid retrieval),
+  `core/store_graph.py` (links and outcomes), and `core/store_admin.py` (jobs,
+  health, and admin helpers). Shared module-level helpers and constants live
+  in `core/store_common.py` and remain re-exported from `core/store.py`;
+  existing method names, signatures, imports, and behavior are unchanged.
 - Home-relative path rendering now uses one shared
   `core.paths.display_path()` helper across `core/cli.py`, the provider, and
   the TUI instead of duplicated `_display_path`/`_short_path`
