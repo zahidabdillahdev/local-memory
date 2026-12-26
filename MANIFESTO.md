@@ -1,6 +1,6 @@
 # The local-memory manifesto
 
-*This document describes local-memory v1.4.0 on SQLite schema v22. Versions will change. These commitments should not.*
+*This document describes local-memory v1.4.0 on SQLite schema v23. Versions will change. These commitments should not.*
 
 Memory is the most personal thing an agent touches. It knows what you are building, which decision you reversed, which project you abandoned, and which preference you repeated for the third time because the last tool forgot it. You should not have to upload that to a vendor just to use it.
 
@@ -113,7 +113,7 @@ Session deletion removes data instead of hiding it. It removes events, event chu
 
 ## Boring is a feature
 
-The implementation stays plain. SQLite from the Python standard library. FTS5. No ORM. Additive, transactional migrations with a tested `v18 -> v19 -> v20 -> v21 -> v22` chain. Python 3.10 through 3.13. CI on Linux and macOS, plus a Textual compatibility leg and a clean-venv wheel install. Tests use temporary directories and temporary `HERMES_HOME` values; they never touch a real profile.
+The implementation stays plain. SQLite from the Python standard library. FTS5. No ORM. Additive, transactional migrations with a tested `v18 -> v19 -> v20 -> v21 -> v22 -> v23` chain. Python 3.10 through 3.13. CI on Linux and macOS, plus a Textual compatibility leg and a clean-venv wheel install. Tests use temporary directories and temporary `HERMES_HOME` values; they never touch a real profile.
 
 The public repository stays public-safe: no personal absolute paths, no live databases, no real `local_memory.json`, no secrets, no generated build artifacts. The seven-tool surface is small enough to reason about. The schema changes only when it has to, and every migration is a promise to databases that already exist.
 

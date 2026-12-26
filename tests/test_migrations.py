@@ -87,13 +87,13 @@ class MigrationTests(unittest.TestCase):
                 self.assertIn("occurred_at", event_columns)
                 self.assertIn("learned_at", event_columns)
                 self.assertEqual(
-                    store._conn.execute("PRAGMA user_version").fetchone()[0], 22
+                    store._conn.execute("PRAGMA user_version").fetchone()[0], 23
                 )
                 self.assertEqual(
                     store._conn.execute(
                         "SELECT value FROM meta WHERE key='schema_version'"
                     ).fetchone()[0],
-                    "22",
+                    "23",
                 )
                 job_columns = {
                     row["name"] for row in store._conn.execute("PRAGMA table_info(jobs)")
@@ -313,7 +313,7 @@ class MigrationTests(unittest.TestCase):
 
             reopened = MemoryStore(db_path)
             try:
-                self.assertEqual(reopened.schema_version(), 22)
+                self.assertEqual(reopened.schema_version(), 23)
                 columns = {
                     row["name"]
                     for row in reopened._conn.execute(
@@ -374,7 +374,7 @@ class MigrationTests(unittest.TestCase):
 
             reopened = MemoryStore(db_path)
             try:
-                self.assertEqual(reopened.schema_version(), 22)
+                self.assertEqual(reopened.schema_version(), 23)
                 columns = {
                     row["name"]
                     for row in reopened._conn.execute(
@@ -407,9 +407,10 @@ class MigrationTests(unittest.TestCase):
                     )
                 }
                 self.assertIn("quarantine_reason", observation_columns)
-                reopened._conn.execute("PRAGMA user_version=23")
+                self.assertIn("valid_to", observation_columns)
+                reopened._conn.execute("PRAGMA user_version=24")
                 reopened._conn.execute(
-                    "UPDATE meta SET value='23' WHERE key='schema_version'"
+                    "UPDATE meta SET value='24' WHERE key='schema_version'"
                 )
                 reopened._conn.commit()
                 reopened.close()
@@ -459,7 +460,8 @@ def _downgrade_v22_to_v21(db_path: Path) -> None:
         conn.execute(V21_FACTS_AU_SQL)
         conn.execute("DROP TRIGGER IF EXISTS event_chunks_au")
         conn.execute(V21_EVENT_CHUNKS_AU_SQL)
-        conn.execute("DELETE FROM schema_migrations WHERE version = 22")
+        conn.execute("ALTER TABLE observations DROP COLUMN valid_to")
+        conn.execute("DELETE FROM schema_migrations WHERE version IN (22, 23)")
         conn.execute("PRAGMA user_version=21")
         conn.execute("UPDATE meta SET value='21' WHERE key='schema_version'")
         conn.commit()
@@ -551,17 +553,17 @@ class SchemaV22TriggerMigrationTests(unittest.TestCase):
 
             reopened = MemoryStore(db_path)
             try:
-                self.assertEqual(SCHEMA_VERSION, 22)
-                self.assertEqual(reopened.schema_version(), 22)
+                self.assertEqual(SCHEMA_VERSION, 23)
+                self.assertEqual(reopened.schema_version(), 23)
                 self.assertEqual(
                     reopened._conn.execute("PRAGMA user_version").fetchone()[0],
-                    22,
+                    23,
                 )
                 self.assertEqual(
                     reopened._conn.execute(
                         "SELECT value FROM meta WHERE key='schema_version'"
                     ).fetchone()[0],
-                    "22",
+                    "23",
                 )
                 migrations = {
                     int(row["version"])
@@ -570,6 +572,16 @@ class SchemaV22TriggerMigrationTests(unittest.TestCase):
                     )
                 }
                 self.assertIn(22, migrations)
+                self.assertIn(23, migrations)
+                self.assertIn(
+                    "valid_to",
+                    {
+                        row["name"]
+                        for row in reopened._conn.execute(
+                            "PRAGMA table_info(observations)"
+                        )
+                    },
+                )
                 self.assertIn(
                     "UPDATE OF text, keywords, category",
                     _trigger_sql(reopened._conn, "facts_au"),
@@ -651,13 +663,16 @@ class SchemaV22TriggerMigrationTests(unittest.TestCase):
             # Reopening a migrated database must not duplicate the step.
             second = MemoryStore(db_path)
             try:
-                self.assertEqual(second.schema_version(), 22)
-                self.assertEqual(
-                    second._conn.execute(
-                        "SELECT COUNT(*) FROM schema_migrations WHERE version = 22"
-                    ).fetchone()[0],
-                    1,
-                )
+                self.assertEqual(second.schema_version(), 23)
+                for version in (22, 23):
+                    self.assertEqual(
+                        second._conn.execute(
+                            "SELECT COUNT(*) FROM schema_migrations "
+                            "WHERE version = ?",
+                            (version,),
+                        ).fetchone()[0],
+                        1,
+                    )
                 self.assertIn(
                     "UPDATE OF text, keywords, category",
                     _trigger_sql(second._conn, "facts_au"),

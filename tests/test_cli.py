@@ -421,7 +421,7 @@ class CLITests(unittest.TestCase):
         code, payload = self._run("health", "--json")
         data = json.loads(payload)
         self.assertEqual(data["quick_check"], "ok")
-        self.assertEqual(data["schema_version"], 22)
+        self.assertEqual(data["schema_version"], 23)
         self.assertIn("backup", data)
         self.assertIn("checksum_status", data["backup"])
 

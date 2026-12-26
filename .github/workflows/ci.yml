@@ -51,7 +51,7 @@ jobs:
       - name: Unit tests (pytest)
         working-directory: tests
         run: python -m pytest -c pytest.ini
-      - name: Schema v18 -> v19 -> v20 -> v21 -> v22 migration fixtures
+      - name: Schema v18 -> v19 -> v20 -> v21 -> v22 -> v23 migration fixtures
         working-directory: tests
         run: >
           python -m pytest -c pytest.ini
@@ -60,6 +60,7 @@ jobs:
           test_v119_migration.py::SchemaV21MigrationTests
           test_v119_migration.py::SchemaChainV18ToV21Tests
           test_migrations.py::SchemaV22TriggerMigrationTests
+          test_observation_valid_to.py
 
   textual-minimum:
     name: textual-0.86.3

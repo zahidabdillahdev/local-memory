@@ -208,7 +208,7 @@ eligibility under the store lock, lists changed facts in `skipped_at_apply`,
 soft-archives only eligible non-pinned facts through the forget path (`valid_to`
 set, embeddings deleted, `fact_history` `forget` metadata carrying actor and
 reason), leaves non-eligible facts untouched, is idempotent, and keeps schema
-v22. Recover archived facts with `hermes local-memory restore <fact_id>` (active
+v23. Recover archived facts with `hermes local-memory restore <fact_id>` (active
 again, `restore` history, `embedding_queued` when an embedder is configured,
 otherwise `needs_embedding: true`).
 Do not pass `--yes` for `--stale` without explicit user confirmation; preview
@@ -239,7 +239,7 @@ include `evolution_queued`.
 `job_health.evolve_fact`; `local_memory_health` (opt-in operator tool) and
 `local_memory_stats` include `evolution`, and `local_memory_stats` also
 includes `job_health.evolve_fact`.
-Observability is read-only, schema stays v22, no new config keys, and existing
+Observability is read-only, schema stays v23, no new config keys, and existing
 keys and human output are unchanged.
 
 The TUI Review detail pane shows `triage_group`, `classification`, and

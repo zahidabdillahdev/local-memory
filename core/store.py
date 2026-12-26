@@ -138,7 +138,7 @@ except ImportError:  # direct import from the plugin directory
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 23
 MAX_FACT_CHARS = 8000
 # In-memory event-chunk vector cache budget.  Above this the search falls back
 # to the filtered SQL scan instead of retaining a large matrix.
@@ -889,6 +889,7 @@ CREATE TABLE IF NOT EXISTS observations (
     conflicts_with  INTEGER,
     conflict_reason TEXT,
     quarantine_reason TEXT,
+    valid_to        TEXT,
     created_at      TEXT NOT NULL,
     updated_at      TEXT NOT NULL
 );
@@ -1644,6 +1645,14 @@ class MemoryStore:
         self._conn.execute(
             "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
             (22, utc_now()),
+        )
+        # Schema 23 persists the extracted valid_to on pending observations so
+        # it survives the review queue.  Additive only: existing rows keep NULL
+        # and are not rewritten.
+        self._ensure_column("observations", "valid_to", "TEXT")
+        self._conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+            (23, utc_now()),
         )
         self._conn.execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
@@ -6515,6 +6524,9 @@ class MemoryStore:
             verdict = _guard_verdict(clean, DEFAULT_TRUST_TIER)
             if verdict is not None:
                 quarantine = verdict.reason
+        valid_to_time = ""
+        if str(valid_to or "").strip():
+            valid_to_time = normalize_temporal_time(valid_to)
         now = utc_now()
         with self._lock, self._conn:
             cursor = self._conn.execute(
@@ -6523,9 +6535,9 @@ class MemoryStore:
                     session_id, event_id, peer_id, workspace_id, scope_id, text,
                     type, confidence, trust, evidence, status, model, prompt_version,
                     resolved_fact_id, conflicts_with, conflict_reason,
-                    quarantine_reason, created_at, updated_at
+                    quarantine_reason, valid_to, created_at, updated_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'candidate', ?, ?, NULL,
-                          ?, ?, ?, ?, ?)
+                          ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     str(session_id or ""),
@@ -6543,6 +6555,7 @@ class MemoryStore:
                     int(conflicts_with) if conflicts_with is not None else None,
                     redact_secrets(str(conflict_reason or ""))[:500],
                     quarantine or None,
+                    valid_to_time or None,
                     now,
                     now,
                 ),
@@ -6563,7 +6576,7 @@ class MemoryStore:
             "conflicts_with": int(conflicts_with) if conflicts_with is not None else None,
             "conflict_reason": redact_secrets(str(conflict_reason or ""))[:500],
             "quarantine_reason": quarantine,
-            "valid_to": str(valid_to or "") or None,
+            "valid_to": valid_to_time or None,
         }
 
     def get_observation(
@@ -6968,7 +6981,7 @@ class MemoryStore:
             "source_session_id": source_session_id,
             "trust_tier": "human_direct",
             "pinned": bool(target.get("pinned")),
-            "valid_to": target.get("valid_to"),
+            "valid_to": observation.get("valid_to") or target.get("valid_to"),
             "supersedes_id": target_id,
         }
         merge_reason = "merged in review"

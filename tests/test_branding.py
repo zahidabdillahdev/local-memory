@@ -188,7 +188,7 @@ class BrandingTests(unittest.TestCase):
         self.assertGreaterEqual(readme.count("```mermaid"), 3)
         self.assertIn("flowchart TD", readme)
         self.assertIn("erDiagram", readme)
-        self.assertIn("## Schema v22", readme)
+        self.assertIn("## Schema v23", readme)
         self.assertIn("assets/architecture.svg", readme)
         self.assertIn("assets/pipeline.svg", readme)
         self.assertIn("hermes local-memory doctor", readme)
@@ -287,7 +287,7 @@ class BrandingTests(unittest.TestCase):
 
         self.assertIn("Seven default agent tools", contributing)
         self.assertIn("Zero-LLM deterministic hot path", contributing)
-        self.assertIn("v18 -> v19 -> v20 -> v21 -> v22", contributing)
+        self.assertIn("v18 -> v19 -> v20 -> v21 -> v22 -> v23", contributing)
         self.assertIn("ruff check .", contributing)
         self.assertIn("hermes plugins validate .", contributing)
         self.assertFalse((ROOT / "AGENTS.md").exists())
