@@ -7206,7 +7206,7 @@ class LocalMemoryProvider(MemoryProvider):
     # -- setup and backup --------------------------------------------------
 
     def get_config_schema(self) -> list[dict[str, Any]]:
-        return [
+        schema: list[dict[str, Any]] = [
             {
                 "key": "db_path",
                 "description": (
@@ -8091,7 +8091,7 @@ class LocalMemoryProvider(MemoryProvider):
                 "key": "embedding_query_prompt",
                 "description": "Optional legacy query prompt override; empty uses the model profile.",
                 "type": "text",
-                "default": "query",
+                "default": "",
             },
             {
                 "key": "embedding_local_batch_size",
@@ -8108,6 +8108,34 @@ class LocalMemoryProvider(MemoryProvider):
                 "default": "sdpa",
             },
         ]
+        seen = {str(item.get("key") or "") for item in schema}
+        for key, default in DEFAULT_CONFIG.items():
+            if key in seen:
+                continue
+            if isinstance(default, bool):
+                field_type = "boolean"
+                rendered_default: Any = default
+            elif isinstance(default, int):
+                field_type = "integer"
+                rendered_default = default
+            elif isinstance(default, float):
+                field_type = "number"
+                rendered_default = default
+            elif isinstance(default, (list, tuple)):
+                field_type = "text"
+                rendered_default = ",".join(str(part) for part in default)
+            else:
+                field_type = "text"
+                rendered_default = default
+            schema.append(
+                {
+                    "key": key,
+                    "description": f"Default configuration value for {key}.",
+                    "type": field_type,
+                    "default": rendered_default,
+                }
+            )
+        return schema
 
     def save_config(self, values: dict[str, Any], hermes_home: str) -> None:
         home = Path(hermes_home).expanduser()
@@ -8184,136 +8212,10 @@ class LocalMemoryProvider(MemoryProvider):
         home = Path(hermes_home).expanduser()
         config = _load_config(home)
         return {
-            "values": {
-                "db_path": config["db_path"],
-                "prefetch_limit": config["prefetch_limit"],
-                "prefetch_char_limit": config["prefetch_char_limit"],
-                "prefetch_relative_floor": config["prefetch_relative_floor"],
-                "prefetch_expand_linked": config["prefetch_expand_linked"],
-                "skip_builtin_mirrors": config["skip_builtin_mirrors"],
-                "skip_builtin_imports": config["skip_builtin_imports"],
-                "session_prefetch_limit": config["session_prefetch_limit"],
-                "session_summary_prefetch_days": config[
-                    "session_summary_prefetch_days"
-                ],
-                "default_importance": config["default_importance"],
-                "min_trust": config["min_trust"],
-                "session_summary_llm": config["session_summary_llm"],
-                "auto_backfill": config["auto_backfill"],
-                "auto_capture": config["auto_capture"],
-                "auto_capture_min_confidence": config["auto_capture_min_confidence"],
-                "auto_backup": config["auto_backup"],
-                "backup_dir": config["backup_dir"],
-                "backup_interval_hours": config["backup_interval_hours"],
-                "backup_keep": config["backup_keep"],
-                "purge_on_session_delete": config["purge_on_session_delete"],
-                "event_retention_days": config["event_retention_days"],
-                "max_events": config["max_events"],
-                "multi_user": config["multi_user"],
-                "workspace_id": config["workspace_id"],
-                "scope_id": config["scope_id"],
-                "auto_scope": config["auto_scope"],
-                "global_categories": config["global_categories"],
-                "project_categories": config["project_categories"],
-                "conflict_detection": config["conflict_detection"],
-                "auto_supersede_threshold": config[
-                    "auto_supersede_threshold"
-                ],
-                "conflict_review_threshold": config[
-                    "conflict_review_threshold"
-                ],
-                "conflict_duplicate_threshold": config[
-                    "conflict_duplicate_threshold"
-                ],
-                "conflict_review_mode": config["conflict_review_mode"],
-                "conflict_candidate_vector": config[
-                    "conflict_candidate_vector"
-                ],
-                "conflict_candidate_lexical": config[
-                    "conflict_candidate_lexical"
-                ],
-                "conflict_candidate_entity": config[
-                    "conflict_candidate_entity"
-                ],
-                "peer_id": config["peer_id"],
-                "llm_extraction": config["llm_extraction"],
-                "llm_extraction_min_confidence": config["llm_extraction_min_confidence"],
-                "llm_extraction_max_observations": config["llm_extraction_max_observations"],
-                "extraction_min_user_chars": config["extraction_min_user_chars"],
-                "mem0_resolution_enabled": config["mem0_resolution_enabled"],
-                "query_rewrite_on_empty": config["query_rewrite_on_empty"],
-                "llm_auto_accept": config["llm_auto_accept"],
-                "llm_auto_accept_min_confidence": config["llm_auto_accept_min_confidence"],
-                "llm_duplicate_similarity": config["llm_duplicate_similarity"],
-                "job_poll_interval": config["job_poll_interval"],
-                "job_lease_seconds": config["job_lease_seconds"],
-                "job_stale_after_seconds": config["job_stale_after_seconds"],
-                "job_heartbeat_seconds": config["job_heartbeat_seconds"],
-                "shutdown_wait_seconds": config["shutdown_wait_seconds"],
-                "consolidation_enabled": config["consolidation_enabled"],
-                "consolidation_interval_hours": config["consolidation_interval_hours"],
-                "consolidation_merge_similarity": config["consolidation_merge_similarity"],
-                "consolidation_contradiction_similarity": config["consolidation_contradiction_similarity"],
-                "consolidation_contradiction_min_token_overlap": config["consolidation_contradiction_min_token_overlap"],
-                "consolidation_decay_enabled": config["consolidation_decay_enabled"],
-                "consolidation_decay_days": config["consolidation_decay_days"],
-                "consolidation_decay_min_importance": config["consolidation_decay_min_importance"],
-                "representation_enabled": config["representation_enabled"],
-                "representation_max_facts": config["representation_max_facts"],
-                "representation_llm_enabled": config[
-                    "representation_llm_enabled"
-                ],
-                "representation_llm_timeout": config[
-                    "representation_llm_timeout"
-                ],
-                "representation_keep": config["representation_keep"],
-                "representation_inject": config["representation_inject"],
-                "representation_char_limit": config["representation_char_limit"],
-                "relevance_user_pref_vector": config["relevance_user_pref_vector"],
-                "relevance_min_match_score": config["relevance_min_match_score"],
-                "relevance_min_vector": config["relevance_min_vector"],
-                "recall_metrics_max_rows": config["recall_metrics_max_rows"],
-                "search_min_match_score": config["search_min_match_score"],
-                "profile_min_match_score": config["profile_min_match_score"],
-                "hybrid_vector_weight": config["hybrid_vector_weight"],
-                "hybrid_bm25_weight": config["hybrid_bm25_weight"],
-                "hybrid_importance_weight": config["hybrid_importance_weight"],
-                "hybrid_recency_weight": config["hybrid_recency_weight"],
-                "hybrid_trust_weight": config["hybrid_trust_weight"],
-                "semantic_recall": config["semantic_recall"],
-                "expose_operator_tools": config["expose_operator_tools"],
-                "turn_retrieval_enabled": config["turn_retrieval_enabled"],
-                "embedding_provider": config["embedding_provider"],
-                "embedding_preset": config["embedding_preset"],
-                "embedding_model": config["embedding_model"],
-                "embedding_dimensions": config["embedding_dimensions"],
-                "embedding_base_url": config["embedding_base_url"],
-                "embedding_api_key_env": config["embedding_api_key_env"],
-                "embedding_timeout": config["embedding_timeout"],
-                "embedding_prefetch_timeout": config["embedding_prefetch_timeout"],
-                "embedding_query_instruction": config["embedding_query_instruction"],
-                "embedding_corpus_instruction": config["embedding_corpus_instruction"],
-                "embedding_instruction_target_modality": config[
-                    "embedding_instruction_target_modality"
-                ],
-                "embedding_query_prefix": config["embedding_query_prefix"],
-                "embedding_failure_threshold": config["embedding_failure_threshold"],
-                "embedding_cooldown_seconds": config["embedding_cooldown_seconds"],
-                "embedding_batch_size": config["embedding_batch_size"],
-                "embedding_concurrency": config["embedding_concurrency"],
-                "embedding_device": config["embedding_device"],
-                "embedding_dtype": config["embedding_dtype"],
-                "embedding_max_seq_length": config["embedding_max_seq_length"],
-                "embedding_trust_remote_code": config[
-                    "embedding_trust_remote_code"
-                ],
-                "embedding_local_files_only": config["embedding_local_files_only"],
-                "embedding_query_prompt": config["embedding_query_prompt"],
-                "embedding_local_batch_size": config["embedding_local_batch_size"],
-                "embedding_attn_implementation": config[
-                    "embedding_attn_implementation"
-                ],
-            },
+            # Every DEFAULT_CONFIG key is readable here so CONFIG_SCHEMA and
+            # the legacy get_config_schema() surface cannot drift from the
+            # runtime reader.
+            "values": {key: config[key] for key in DEFAULT_CONFIG},
             "placeholders": {
                 "db_path": str(_resolve_db_path(home, config)),
                 "backup_dir": str(

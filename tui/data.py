@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import sqlite3
 import threading
@@ -11,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from ..core.config import DEFAULT_CONFIG, _coerce_config, _load_config
+    from ..core.config import _coerce_config, _load_config, load_config_file
     from ..core.embeddings import EmbeddingIndex, build_embedder
     from ..core.extraction import approve_observation
     from ..core.maintenance import backup_status, resolve_backup_dir
@@ -31,7 +30,7 @@ try:
     from ..core.sessions import SessionRecall
     from ..core.store import CATEGORIES, MemoryStore, SchemaVersionError
 except ImportError:  # direct import from the plugin directory
-    from core.config import DEFAULT_CONFIG, _coerce_config, _load_config
+    from core.config import _coerce_config, _load_config, load_config_file
     from core.embeddings import EmbeddingIndex, build_embedder
     from core.extraction import approve_observation
     from core.maintenance import backup_status, resolve_backup_dir
@@ -82,21 +81,9 @@ class TUIStartupError(RuntimeError):
 
 
 def _load_config_path(path: Path) -> dict[str, Any]:
-    """Load one explicit TUI config file with the same defaults/coercion."""
+    """Load one explicit TUI config file with the shared loader."""
 
-    config = dict(DEFAULT_CONFIG)
-    try:
-        raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return _coerce_config(config)
-    except (OSError, ValueError) as exc:
-        logger.warning("local-memory: cannot read %s: %s", path, exc)
-        return _coerce_config(config)
-    if isinstance(raw, dict):
-        for key in DEFAULT_CONFIG:
-            if key in raw and raw[key] is not None:
-                config[key] = raw[key]
-    return _coerce_config(config)
+    return load_config_file(path)
 
 
 def review_badge(items_shown: int, coverage: dict[str, Any] | None) -> str:

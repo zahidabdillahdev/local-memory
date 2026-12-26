@@ -372,21 +372,27 @@ def _config_path(hermes_home: str | Path) -> Path:
     return Path(hermes_home).expanduser() / CONFIG_FILENAME
 
 
-def _load_config(hermes_home: str | Path) -> dict[str, Any]:
+def load_config_file(path: str | Path) -> dict[str, Any]:
+    """Load one explicit config file with the shared defaults and coercion."""
+
     config = dict(DEFAULT_CONFIG)
-    path = _config_path(hermes_home)
+    config_file = Path(path).expanduser()
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(config_file.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return config
+        return _coerce_config(config)
     except (OSError, ValueError) as exc:
-        logger.warning("local-memory: cannot read %s: %s", path, exc)
-        return config
+        logger.warning("local-memory: cannot read %s: %s", config_file, exc)
+        return _coerce_config(config)
     if isinstance(raw, dict):
         for key in DEFAULT_CONFIG:
             if key in raw and raw[key] is not None:
                 config[key] = raw[key]
     return _coerce_config(config)
+
+
+def _load_config(hermes_home: str | Path) -> dict[str, Any]:
+    return load_config_file(_config_path(hermes_home))
 
 
 def _coerce_bool(value: Any, default: bool) -> bool:
@@ -1152,6 +1158,7 @@ __all__ = [
     "_config_path",
     "_load_config",
     "_resolve_db_path",
+    "load_config_file",
     "load_raw_config",
     "resolve_hermes_home",
     "save_user_config_keys",
