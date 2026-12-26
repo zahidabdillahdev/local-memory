@@ -94,9 +94,9 @@ print(json.dumps({"ok": True}))
 
             store = MemoryStore(db_path)
             try:
-                self.assertEqual(store.schema_version(), 22)
+                self.assertEqual(store.schema_version(), 23)
                 self.assertEqual(
-                    store._conn.execute("PRAGMA user_version").fetchone()[0], 22
+                    store._conn.execute("PRAGMA user_version").fetchone()[0], 23
                 )
                 facts = store.list_active_facts()
                 self.assertEqual([row["text"] for row in facts], ["preserved fact"])
@@ -121,9 +121,9 @@ print(json.dumps({"ok": True}))
             store = MemoryStore(db_path)
             store.close()
             conn = sqlite3.connect(db_path)
-            conn.execute("PRAGMA user_version=23")
+            conn.execute("PRAGMA user_version=24")
             conn.execute(
-                "UPDATE meta SET value='23' WHERE key='schema_version'"
+                "UPDATE meta SET value='24' WHERE key='schema_version'"
             )
             conn.commit()
             conn.close()
@@ -133,7 +133,7 @@ print(json.dumps({"ok": True}))
             conn = sqlite3.connect(db_path)
             try:
                 self.assertEqual(
-                    conn.execute("PRAGMA user_version").fetchone()[0], 23
+                    conn.execute("PRAGMA user_version").fetchone()[0], 24
                 )
             finally:
                 conn.close()

@@ -178,7 +178,7 @@ python3 -m core.eval_recall --db ./local-memory-eval.db \
   <img src="assets/pipeline.svg" alt="local-memory 检索流水线：FTS5、可选向量、图谱、证据门控" width="900" />
 </p>
 
-一个 SQLite 文件保存带作用域的事实、归档轮次、摘要、可选向量、图谱链接和反馈。Hooks 在进程内调用 provider。有界维护任务运行在进程内 job worker 上，因此没有单独的守护进程或调度器。Schema 保持 v22。完整内部机制和配置表见 [docs/configuration.md](docs/configuration.md) 与 [docs/OPERATIONS.md](docs/OPERATIONS.md)。
+一个 SQLite 文件保存带作用域的事实、归档轮次、摘要、可选向量、图谱链接和反馈。Hooks 在进程内调用 provider。有界维护任务运行在进程内 job worker 上，因此没有单独的守护进程或调度器。Schema 保持 v23。完整内部机制和配置表见 [docs/configuration.md](docs/configuration.md) 与 [docs/OPERATIONS.md](docs/OPERATIONS.md)。
 
 ### 架构流程图
 
@@ -190,7 +190,7 @@ flowchart TD
     P -.-> W[后台 worker<br/>演化、dream、整合、保留策略]:::opt
     P -. 可选 .-> E[向量端点<br/>BYOK 或本地模型]:::opt
     P -. 可选冷路径 .-> L[Hermes 模型提供商<br/>session_summary_llm 和 llm_extraction]:::opt
-    C & R & W --> D[(单个 SQLite 文件<br/>schema v22 · WAL · 0600)]:::core
+    C & R & W --> D[(单个 SQLite 文件<br/>schema v23 · WAL · 0600)]:::core
     R --> G[证据门控与诊断<br/>evidence_tier · abstention_reason · signals 和 evidence]:::result
     R --> B[Token 预算与去重<br/>保留 pinned 规则]:::result
     G & B --> O[结果或提示词上下文]:::result
@@ -243,9 +243,9 @@ flowchart TD
 
 提示词预取会在相关时加入会话摘要和 peer 画像。显式搜索会跳过仅预取的步骤，返回事实行和顶层证据元数据。
 
-## Schema v22
+## Schema v23
 
-Schema v22 在 v1.4.0 中没有变化。下图展示核心表及部分列；另有 `meta`、`schema_migrations`、`jobs`、`recall_metrics`、`scopes`、`session_scopes`、`workspaces`、`consolidation_runs` 和 `pipeline_runs`。
+Schema v23 新增可空的 `observations.valid_to` 列，让提取出的过期时间在待审核 observation 队列中不会丢失；已有的 observation 行保持 `NULL`。下图展示核心表及部分列；另有 `meta`、`schema_migrations`、`jobs`、`recall_metrics`、`scopes`、`session_scopes`、`workspaces`、`consolidation_runs` 和 `pipeline_runs`。
 
 ```mermaid
 erDiagram
@@ -281,6 +281,7 @@ erDiagram
         text text
         text type
         text status
+        text valid_to
         int resolved_fact_id
     }
     FACTS {

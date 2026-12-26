@@ -1660,7 +1660,7 @@ class RestoreRoundTripTests(StaleLifecycleTestBase):
 
 
 class StaleSchemaCompatibilityTests(StaleLifecycleTestBase):
-    def test_schema_stays_v22_with_no_new_columns(self) -> None:
+    def test_schema_is_v23_with_no_new_fact_columns(self) -> None:
         expected_facts_columns = [
             "id",
             "category",
@@ -1720,10 +1720,10 @@ class StaleSchemaCompatibilityTests(StaleLifecycleTestBase):
             ]
             return user_version, int(meta_row["value"]), facts_columns, history_columns
 
-        self.assertEqual(SCHEMA_VERSION, 22)
+        self.assertEqual(SCHEMA_VERSION, 23)
         user_version, meta_version, facts_columns, history_columns = schema()
-        self.assertEqual(user_version, 22)
-        self.assertEqual(meta_version, 22)
+        self.assertEqual(user_version, 23)
+        self.assertEqual(meta_version, 23)
         self.assertEqual(facts_columns, expected_facts_columns)
         self.assertEqual(history_columns, expected_history_columns)
         self.assertFalse(
@@ -1734,7 +1734,7 @@ class StaleSchemaCompatibilityTests(StaleLifecycleTestBase):
         report = archive_stale_facts(self.store, apply=True)
         self.assertEqual(report["archived_count"], 1)
         self.assertEqual(
-            schema(), (22, 22, expected_facts_columns, expected_history_columns)
+            schema(), (23, 23, expected_facts_columns, expected_history_columns)
         )
 
 

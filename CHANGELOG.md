@@ -6,6 +6,15 @@ independent of the package version and is called out explicitly.
 
 ## [Unreleased]
 
+### Schema
+
+- SQLite schema v23 adds a nullable `observations.valid_to` column so extracted
+  expiry times survive the pending-observation queue. Pending approval and
+  in-request auto-accept carry that `valid_to` into the created fact, and
+  `merge_pending_observation()` prefers the observation's `valid_to` with
+  fallback to the target fact's. Existing observation rows keep `NULL` and are
+  not rewritten.
+
 ### Fixed
 
 - CLI commands now share one top-level error boundary: storage,

@@ -293,7 +293,7 @@ class DriftAuditTests(unittest.TestCase):
         self.assertEqual(audit["writes"], 0)
         self.assertEqual(
             audit["reference"],
-            {"plugin_version": "1.2.0", "schema_version": 22},
+            {"plugin_version": "1.2.0", "schema_version": 23},
         )
         active = audit["active_facts"]
         self.assertIn(ids["old"], active["ids"])

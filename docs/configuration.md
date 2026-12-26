@@ -150,6 +150,10 @@ Schema v15 adds `facts.supersede_reason` plus
 lineage. The migration is additive; existing facts, observations, and vectors
 are preserved.
 
+Schema v23 adds a nullable `observations.valid_to` column so extracted expiry
+times survive the pending-observation queue. The migration is additive:
+existing observations keep `NULL` and are never rewritten.
+
 ### Temporal intent and lineage
 
 `search_hybrid` classifies each query as `general`, `historical`, `change`, or
@@ -464,7 +468,7 @@ mass backfill of older facts. `import --json` summaries and applied
 `review --merge --yes --json` results include an `evolution_queued` count.
 
 Observability is read-only and adds no schema or config keys (schema stays
-v22):
+v23):
 
 ```bash
 hermes local-memory stats --json     # top-level evolution
@@ -645,7 +649,7 @@ hard delete; the row stays recoverable), fact embeddings are deleted, and
 `fact_history` records `action="forget"` with `{"reason": ..., "actor": ...}`
 metadata (defaults `cli-maintain` and `stale archive`; a custom `--reason` is
 redacted and recorded). Ordinary `forget` metadata is unchanged. Non-eligible
-facts are untouched, repeated runs are idempotent, and schema v22 is unchanged.
+facts are untouched, repeated runs are idempotent, and schema v23 is unchanged.
 Archived facts can be recovered with `hermes local-memory restore <fact_id>`,
 which returns the fact to active status, writes `restore` history, and refreshes
 its embedding when an embedder is configured (`embedding_queued`; otherwise the

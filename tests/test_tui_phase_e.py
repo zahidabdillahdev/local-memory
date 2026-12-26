@@ -520,7 +520,7 @@ class TUIHealthDetailPhaseETests(unittest.TestCase):
         pane = DetailPane()
         stats = {
             "quick_check": "ok",
-            "schema_version": 22,
+            "schema_version": 23,
             "facts_active": 3,
             "facts_total": 4,
             "events": 5,

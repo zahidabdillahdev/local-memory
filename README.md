@@ -178,7 +178,7 @@ The report covers recall@1/3/5/10, MRR, nDCG@10, negative pass rate, stale hit r
   <img src="assets/pipeline.svg" alt="local-memory retrieval pipeline: FTS5, optional vectors, graph, evidence gate" width="900" />
 </p>
 
-One SQLite file holds scoped facts, archived turns, summaries, optional vectors, graph links, and feedback. Hooks call the provider in process. Bounded maintenance jobs run on an in-process worker, so there is no separate daemon or scheduler. Schema stays at v22. Full internals and option tables live in [docs/configuration.md](docs/configuration.md) and [docs/OPERATIONS.md](docs/OPERATIONS.md).
+One SQLite file holds scoped facts, archived turns, summaries, optional vectors, graph links, and feedback. Hooks call the provider in process. Bounded maintenance jobs run on an in-process worker, so there is no separate daemon or scheduler. Schema stays at v23. Full internals and option tables live in [docs/configuration.md](docs/configuration.md) and [docs/OPERATIONS.md](docs/OPERATIONS.md).
 
 ### Architecture flowchart
 
@@ -190,7 +190,7 @@ flowchart TD
     P -.-> W[Background worker<br/>Evolution, dream, consolidation, retention]:::opt
     P -. optional .-> E[Embedding endpoint<br/>BYOK or local model]:::opt
     P -. opt-in cold path .-> L[Hermes model provider<br/>session_summary_llm and llm_extraction]:::opt
-    C & R & W --> D[(Single SQLite file<br/>schema v22 · WAL · 0600)]:::core
+    C & R & W --> D[(Single SQLite file<br/>schema v23 · WAL · 0600)]:::core
     R --> G[Evidence gate and diagnostics<br/>evidence_tier · abstention_reason · signals and evidence]:::result
     R --> B[Token budget and dedupe<br/>Pinned rules preserved]:::result
     G & B --> O[Results or prompt context]:::result
@@ -243,9 +243,9 @@ flowchart TD
 
 Prompt prefetch adds session summaries and the peer profile when relevant. Explicit search skips prefetch-only steps and returns fact rows plus top-level evidence metadata.
 
-## Schema v22
+## Schema v23
 
-Schema v22 is unchanged in v1.4.0. The diagram shows the core tables and a subset of their columns; `meta`, `schema_migrations`, `jobs`, `recall_metrics`, `scopes`, `session_scopes`, `workspaces`, `consolidation_runs`, and `pipeline_runs` also exist.
+Schema v23 adds a nullable `observations.valid_to` column so extracted expiry times survive the pending-observation queue; existing observation rows keep `NULL`. The diagram shows the core tables and a subset of their columns; `meta`, `schema_migrations`, `jobs`, `recall_metrics`, `scopes`, `session_scopes`, `workspaces`, `consolidation_runs`, and `pipeline_runs` also exist.
 
 ```mermaid
 erDiagram
@@ -281,6 +281,7 @@ erDiagram
         text text
         text type
         text status
+        text valid_to
         int resolved_fact_id
     }
     FACTS {

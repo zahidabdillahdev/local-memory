@@ -108,7 +108,7 @@ hermes local-memory stats --json    # top-level evolution
 hermes local-memory health --json   # evolution + job_health.evolve_fact
 ```
 
-`evolution` reports `jobs`, `links_by_relation`, `facts_with_history`, `latest_at`, `latest_history_at`, and `latest_job_finished_at`. These fields are read-only and schema stays at v22.
+`evolution` reports `jobs`, `links_by_relation`, `facts_with_history`, `latest_at`, `latest_history_at`, and `latest_job_finished_at`. These fields are read-only and schema stays at v23.
 
 ## Removing a session
 

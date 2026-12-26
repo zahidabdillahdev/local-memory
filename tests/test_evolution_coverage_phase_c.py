@@ -627,7 +627,7 @@ class WorkerAndObservabilityTests(unittest.TestCase):
                 self.assertTrue(after["latest_history_at"])
                 self.assertTrue(after["latest_job_finished_at"])
                 self.assertEqual(store.job_health()["evolve_fact"]["done"], 1)
-                self.assertEqual(store.schema_version(), 22)
+                self.assertEqual(store.schema_version(), 23)
             finally:
                 sessions.close()
                 store.close()
@@ -657,7 +657,7 @@ class WorkerAndObservabilityTests(unittest.TestCase):
             health = json.loads(out)
             self.assertIn("evolution", health)
             self.assertEqual(health["job_health"]["evolve_fact"]["queued"], 1)
-            self.assertEqual(health["schema_version"], 22)
+            self.assertEqual(health["schema_version"], 23)
             code, out, err = run_cli(home, "status", "--json")
             self.assertEqual(code, 0, err)
             self.assertIn("evolution", json.loads(out))
@@ -1076,7 +1076,7 @@ class AdditionalCoverageTests(unittest.TestCase):
                     for table in tables
                 }
                 self.assertEqual(before, after)
-                self.assertEqual(store.schema_version(), 22)
+                self.assertEqual(store.schema_version(), 23)
             finally:
                 store.close()
 
@@ -1436,7 +1436,7 @@ class EdgeCoverageTests(unittest.TestCase):
                     store.job_health()["evolve_fact"]["failed"], 1
                 )
                 self.assertIn("done", store.job_health())
-                self.assertEqual(store.schema_version(), 22)
+                self.assertEqual(store.schema_version(), 23)
             finally:
                 store.close()
 
