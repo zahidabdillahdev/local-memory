@@ -27,6 +27,7 @@ try:  # package import from the provider
         OUTCOME_STATUSES,
         OUTPUT_MODES,
     )
+    from .paths import display_path as _display_path
 except ImportError:  # direct import from the plugin directory
     from core.choices import (
         CATEGORIES,
@@ -36,13 +37,14 @@ except ImportError:  # direct import from the plugin directory
         OUTCOME_STATUSES,
         OUTPUT_MODES,
     )
+    from core.paths import display_path as _display_path
 
-# Parser-time imports stay dependency-free (``choices`` only).  Each handler
-# imports the modules it needs inside its own body, so Hermes can build the
-# `hermes local-memory` argparse tree without loading SQLite, torch, doctors, or
-# session machinery.  The map below is the single source of truth for those
-# dependencies and also backs module-level attribute access (``cli.MemoryStore``)
-# for tests and external callers.
+# Parser-time imports stay dependency-free (``choices`` and ``paths`` only).
+# Each handler imports the modules it needs inside its own body, so Hermes can
+# build the `hermes local-memory` argparse tree without loading SQLite, torch,
+# doctors, or session machinery.  The map below is the single source of truth
+# for those dependencies and also backs module-level attribute access
+# (``cli.MemoryStore``) for tests and external callers.
 _LAZY_IMPORTS: dict[str, str] = {
     "_config_path": "config",
     "_load_config": "config",
@@ -148,16 +150,6 @@ def __getattr__(name: str) -> Any:
     value = getattr(_load_core_module(module_name), name)
     globals()[name] = value
     return value
-
-def _display_path(path: str | Path) -> str:
-    """Render a path relative to the user's home when possible."""
-
-    expanded = Path(path).expanduser()
-    try:
-        return f"~/{expanded.relative_to(Path.home())}"
-    except ValueError:
-        return str(expanded)
-
 
 ACTIVE_READY_MESSAGE = (
     "Your local-memory is active and ready. Run 'hermes local-memory doctor' "

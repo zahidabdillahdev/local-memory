@@ -41,8 +41,10 @@ from .widgets import (
 
 try:
     from ..core.config import save_user_config_keys
+    from ..core.paths import display_path as _short_path
 except ImportError:  # direct import from the plugin directory
     from core.config import save_user_config_keys
+    from core.paths import display_path as _short_path
 
 TAB_IDS = (
     "review",
@@ -53,16 +55,6 @@ TAB_IDS = (
     "trash",
     "context",
 )
-
-
-def _short_path(path: str | Path) -> str:
-    """Render a home-relative path with ``~`` when possible."""
-
-    value = Path(path).expanduser()
-    try:
-        return f"~/{value.relative_to(Path.home())}"
-    except ValueError:
-        return str(value)
 
 
 def _emit_terminal_title(title: str, *, stream: Any = None) -> bool:
