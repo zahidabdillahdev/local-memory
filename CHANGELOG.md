@@ -102,6 +102,14 @@ independent of the package version and is called out explicitly.
 
 ### Changed
 
+- `LocalMemoryProvider` keeps the repository-root `__init__.py` as the public
+  entrypoint and `handle_tool_call()` as the single dispatcher while tool
+  handlers are organized into `core/provider_tools_facts.py`,
+  `core/provider_tools_retrieval.py`, `core/provider_tools_review.py`,
+  `core/provider_tools_admin.py`, `core/provider_tool_schemas.py`, and
+  `core/provider_config.py`, with shared imports and helpers in
+  `core/provider_common.py`. Existing tool names, schemas, default and
+  operator surfaces, imports, and behavior are unchanged.
 - `core/store.py` now keeps `MemoryStore` as the public entrypoint while
   composing its methods from responsibility mixins: `core/store_schema.py`
   (schema and migrations), `core/store_facts.py` (fact writes, lifecycle, and
