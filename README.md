@@ -14,7 +14,7 @@
   Local-first persistent memory for Hermes Agent · One SQLite file, local-first storage, optional LLM features
 </p>
 <p align="center">
-  <img src="https://img.shields.io/badge/RELEASE-V1.4.0-fabd2f?style=for-the-badge&labelColor=282828" alt="Release v1.4.0" />
+  <img src="https://img.shields.io/badge/RELEASE-V1.5.0-fabd2f?style=for-the-badge&labelColor=282828" alt="Release v1.5.0" />
   <img src="https://img.shields.io/badge/PYTHON-3.10%2B-d5c4a1?style=for-the-badge&labelColor=282828" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/STORAGE-SQLITE-504945?style=for-the-badge&labelColor=282828" alt="SQLite" />
   <img src="https://img.shields.io/badge/LICENSE-MIT-d5c4a1?style=for-the-badge&labelColor=282828" alt="MIT License" />
@@ -31,26 +31,26 @@
   <a href="#documentation">Docs</a>
 </p>
 
-**Free and open source (MIT). No cloud lock-in, quotas, or telemetry.**
+**Free and open source (MIT), with no cloud lock-in, quotas, or telemetry.**
 
-`local-memory` gives Hermes Agent persistent memory in one SQLite file. It stores durable facts, redacted conversation turns, session summaries, graph links, optional embeddings, and retrieval feedback. Recall runs in process and makes no LLM calls on the hot path. The default mode needs no cloud account, vector database, daemon, or model download. Optional LLM features use the configured Hermes model provider only when enabled (see [Privacy, Security & Disclosure](#privacy-security--disclosure)).
+`local-memory` gives Hermes Agent persistent memory in one SQLite file. It stores durable facts, redacted conversation turns, session summaries, graph links, optional embeddings, and retrieval feedback. Recall runs in process and makes no LLM calls on the hot path, and the default mode needs no cloud account, vector database, daemon, or model download. Optional LLM features call the configured Hermes model provider only when you enable them (see [Privacy, Security & Disclosure](#privacy-security--disclosure)).
 
 ## Why use it
 
 | | |
 |---|---|
-| **7 default agent tools** | Search, add, update, forget, outcomes, sessions, events. |
+| **7 default agent tools** | Search, add, update, forget, outcomes, sessions, and events. |
 | **Small default install** | Base dependencies are `textual`, `rich`, and `numpy`. PyTorch, Transformers, and Sentence-Transformers stay behind the optional `local-embeddings` extra. |
-| **Explainable recall** | Evidence tiers, abstention reasons, provenance, ranking signals, token budget, `trace`, `preview`, `quality`, and the 7-tab TUI. |
+| **Explainable recall** | Evidence tiers, abstention reasons, provenance, ranking signals, token budgets, `trace`, `preview`, `quality`, and the 7-tab TUI. |
 | **Time and lineage aware** | Query intent, supersession history, temporal scoring, and bounded graph traversal over `fact_links`. |
 | **Measured** | A repeatable evaluation harness covers recall, ranking, negatives, stale results, duplicates, evidence coverage, tokens, latency, and memory. |
 | **One file you own** | SQLite with WAL and `0600` permissions. Export to JSONL or Markdown for Git and dotfiles sync. |
 
-Recent QC measured about 88 ms for a fresh-process recall and 61 ms for `doctor`. NumPy loads only when vector scoring runs.
+In recent measurements, a fresh-process recall took about 88 ms and `doctor` took about 61 ms. NumPy loads only when vector scoring runs.
 
 ## Using an AI Agent?
 
-Point the agent at the machine-readable onboarding file. It covers mode selection, non-interactive commands, verification, troubleshooting, and safety rules.
+If an AI agent is setting up local-memory for you, point it at the machine-readable onboarding file. It covers mode selection, non-interactive commands, verification, troubleshooting, and safety rules.
 
 > Read https://raw.githubusercontent.com/zahidabdillahdev/local-memory/main/llms.txt and follow it to install, configure, and verify local-memory for my Hermes Agent. Prefer the zero-download FTS5 mode unless I explicitly ask for semantic recall.
 
@@ -60,7 +60,7 @@ Point the agent at the machine-readable onboarding file. It covers mode selectio
 
 ## Quick Install (Hermes Users)
 
-Requirements: Hermes Agent `>=0.21.6`. The plugin uses Python 3.10+, managed by Hermes.
+Requirements: Hermes Agent `>=0.21.6`. The plugin runs on Python 3.10 or newer, and Hermes manages the Python runtime it uses.
 
 ```bash
 # 1. Install the plugin
@@ -75,7 +75,7 @@ hermes local-memory stats --json
 hermes local-memory status --json
 ```
 
-`doctor --json` should report `status: ok`, or `warn`/`degraded` on a brand-new home before the first database exists or when a configured local embedding cache has no importable backend, with **0 failures**. Switching modes keeps existing facts. Only new embeddings use the new backend.
+`doctor --json` should report `status: ok`. On a brand-new home before the first database exists, or when a configured local embedding cache has no importable backend, it can report `warn` or `degraded`, but it should still show **0 failures**. Switching modes keeps existing facts, and only new embeddings use the new backend.
 
 The default install stays light. Local Hugging Face embeddings are optional and are not downloaded unless you opt in.
 
@@ -84,16 +84,16 @@ The default install stays light. Local Hugging Face embeddings are optional and 
 | Mode | Downloads | API key | Offline | Best for |
 |---|---|---|---|---|
 | **Zero-Download**<br/>FTS5 + temporal + graph | 0 MB | None | Yes | Default. Fast lexical and graph recall with zero setup. |
-| **BYOK OpenAI-compatible**<br/>`/v1/embeddings` | 0 MB | Provider key | No | Semantic recall with OpenRouter, OpenAI, Gemini, Voyage, Cohere, Jina, Mistral, Together, or local Ollama. |
+| **BYOK OpenAI-compatible**<br/>`/v1/embeddings` | 0 MB | Provider key | No | Semantic recall with OpenRouter, OpenAI, Gemini, Voyage, Cohere, Jina, Mistral, Together, Fireworks, or a local Ollama/LM Studio server. |
 | **Local embeddings**<br/>optional Hugging Face model | Extra packages + model | None | Yes | Fully offline semantic search when lexical recall is not enough. |
 
-`--embedding=none` or `fts-only` means FTS5 only: no embedding endpoint is called. Switch modes at any time with `hermes local-memory setup`; facts and history are preserved.
+`--embedding=none` and `fts-only` both mean FTS5 only, so no embedding endpoint is called. You can switch modes at any time with `hermes local-memory setup`; facts and history stay preserved.
 
 ## Optional semantic recall
 
 ### BYOK with your own key
 
-BYOK uses any OpenAI-compatible `/v1/embeddings` endpoint. Presets fill the base URL, a suggested model, and the key variable name. Hermes resolves the key through its profile-aware secret scope (`agent.secret_scope.get_secret`). The plugin never stores the key in config or reads `.env` files for credentials.
+BYOK works with any OpenAI-compatible `/v1/embeddings` endpoint. A preset fills the base URL, a suggested model, and the name of the key variable. Hermes resolves the key through its profile-aware secret scope (`agent.secret_scope.get_secret`), and the plugin never stores the key in config or reads `.env` files for credentials.
 
 ```bash
 export OPENROUTER_API_KEY="..."
@@ -101,9 +101,9 @@ hermes local-memory setup --embedding=openai-compatible --preset=openrouter --ye
 hermes local-memory doctor --json
 ```
 
-Available presets include `openrouter`, `openai`, `gemini`, `voyage`, `cohere`, `jina`, `mistral`, `together`, and `ollama`. Any OpenAI-compatible endpoint also works with `--base-url`. See [docs/configuration.md](docs/configuration.md#embeddings) for the full list and config shapes.
+Available presets include `openrouter`, `openai`, `gemini`, `voyage`, `cohere`, `jina`, `mistral`, `together`, `fireworks`, `ollama`, `lmstudio`, and `custom`. Any OpenAI-compatible endpoint also works with `--base-url`. See [docs/configuration.md](docs/configuration.md#embeddings) for the full list and config shapes.
 
-If an endpoint fails or has no key, recall falls back to FTS5 + temporal + graph and `trace`/`quality` show the reason. Model dimensions are fingerprinted. After a model or dimension change, run `hermes local-memory reindex --force`; facts, history, and links are preserved.
+If an endpoint fails or has no key, recall falls back to FTS5 + temporal + graph, and `trace` and `quality` show the reason. Model dimensions are fingerprinted. After changing the model or dimensions, run `hermes local-memory reindex --force`; facts, history, and links stay preserved.
 
 ### Local Hugging Face embeddings
 
@@ -120,7 +120,7 @@ The tested model matrix, prompt behavior, dtype rules, and gated-model notes liv
 
 ## Recall controls
 
-`local_memory_search` and `hermes local-memory search` expose a small set of optional controls. Default outputs stay compact.
+`local_memory_search` and `hermes local-memory search` accept a small set of optional controls. Default output stays compact.
 
 | Control | Where | Effect |
 |---|---|---|
@@ -134,14 +134,14 @@ The tested model matrix, prompt behavior, dtype rules, and gated-model notes liv
 
 ### Evidence and diagnostics
 
-The `local_memory_search` tool returns four evidence fields once at the top level of its JSON response, alongside `count` and `results`:
+The `local_memory_search` tool adds four evidence fields at the top level of its JSON response, alongside `ok`, `mode`, `count`, `results`, and `untrusted_notice`:
 
 - `evidence_tier`: `supported`, `related`, `none`, or `unjudged`.
 - `abstention_reason`: `no_candidates`, `gate_dropped`, `relative_margin`, or `evidence_floor`. It is `null` when results survive.
-- `candidate_count`: candidates considered.
-- `top_signal`: highest fused signal, or `null` when no result has a score. It is a ranking heuristic, not a calibrated probability.
+- `candidate_count`: number of candidates considered.
+- `top_signal`: highest fused signal, or `null` when no result has a score. It is a ranking heuristic without probability calibration.
 
-CLI `search` output omits these top-level evidence fields. Use the tool or `trace` for that decision layer.
+CLI `search` output omits these top-level evidence fields. Use the tool or `trace` when you need that decision layer.
 
 With `diagnostics=true`, each result row also includes:
 
@@ -152,9 +152,9 @@ Duplicates are removed after ranking. Distinct facts, negation differences, and 
 
 ### Temporal and change queries
 
-Search classifies the query as `general`, `historical`, `change`, or `date_range`. Temporal scoring uses `occurred_at`, `learned_at`, `valid_from`, and related dates. Invalid or out-of-range date expressions are ignored so they cannot stop a search.
+Search classifies each query as `general`, `historical`, `change`, or `date_range`. Temporal scoring uses `occurred_at`, `learned_at`, `valid_from`, and related dates. Invalid or out-of-range date expressions are ignored so they never stop a search.
 
-When a change query runs with `historical=true` or `include_superseded=true`, `search_hybrid` adds superseded predecessors through `superseded_by` and marks them with `supersession_of`. Normal scope, trust, quarantine, and harmful-feedback checks still apply.
+When a change query runs with `historical=true` or `include_superseded=true`, `search_hybrid` adds superseded predecessors through `superseded_by` and marks them with `supersession_of`. The usual scope, trust, quarantine, and harmful-feedback checks still apply.
 
 ## Evaluation
 
@@ -178,7 +178,7 @@ The report covers recall@1/3/5/10, MRR, nDCG@10, negative pass rate, stale hit r
   <img src="assets/pipeline.svg" alt="local-memory retrieval pipeline: FTS5, optional vectors, graph, evidence gate" width="900" />
 </p>
 
-One SQLite file holds scoped facts, archived turns, summaries, optional vectors, graph links, and feedback. Hooks call the provider in process. Bounded maintenance jobs run on an in-process worker, so there is no separate daemon or scheduler. Schema stays at v23. Full internals and option tables live in [docs/configuration.md](docs/configuration.md) and [docs/OPERATIONS.md](docs/OPERATIONS.md).
+One SQLite file holds scoped facts, archived turns, summaries, optional vectors, graph links, and feedback. Hooks call the provider in process, and bounded maintenance jobs run on an in-process worker, so there is no separate daemon or scheduler. The schema is at v23. Full internals and option tables live in [docs/configuration.md](docs/configuration.md) and [docs/OPERATIONS.md](docs/OPERATIONS.md).
 
 ### Architecture flowchart
 
@@ -241,11 +241,11 @@ flowchart TD
     linkStyle default stroke:#a89984,stroke-width:2px
 ```
 
-Prompt prefetch adds session summaries and the peer profile when relevant. Explicit search skips prefetch-only steps and returns fact rows plus top-level evidence metadata.
+Prompt prefetch adds session summaries and the peer profile when they are relevant. Explicit search skips prefetch-only steps and returns fact rows plus the top-level evidence metadata.
 
 ## Schema v23
 
-Schema v23 adds a nullable `observations.valid_to` column so extracted expiry times survive the pending-observation queue; existing observation rows keep `NULL`. The diagram shows the core tables and a subset of their columns; `meta`, `schema_migrations`, `jobs`, `recall_metrics`, `scopes`, `session_scopes`, `workspaces`, `consolidation_runs`, and `pipeline_runs` also exist.
+Schema v23 adds a nullable `observations.valid_to` column so extracted expiry times survive the pending-observation queue. Existing observation rows keep `NULL`. The diagram shows the core tables and a subset of their columns; `meta`, `schema_migrations`, `jobs`, `recall_metrics`, `scopes`, `session_scopes`, `workspaces`, `consolidation_runs`, and `pipeline_runs` also exist.
 
 ```mermaid
 erDiagram
@@ -371,8 +371,8 @@ The full command reference, TUI keys, review queue, stale lifecycle, evolution j
 - Memory data stays in `~/.hermes/local_memory.db` unless you export it or configure an embedding or LLM endpoint.
 - Secrets are detected and replaced before storage. API keys are stored only as variable names, never as values.
 - Optional embedding calls send only the text you query or store to the endpoint you configure.
-- **Optional LLM features:** with `session_summary_llm` (default `true`), a redacted and capped session transcript is sent to the configured Hermes model provider when a session ends. With `llm_extraction` (default `false`), redacted and capped turn text is sent for structured observation extraction. Set either flag to `false` to avoid those calls.
-- **Event retention:** `event_retention_days` and `max_events` default to `0`, which keeps events forever. Recommended values are `90` days and `50000` events. `doctor` prints an advisory when both are unbounded.
+- **Optional LLM features:** `session_summary_llm` defaults to `true`, so a redacted and capped session transcript is sent to the configured Hermes model provider when a session ends. `llm_extraction` defaults to `false`; when enabled, redacted and capped turn text is sent for structured observation extraction. Set either flag to `false` to avoid those calls.
+- **Event retention:** `event_retention_days` and `max_events` both default to `0`, which keeps events forever. Recommended starting values are `90` days and `50000` events. `doctor` prints an advisory when both are unbounded.
 - The database uses `0600` permissions, WAL, `PRAGMA secure_delete=ON`, and redaction before persistence. There is no telemetry and no remote configuration.
 - Recall makes no LLM calls and no network calls beyond an explicitly configured embedding endpoint.
 - The default tool surface stays at 7 tools. Opt-in `expose_operator_tools` adds read-only `local_memory_explain`, `local_memory_health`, and `local_memory_review`, plus `local_memory_feedback` (writes stored feedback) and `local_memory_improve` (can write because `dry_run` defaults to `false`).

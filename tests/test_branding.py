@@ -175,7 +175,7 @@ class BrandingTests(unittest.TestCase):
             readme,
         )
         for badge in (
-            "RELEASE-V1.4.0-fabd2f",
+            "RELEASE-V1.5.0-fabd2f",
             "PYTHON-3.10%2B-d5c4a1",
             "STORAGE-SQLITE-504945",
             "LICENSE-MIT-d5c4a1",

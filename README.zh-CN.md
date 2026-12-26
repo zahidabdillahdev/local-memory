@@ -14,7 +14,7 @@
   Hermes Agent 的本地优先持久记忆 · 仅一个 SQLite 文件，本地优先存储，可选 LLM 功能
 </p>
 <p align="center">
-  <img src="https://img.shields.io/badge/RELEASE-V1.4.0-fabd2f?style=for-the-badge&labelColor=282828" alt="Release v1.4.0" />
+  <img src="https://img.shields.io/badge/RELEASE-V1.5.0-fabd2f?style=for-the-badge&labelColor=282828" alt="Release v1.5.0" />
   <img src="https://img.shields.io/badge/PYTHON-3.10%2B-d5c4a1?style=for-the-badge&labelColor=282828" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/STORAGE-SQLITE-504945?style=for-the-badge&labelColor=282828" alt="SQLite" />
   <img src="https://img.shields.io/badge/LICENSE-MIT-d5c4a1?style=for-the-badge&labelColor=282828" alt="MIT License" />
@@ -31,26 +31,26 @@
   <a href="#文档">文档</a>
 </p>
 
-**免费开源（MIT）。没有云端锁定，也没有配额和遥测。**
+**免费开源（MIT），没有云端锁定、配额或遥测。**
 
-`local-memory` 用一个 SQLite 文件为 Hermes Agent 提供持久记忆。它保存持久事实、脱敏后的对话轮次、会话摘要、图谱链接、可选向量和检索反馈。召回在进程内完成，热路径不调用 LLM。默认模式不需要云账号、向量数据库、守护进程或模型下载。可选的 LLM 功能只在启用时使用配置好的 Hermes 模型提供商（见[隐私、安全与披露](#隐私安全与披露)）。
+`local-memory` 用一个 SQLite 文件为 Hermes Agent 提供持久记忆，保存持久事实、脱敏后的对话轮次、会话摘要、图谱链接、可选向量和检索反馈。召回在进程内完成，热路径不调用 LLM；默认模式不需要云账号、向量数据库、守护进程或模型下载。可选的 LLM 功能只在启用时调用已配置的 Hermes 模型提供商（见[隐私、安全与披露](#隐私安全与披露)）。
 
 ## 为什么使用它
 
 | | |
 |---|---|
-| **默认 7 个 Agent 工具** | 搜索、添加、更新、删除、结果反馈、会话、事件。 |
+| **默认 7 个 Agent 工具** | 搜索、添加、更新、删除、结果反馈、会话和事件。 |
 | **轻量默认安装** | 基础依赖是 `textual`、`rich`、`numpy`。PyTorch、Transformers 和 Sentence-Transformers 属于可选 `local-embeddings` extra。 |
 | **可解释召回** | 证据等级、拒绝回答原因、来源、排序信号、token 预算、`trace`、`preview`、`quality` 和 7 标签页 TUI。 |
 | **时间与脉络感知** | 查询意图、替代历史、时序评分，以及基于 `fact_links` 的有界图谱遍历。 |
 | **可测量** | 可重复的评估框架覆盖召回、排序、负例、过期结果、重复、证据覆盖、token、延迟和内存。 |
 | **一个你拥有的文件** | SQLite 使用 WAL 和 `0600` 权限。可导出 JSONL 或 Markdown，用于 Git 和 dotfiles 同步。 |
 
-最近一次 QC 实测，全新进程召回约 88 ms，`doctor` 约 61 ms。NumPy 只在向量打分时加载。
+最近一次实测，全新进程召回约 88 ms，`doctor` 约 61 ms。NumPy 只在向量打分时加载。
 
 ## 使用 AI Agent 安装？
 
-把 Agent 指向机器可读的安装说明。其中包含模式选择、非交互命令、验证流程、排错和安全规则。
+如果由 AI Agent 帮你安装 local-memory，请让它先阅读机器可读的安装说明。里面包含模式选择、非交互命令、验证流程、排错和安全规则。
 
 > 阅读 https://raw.githubusercontent.com/zahidabdillahdev/local-memory/main/llms.txt，并按照说明为我的 Hermes Agent 安装、配置并验证 local-memory。除非我明确要求语义召回，否则优先使用零下载的 FTS5 模式。
 
@@ -60,7 +60,7 @@
 
 ## 快速安装（Hermes 用户）
 
-要求：Hermes Agent `>=0.21.6`。插件使用 Python 3.10+，由 Hermes 管理运行时。
+要求：Hermes Agent `>=0.21.6`。插件需要 Python 3.10 或更新版本，运行时由 Hermes 管理。
 
 ```bash
 # 1. 安装插件
@@ -75,25 +75,25 @@ hermes local-memory stats --json
 hermes local-memory status --json
 ```
 
-`doctor --json` 应报告 `status: ok`。在全新 home 中首次数据库尚不存在，或配置的本地向量缓存没有可导入后端时，可能显示 `warn`/`degraded`，但应为 **0 个失败项**。切换模式不会重写已有事实，只有新向量会使用新后端。
+`doctor --json` 应报告 `status: ok`。在全新 home 中首次数据库尚不存在，或配置的本地向量缓存没有可导入后端时，可能显示 `warn` 或 `degraded`，但应为 **0 个失败项**。切换模式会保留已有事实，只有新向量会使用新后端。
 
-默认安装保持轻量。本地 Hugging Face 向量属于可选功能，只有明确选择时才会下载。
+默认安装保持轻量。本地 Hugging Face 向量属于可选功能，只有你明确选择时才会下载。
 
 ## 十秒钟选择运行模式
 
 | 模式 | 下载 | API 密钥 | 离线 | 适合场景 |
 |---|---|---|---|---|
 | **零下载**<br/>FTS5 + 时序 + 图谱 | 0 MB | 不需要 | 是 | 默认模式。无需配置，快速进行词法和图谱召回。 |
-| **BYOK OpenAI 兼容**<br/>`/v1/embeddings` | 0 MB | 服务商密钥 | 否 | 使用 OpenRouter、OpenAI、Gemini、Voyage、Cohere、Jina、Mistral、Together 或本地 Ollama 做语义召回。 |
+| **BYOK OpenAI 兼容**<br/>`/v1/embeddings` | 0 MB | 服务商密钥 | 否 | 使用 OpenRouter、OpenAI、Gemini、Voyage、Cohere、Jina、Mistral、Together、Fireworks 或本地 Ollama/LM Studio 服务做语义召回。 |
 | **本地向量**<br/>可选 Hugging Face 模型 | extra 包 + 模型 | 不需要 | 是 | 词法召回不够时，使用完全离线的语义搜索。 |
 
-`--embedding=none` 或 `fts-only` 表示只用 FTS5，不调用任何向量端点。随时可以用 `hermes local-memory setup` 切换模式，事实和历史会保留。
+`--embedding=none` 与 `fts-only` 都表示只用 FTS5，不会调用任何向量端点。随时可以用 `hermes local-memory setup` 切换模式，事实和历史会保留。
 
 ## 可选语义召回
 
 ### 使用自己的密钥（BYOK）
 
-BYOK 支持任何 OpenAI 兼容的 `/v1/embeddings` 端点。预设会填充 base URL、建议模型和密钥变量名。Hermes 通过 profile 感知的 secret scope（`agent.secret_scope.get_secret`）解析密钥。插件不会把密钥写进配置，也不会为读取凭据去读 `.env` 文件。
+BYOK 支持任何 OpenAI 兼容的 `/v1/embeddings` 端点。预设会填入 base URL、建议模型和密钥变量名。Hermes 通过 profile 感知的 secret scope（`agent.secret_scope.get_secret`）解析密钥；插件不会把密钥写进配置，也不会为读取凭据去读 `.env` 文件。
 
 ```bash
 export OPENROUTER_API_KEY="..."
@@ -101,13 +101,13 @@ hermes local-memory setup --embedding=openai-compatible --preset=openrouter --ye
 hermes local-memory doctor --json
 ```
 
-可用预设包括 `openrouter`、`openai`、`gemini`、`voyage`、`cohere`、`jina`、`mistral`、`together` 和 `ollama`。任何 OpenAI 兼容端点都可以用 `--base-url`。完整列表和配置形态见 [docs/configuration.md](docs/configuration.md#embeddings)。
+可用预设包括 `openrouter`、`openai`、`gemini`、`voyage`、`cohere`、`jina`、`mistral`、`together`、`fireworks`、`ollama`、`lmstudio` 和 `custom`。任何 OpenAI 兼容端点也可以用 `--base-url`。完整列表和配置形态见 [docs/configuration.md](docs/configuration.md#embeddings)。
 
-如果端点失败或没有密钥，召回会回退到 FTS5 + 时序 + 图谱，`trace` 和 `quality` 会显示原因。模型维度带指纹。更换模型或维度后，运行 `hermes local-memory reindex --force`，事实、历史和链接会保留。
+如果端点失败或没有密钥，召回会回退到 FTS5 + 时序 + 图谱，`trace` 和 `quality` 会显示原因。模型维度带有指纹；更换模型或维度后运行 `hermes local-memory reindex --force`，事实、历史和链接会保留。
 
 ### 本地 Hugging Face 向量
 
-本地向量使用可选 `local-embeddings` extra。选择该模式前，请在运行插件的 Python 环境中安装：
+本地向量需要可选的 `local-embeddings` extra。请在运行插件的 Python 环境中安装后再选择该模式：
 
 ```bash
 python -m pip install -e ".[local-embeddings]"
@@ -120,7 +120,7 @@ hermes local-memory reindex --force
 
 ## 召回控制
 
-`local_memory_search` 和 `hermes local-memory search` 提供少量可选控制。默认输出保持精简。
+`local_memory_search` 和 `hermes local-memory search` 支持少量可选控制。默认输出保持精简。
 
 | 控制项 | 使用位置 | 作用 |
 |---|---|---|
@@ -134,12 +134,12 @@ hermes local-memory reindex --force
 
 ### 证据与诊断
 
-`local_memory_search` 工具在 JSON 响应的顶层返回一次证据字段，位于 `count` 和 `results` 旁边：
+`local_memory_search` 工具在 JSON 响应顶层增加四个证据字段，与 `ok`、`mode`、`count`、`results` 和 `untrusted_notice` 并列：
 
 - `evidence_tier`：`supported`、`related`、`none` 或 `unjudged`。
 - `abstention_reason`：`no_candidates`、`gate_dropped`、`relative_margin` 或 `evidence_floor`。有结果返回时为 `null`。
 - `candidate_count`：参与排序的候选数量。
-- `top_signal`：最高融合信号；没有任何结果带分数时为 `null`。它是排序启发值，不是校准后的概率。
+- `top_signal`：最高融合信号；没有任何结果带分数时为 `null`。它是排序启发值，没有经过概率校准。
 
 CLI `search` 输出不包含这些顶层证据字段。需要这层判定时请使用工具或 `trace`。
 
@@ -152,7 +152,7 @@ CLI `search` 输出不包含这些顶层证据字段。需要这层判定时请�
 
 ### 时序与变更查询
 
-搜索会把查询分类为 `general`、`historical`、`change` 或 `date_range`。时序评分使用 `occurred_at`、`learned_at`、`valid_from` 等日期。非法或超出范围的日期表达会被忽略，不会中断搜索。
+搜索会把每个查询分类为 `general`、`historical`、`change` 或 `date_range`。时序评分使用 `occurred_at`、`learned_at`、`valid_from` 等日期。非法或超出范围的日期表达会被忽略，不会中断搜索。
 
 当变更查询携带 `historical=true` 或 `include_superseded=true` 时，`search_hybrid` 会通过 `superseded_by` 加入被替代的前序事实，并用 `supersession_of` 标记。作用域、信任、隔离和有害反馈检查仍然生效。
 
@@ -178,7 +178,7 @@ python3 -m core.eval_recall --db ./local-memory-eval.db \
   <img src="assets/pipeline.svg" alt="local-memory 检索流水线：FTS5、可选向量、图谱、证据门控" width="900" />
 </p>
 
-一个 SQLite 文件保存带作用域的事实、归档轮次、摘要、可选向量、图谱链接和反馈。Hooks 在进程内调用 provider。有界维护任务运行在进程内 job worker 上，因此没有单独的守护进程或调度器。Schema 保持 v23。完整内部机制和配置表见 [docs/configuration.md](docs/configuration.md) 与 [docs/OPERATIONS.md](docs/OPERATIONS.md)。
+一个 SQLite 文件保存带作用域的事实、归档轮次、摘要、可选向量、图谱链接和反馈。Hooks 在进程内调用 provider，有界维护任务运行在进程内 job worker 上，因此没有单独的守护进程或调度器。Schema 当前为 v23。完整内部机制和配置表见 [docs/configuration.md](docs/configuration.md) 与 [docs/OPERATIONS.md](docs/OPERATIONS.md)。
 
 ### 架构流程图
 
@@ -245,7 +245,7 @@ flowchart TD
 
 ## Schema v23
 
-Schema v23 新增可空的 `observations.valid_to` 列，让提取出的过期时间在待审核 observation 队列中不会丢失；已有的 observation 行保持 `NULL`。下图展示核心表及部分列；另有 `meta`、`schema_migrations`、`jobs`、`recall_metrics`、`scopes`、`session_scopes`、`workspaces`、`consolidation_runs` 和 `pipeline_runs`。
+Schema v23 新增可空的 `observations.valid_to` 列，让提取出的过期时间在待审核 observation 队列中不会丢失。已有的 observation 行保持 `NULL`。下图展示核心表及部分列；另有 `meta`、`schema_migrations`、`jobs`、`recall_metrics`、`scopes`、`session_scopes`、`workspaces`、`consolidation_runs` 和 `pipeline_runs`。
 
 ```mermaid
 erDiagram
@@ -371,8 +371,8 @@ hermes local-memory tui
 - 记忆数据保存在 `~/.hermes/local_memory.db`，除非你导出或配置了向量或 LLM 端点。
 - 密钥在存储前会被检测并替换。API 密钥只保存变量名，不保存值。
 - 可选的向量调用只把你查询或存储的文本发送到你配置的端点。
-- **可选 LLM 功能：**`session_summary_llm` 默认 `true`，会话结束时会把脱敏并截断的会话文本发送给配置的 Hermes 模型提供商。`llm_extraction` 默认 `false`，启用时会把脱敏并截断的轮次文本发送给模型做结构化 observation 抽取。将任一标志设为 `false` 可避免对应调用。
-- **事件保留：**`event_retention_days` 和 `max_events` 默认都是 `0`，即永久保留事件。推荐值为 `90` 天和 `50000` 条事件。两者都无上限时，`doctor` 会给出提示。
+- **可选 LLM 功能：**`session_summary_llm` 默认 `true`，会话结束时会把已脱敏并截断的会话文本发送给配置的 Hermes 模型提供商。`llm_extraction` 默认 `false`，启用时会发送已脱敏并截断的轮次文本给模型做结构化 observation 抽取。将任一标志设为 `false` 可避免对应调用。
+- **事件保留：**`event_retention_days` 和 `max_events` 默认都是 `0`，即永久保留事件。建议从 `90` 天和 `50000` 条事件开始。两者都无上限时，`doctor` 会给出提示。
 - 数据库使用 `0600` 权限、WAL、`PRAGMA secure_delete=ON`，并在持久化前脱敏。没有遥测，也没有远程配置。
 - 召回路径不调用 LLM；除显式配置的向量端点外，不发起网络请求。
 - 默认工具面保持 7 个工具。可选的 `expose_operator_tools` 会增加只读的 `local_memory_explain`、`local_memory_health` 和 `local_memory_review`，以及会写入反馈的 `local_memory_feedback` 和可写入的 `local_memory_improve`（`dry_run` 默认 `false`）。

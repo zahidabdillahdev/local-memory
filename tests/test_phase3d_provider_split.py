@@ -161,8 +161,8 @@ class ProviderSplitStructureTests(unittest.TestCase):
             "RecallStatus",
         ):
             self.assertTrue(hasattr(self.module, name), name)
-        self.assertEqual(self.module._PLUGIN_VERSION, "1.4.0")
-        self.assertEqual(provider_common._PLUGIN_VERSION, "1.4.0")
+        self.assertEqual(self.module._PLUGIN_VERSION, "1.5.0")
+        self.assertEqual(provider_common._PLUGIN_VERSION, "1.5.0")
         self.assertEqual(
             self.module.logger.name,
             self.module.__name__,

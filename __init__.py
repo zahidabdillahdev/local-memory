@@ -312,7 +312,7 @@ except ImportError:  # direct import from the plugin directory
 
 
 # Release metadata source of truth scanned by doctor's release:metadata check.
-_PLUGIN_VERSION = "1.4.0"
+_PLUGIN_VERSION = "1.5.0"
 
 
 class LocalMemoryProvider(
