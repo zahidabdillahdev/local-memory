@@ -148,7 +148,7 @@ class DoctorTests(unittest.TestCase):
         plugin = checks["runtime:plugin-version"]
         schema = checks["database:schema"]
         self.assertEqual(plugin.status, doctor.OK)
-        self.assertEqual(plugin.details["expected"], "1.4.0")
+        self.assertEqual(plugin.details["expected"], "1.5.0")
         self.assertEqual(schema.status, doctor.OK)
         self.assertEqual(schema.details["version"], 23)
         self.assertEqual(schema.details["expected"], 23)

@@ -6,6 +6,8 @@ independent of the package version and is called out explicitly.
 
 ## [Unreleased]
 
+## [1.5.0] — 2026-12-26
+
 ### Schema
 
 - SQLite schema v23 adds a nullable `observations.valid_to` column so extracted
