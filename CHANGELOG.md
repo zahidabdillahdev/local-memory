@@ -17,6 +17,12 @@ independent of the package version and is called out explicitly.
 
 ### Fixed
 
+- The settings panel and runtime config reader now agree:
+  `read_config_fields()` returns every `DEFAULT_CONFIG` key, including the 18
+  fields previously missing from `CONFIG_SCHEMA` read-back;
+  `get_config_schema()` covers all of `DEFAULT_CONFIG` instead of a partial
+  list; and the TUI config-path reader uses the shared
+  `core.config.load_config_file()` loader.
 - CLI commands now share one top-level error boundary: storage,
   schema-version, and OS errors print the original message and exit 1, while
   date/input errors print the original message and exit 2. With `--json` the
