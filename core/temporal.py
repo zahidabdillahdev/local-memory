@@ -457,7 +457,6 @@ def _row_is_historical(row: dict[str, Any]) -> bool:
 def fact_temporal_score(
     row: dict[str, Any],
     intent: TemporalIntent | None,
-    reference_date: datetime | None = None,
 ) -> float:
     """Score how well a fact's timestamps match a classified temporal intent."""
 

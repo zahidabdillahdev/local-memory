@@ -663,6 +663,7 @@ class ConflictDetector:
         *,
         category: str = "general",
     ) -> ConflictDecision:
+        del category
         if candidate is None:
             return ConflictDecision("coexist", "no conflict candidate")
         old_text = str(candidate.fact.get("text") or "")

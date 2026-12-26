@@ -991,6 +991,7 @@ class LocalMemoryProvider(MemoryProvider):
     def _handle_dream_job(
         self, payload: dict[str, Any], job: dict[str, Any]
     ) -> None:
+        del job
         store = self._store
         if not store:
             raise RuntimeError("local memory store is not available; retry the job")
@@ -1071,6 +1072,7 @@ class LocalMemoryProvider(MemoryProvider):
     def _handle_evolve_fact_job(
         self, payload: dict[str, Any], job: dict[str, Any]
     ) -> None:
+        del job
         store = self._store
         if not store:
             raise RuntimeError(
@@ -1103,6 +1105,7 @@ class LocalMemoryProvider(MemoryProvider):
     def _handle_refresh_summary_job(
         self, payload: dict[str, Any], job: dict[str, Any]
     ) -> None:
+        del job
         store = self._store
         sessions = self._sessions
         if not store or sessions is None:
@@ -1122,6 +1125,7 @@ class LocalMemoryProvider(MemoryProvider):
     def _handle_consolidate_job(
         self, payload: dict[str, Any], job: dict[str, Any]
     ) -> None:
+        del job
         store = self._store
         if not store:
             raise RuntimeError(
@@ -2139,6 +2143,7 @@ class LocalMemoryProvider(MemoryProvider):
             return False
 
         def fallback(row: dict[str, Any], observation: dict[str, Any]) -> None:
+            del observation
             resolver.resolve(
                 row,
                 peer_id=peer_id,
@@ -2411,6 +2416,7 @@ class LocalMemoryProvider(MemoryProvider):
     def _handle_maintenance_job(
         self, payload: dict[str, Any], job: dict[str, Any]
     ) -> None:
+        del payload, job
         store = self._store
         if not store:
             raise RuntimeError(
@@ -3883,6 +3889,7 @@ class LocalMemoryProvider(MemoryProvider):
         }
 
     def queue_prefetch(self, query: str, *, session_id: str = "") -> None:
+        del query, session_id
         # SQLite FTS5 on a personal-sized store is fast enough to query directly.
         # Keep the hook so a future embedding index can move recall to a worker.
         return None
@@ -3895,6 +3902,7 @@ class LocalMemoryProvider(MemoryProvider):
     # -- write path --------------------------------------------------------
 
     def on_turn_start(self, turn_number: int, message: str, **kwargs: Any) -> None:
+        del turn_number, message, kwargs
         self._turn_memory_written = False
 
     def sync_turn(
@@ -4048,6 +4056,7 @@ class LocalMemoryProvider(MemoryProvider):
         require_checkpoint: bool = False,
         **kwargs: Any,
     ) -> str:
+        del kwargs
         if not self._store:
             if require_checkpoint:
                 raise RuntimeError("local-memory is not initialized")
@@ -5034,6 +5043,7 @@ class LocalMemoryProvider(MemoryProvider):
     def handle_tool_call(
         self, tool_name: str, args: dict[str, Any], **kwargs: Any
     ) -> str:
+        del kwargs
         if not self._store:
             return _error("local memory is not initialized")
         try:
@@ -5937,11 +5947,7 @@ class LocalMemoryProvider(MemoryProvider):
             stats["session_learnings"] = self._store.session_learning_stats()
             stats["llm_available"] = self._llm is not None
             stats["peer_id"] = self._peer_id
-            stats["job_health"] = self._store.job_health(
-                stale_after_seconds=float(
-                    self._config.get("job_stale_after_seconds", 900)
-                )
-            )
+            stats["job_health"] = self._store.job_health()
             stats["embedding_health"] = self._embedding_health()
             stats["recall_metrics"] = self._store.recall_metrics_stats(
                 max_rows=int(self._config.get("recall_metrics_max_rows", 500))

@@ -17,9 +17,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import core.doctor as doctor  # noqa: E402
-import core.release_check as release_check  # noqa: E402
-import core.render as render  # noqa: E402
+import core.doctor as doctor
+import core.release_check as release_check
+import core.render as render
 
 UPDATE_COMMAND = "hermes plugins update local-memory"
 EXPECTED_NOTICE = (

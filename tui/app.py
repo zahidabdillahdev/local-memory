@@ -1177,6 +1177,7 @@ class MemoryTUIApp(App[None]):
     def on_tabbed_content_tab_activated(
         self, event: TabbedContent.TabActivated
     ) -> None:
+        del event
         # Mouse clicks and numeric shortcuts both land here; the activation
         # work is render-only unless the active pane needs a cache refresh.
         if self._closing:
@@ -1318,6 +1319,7 @@ class MemoryTUIApp(App[None]):
     def check_action(
         self, action: str, parameters: tuple[object, ...]
     ) -> bool | None:
+        del parameters
         if len(self.screen_stack) > 1:
             return True if action == "quit" else False
         try:

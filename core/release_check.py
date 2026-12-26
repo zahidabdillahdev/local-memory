@@ -200,11 +200,11 @@ def latest_release(timeout: float = DEFAULT_TIMEOUT) -> dict[str, Any] | None:
         return cached
     try:
         release = _fetch_latest_release(timeout=timeout)
-    except Exception:  # noqa: BLE001 - release checks must never break doctor
+    except Exception:
         release = None
     try:
         _write_cache(release)
-    except Exception:  # noqa: BLE001 - cache failures are never user-facing
+    except Exception:
         pass
     return release
 
@@ -236,7 +236,7 @@ def check_for_update(
             tag=tag,
             url=str(release.get("url") or ""),
         )
-    except Exception:  # noqa: BLE001 - release checks must never break doctor
+    except Exception:
         return None
 
 

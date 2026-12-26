@@ -102,6 +102,11 @@ independent of the package version and is called out explicitly.
 
 ### Changed
 
+- Removed dead parameters from `MemoryStore.job_health()`,
+  `fact_temporal_score()`, and `Consolidator._build_llm_representation()`,
+  along with their unused internal call arguments. Removed unused `noqa`
+  directives and cleaned intentional unused-argument findings in production
+  code without changing behavior or public interfaces.
 - Prefetch now drops hybrid fact candidates whose score is far below the best
   match (`prefetch_relative_floor`, default `0.6`; `0` disables). Lexical-only
   prefetch is unchanged.

@@ -354,6 +354,7 @@ def resolve_secret_value(
     mapping, or a one-argument callable as ``secret_scope``.
     """
 
+    del hermes_home
     name = str(key or "").strip()
     if not name:
         return ""
@@ -747,6 +748,7 @@ class HashEmbeddingProvider(EmbeddingProvider):
     def embed(
         self, texts: Sequence[str], *, timeout: float | None = None
     ) -> list[list[float]]:
+        del timeout
         vectors: list[list[float]] = []
         for text in texts:
             vector = [0.0] * self._dimensions
@@ -1298,6 +1300,7 @@ class LocalHFEmbeddingProvider(EmbeddingProvider):
     def embed(
         self, texts: Sequence[str], *, timeout: float | None = None
     ) -> list[list[float]]:
+        del timeout
         return self._encode(texts, query=False)
 
     def embed_query(

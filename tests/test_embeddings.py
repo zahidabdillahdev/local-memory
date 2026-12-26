@@ -35,7 +35,7 @@ from core.embeddings import (  # noqa: E402
     cosine,
     pack_vector,
     unpack_vector,
-)  # noqa: E402
+)
 from core.sessions import SessionRecall  # noqa: E402
 from core.store import MemoryStore  # noqa: E402
 

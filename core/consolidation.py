@@ -568,7 +568,6 @@ class Consolidator:
         self,
         facts: Iterable[dict[str, Any]],
         *,
-        peer_id: str,
         max_facts: int,
     ) -> str:
         if self._llm is None:
@@ -809,7 +808,6 @@ class Consolidator:
                         representation = self._call_with_timeout(
                             lambda: self._build_llm_representation(
                                 representation_facts,
-                                peer_id=peer_id,
                                 max_facts=max(
                                     20,
                                     int(

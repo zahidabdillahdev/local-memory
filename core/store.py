@@ -29,7 +29,7 @@ try:
         chunk_embedding_coverage,
         cosine,
         embedding_index_coverage,
-        pack_vector,  # noqa: F401 - re-exported for older imports
+        pack_vector,
         unpack_vector,
     )
     from .evolution import (
@@ -37,7 +37,7 @@ try:
         enqueue_fact_evolution,
     )
     from .fact_semantics import active_fact_sql as _active_fact_sql
-    from .fact_semantics import fact_is_active, utc_now  # noqa: F401
+    from .fact_semantics import fact_is_active, utc_now
     from .hardening import (
         harden_database,
         normalize_unicode_text,
@@ -95,7 +95,7 @@ except ImportError:  # direct import from the plugin directory
         enqueue_fact_evolution,
     )
     from core.fact_semantics import active_fact_sql as _active_fact_sql
-    from core.fact_semantics import fact_is_active, utc_now  # noqa: F401
+    from core.fact_semantics import fact_is_active, utc_now
     from core.hardening import (
         harden_database,
         normalize_unicode_text,
@@ -2519,7 +2519,7 @@ class MemoryStore:
         project without ever auto-superseding it.
         """
 
-        del category  # category compatibility is decided by ConflictDetector
+        del category, scope_id  # compatibility is decided by ConflictDetector
         terms = query_terms(text)
         rows: list[dict[str, Any]] = []
         if terms:
@@ -6217,7 +6217,7 @@ class MemoryStore:
                 )
             return True
 
-    def job_health(self, *, stale_after_seconds: float = 900.0) -> dict[str, Any]:
+    def job_health(self) -> dict[str, Any]:
         now_dt = datetime.now(timezone.utc)
         with self._lock:
             counts = {
@@ -10922,7 +10922,6 @@ class MemoryStore:
     def _import_similar_fact_locked(
         self,
         text: Any,
-        category: str,
         scope_id: str,
         peer_id: str,
         workspace_id: str,
@@ -11078,7 +11077,7 @@ class MemoryStore:
                         existing = None
                         if not valid_to:
                             existing = self._import_similar_fact_locked(
-                                text, category, rec_scope, rec_peer, rec_ws
+                                text, rec_scope, rec_peer, rec_ws
                             )
                         if existing is not None:
                             existing_id = int(existing["id"])

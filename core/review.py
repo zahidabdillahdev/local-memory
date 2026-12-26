@@ -18,8 +18,8 @@ try:
         revalidate_observation_conflicts,
     )
     from .stale import (
-        STALE_AGE_DAYS,  # noqa: F401 - re-exported for compatibility
-        STALE_MIN_IMPORTANCE,  # noqa: F401 - re-exported for compatibility
+        STALE_AGE_DAYS,
+        STALE_MIN_IMPORTANCE,
         STALE_PROTECTED_CATEGORIES,
         stale_predicate,
     )
