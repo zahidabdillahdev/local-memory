@@ -102,6 +102,12 @@ independent of the package version and is called out explicitly.
 
 ### Changed
 
+- Home-relative path rendering now uses one shared
+  `core.paths.display_path()` helper across `core/cli.py`, the provider, and
+  the TUI instead of duplicated `_display_path`/`_short_path`
+  implementations; TUI custom config paths keep using the shared
+  `core.config.load_config_file()` loader. Embedding and doctor flag coercion
+  now delegates to `core.config._coerce_bool()` with identical behavior.
 - Removed dead parameters from `MemoryStore.job_health()`,
   `fact_temporal_score()`, and `Consolidator._build_llm_representation()`,
   along with their unused internal call arguments. Removed unused `noqa`

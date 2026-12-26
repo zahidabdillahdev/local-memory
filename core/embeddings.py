@@ -554,6 +554,11 @@ class EmbeddingConfig:
         *,
         hermes_home: str | Path | None = None,
     ) -> "EmbeddingConfig":
+        try:
+            from .config import _coerce_bool
+        except ImportError:  # direct import from the plugin directory
+            from core.config import _coerce_bool
+
         provider = normalize_embedding_provider(config.get("embedding_provider"))
         preset = normalize_embedding_preset(config.get("embedding_preset"))
         raw_provider = str(config.get("embedding_provider") or "").strip().lower()
@@ -642,10 +647,9 @@ class EmbeddingConfig:
             local_dtype=str(config.get("embedding_dtype") or "auto").strip().lower()
             or "auto",
             local_max_seq_length=local_max_seq_length,
-            local_files_only=str(
-                config.get("embedding_local_files_only", True)
-            ).strip().lower()
-            in {"1", "true", "yes", "on"},
+            local_files_only=_coerce_bool(
+                str(config.get("embedding_local_files_only", True)), False
+            ),
             local_query_prompt=(
                 ""
                 if config.get("embedding_query_prompt") is None
@@ -655,10 +659,9 @@ class EmbeddingConfig:
             local_attn_implementation=str(
                 config.get("embedding_attn_implementation") or "sdpa"
             ).strip(),
-            local_trust_remote_code=str(
-                config.get("embedding_trust_remote_code", False)
-            ).strip().lower()
-            in {"1", "true", "yes", "on"},
+            local_trust_remote_code=_coerce_bool(
+                str(config.get("embedding_trust_remote_code", False)), False
+            ),
         )
 
 

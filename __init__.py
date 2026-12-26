@@ -93,6 +93,7 @@ from .core.extraction import (
 )
 from .core.jobs import JobWorker
 from .core.maintenance import backup_if_due, backup_status, resolve_backup_dir
+from .core.paths import display_path as _display_path
 from .core.promotion import (
     promote_fact_to_builtin,
     promotion_available,
@@ -171,16 +172,6 @@ _ACTIVE_READY_MESSAGE = (
     "Your local-memory is active and ready. Run 'hermes local-memory doctor' "
     "to check your setup or 'hermes local-memory tui' to open the TUI."
 )
-
-
-def _display_path(path: Any) -> str:
-    """Render a path relative to the user's home when possible."""
-
-    expanded = Path(path).expanduser()
-    try:
-        return f"~/{expanded.relative_to(Path.home())}"
-    except ValueError:
-        return str(expanded)
 
 
 def _is_compressed_summary_message(message: Any) -> bool:

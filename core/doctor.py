@@ -25,6 +25,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 try:
+    from .config import _coerce_bool
     from .embeddings import _safe_url, resolve_secret_value
     from .hardening import (
         checksum_path_for,
@@ -35,6 +36,7 @@ try:
     )
     from .maintenance import resolve_backup_dir
 except ImportError:  # direct import from the plugin directory
+    from core.config import _coerce_bool
     from core.embeddings import _safe_url, resolve_secret_value
     from core.hardening import (
         checksum_path_for,
@@ -944,9 +946,9 @@ def _embedding_status(
                 "model_incomplete_files": len(health["incomplete_files"]),
             }
         )
-        local_only = str(
-            config.get("embedding_local_files_only", True)
-        ).strip().lower() in {"1", "true", "yes", "on"}
+        local_only = _coerce_bool(
+            str(config.get("embedding_local_files_only", True)), False
+        )
         if not health["weights_complete"] and local_only:
             return "incomplete_model_cache", details
         return "ready", details
@@ -1438,9 +1440,9 @@ def _embedding_detail_checks(
         cache = _hf_cache_dir(config, cache_dir)
         model = str(config.get("embedding_model") or "text-embedding-3-small")
         health = _model_cache_health(cache, model)
-        local_only = str(
-            config.get("embedding_local_files_only", True)
-        ).strip().lower() in {"1", "true", "yes", "on"}
+        local_only = _coerce_bool(
+            str(config.get("embedding_local_files_only", True)), False
+        )
         complete = bool(health["weights_complete"])
         status = OK if complete else (FAIL if local_only else WARN)
         if not health["exists"]:
