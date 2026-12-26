@@ -12,10 +12,10 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import core.doctor as doctor  # noqa: E402
-from core import cli  # noqa: E402
-from core.config import embedding_setup_values  # noqa: E402
-from core.embeddings import (  # noqa: E402
+import core.doctor as doctor
+from core import cli
+from core.config import embedding_setup_values
+from core.embeddings import (
     EmbeddingConfig,
     EmbeddingIndex,
     HashEmbeddingProvider,
@@ -24,7 +24,7 @@ from core.embeddings import (  # noqa: E402
     local_embedding_prompt_plan,
     resolve_local_embedding_profile,
 )
-from core.store import MemoryStore  # noqa: E402
+from core.store import MemoryStore
 
 
 class LocalEmbeddingProfileTests(unittest.TestCase):

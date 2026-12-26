@@ -17,8 +17,8 @@ try:
     from .embeddings import cosine
     from .scoping import normalize_scope_id
     from .stale import (
-        STALE_AGE_DAYS,  # noqa: F401 - re-exported for compatibility
-        STALE_MIN_IMPORTANCE,  # noqa: F401 - re-exported for compatibility
+        STALE_AGE_DAYS,
+        STALE_MIN_IMPORTANCE,
         stale_predicate,
     )
     from .stale import age_days as _stale_age_days

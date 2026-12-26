@@ -10,9 +10,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from core.review import build_review_queue  # noqa: E402
-from core.store import MemoryStore  # noqa: E402
-from tui.data import MemoryTUI  # noqa: E402
+from core.review import build_review_queue
+from core.store import MemoryStore
+from tui.data import MemoryTUI
 
 
 class ReviewQueueBoundTests(unittest.TestCase):

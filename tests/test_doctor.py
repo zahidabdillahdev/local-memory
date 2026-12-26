@@ -29,7 +29,7 @@ import core.render as render
 from core.config import _coerce_config, _load_config
 from core.hardening import checksum_path_for, verify_checksum
 from core.maintenance import backup_if_due
-from core.render import doctor_summary_line  # noqa: E402
+from core.render import doctor_summary_line
 from core.sessions import SessionRecall
 from core.store import MemoryStore
 

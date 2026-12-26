@@ -26,7 +26,7 @@ from core.embeddings import (  # noqa: E402
     OpenAIEmbeddingProvider,
     build_embedder,
     resolve_secret_value,
-)  # noqa: E402
+)
 from core.store import MemoryStore  # noqa: E402
 
 

@@ -142,7 +142,7 @@ class LifecycleInvariantTests(unittest.TestCase):
             def do_shutdown() -> None:
                 try:
                     provider.shutdown()
-                except BaseException as exc:  # noqa: BLE001
+                except BaseException as exc:
                     errors.append(exc)
 
             closer = threading.Thread(target=do_shutdown, daemon=True)

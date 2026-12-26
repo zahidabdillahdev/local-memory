@@ -2049,6 +2049,7 @@ def _sqlite_backup_status(path: Path) -> tuple[bool, str]:
 def _backup_checks(
     backup_dir: Path, *, verbose: bool = False
 ) -> list[Check]:
+    del verbose
     if not backup_dir.exists():
         return [
             Check(

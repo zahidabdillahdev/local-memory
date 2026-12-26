@@ -1758,9 +1758,7 @@ def _health(args: argparse.Namespace) -> int:
         stats.update(sessions.stats())
         stats["schema_version"] = store.schema_version()
         stats["quick_check"] = store.quick_check()
-        stats["job_health"] = store.job_health(
-            stale_after_seconds=float(config.get("job_stale_after_seconds", 900))
-        )
+        stats["job_health"] = store.job_health()
         stats["recall_metrics"] = store.recall_metrics_stats(
             max_rows=int(config.get("recall_metrics_max_rows", 500))
         )
@@ -1864,7 +1862,7 @@ def _doctor(args: argparse.Namespace) -> int:
             from .release_check import check_for_update
 
             update = check_for_update(EXPECTED_PLUGIN_VERSION)
-        except Exception:  # noqa: BLE001 - never let a release check break doctor
+        except Exception:
             update = None
     if getattr(args, "json", False):
         print_json(report.to_dict())
@@ -3403,7 +3401,7 @@ def _maintain(args: argparse.Namespace) -> int:
     return 0
 
 
-def _session_usage(args: argparse.Namespace) -> int:
+def _session_usage(_args: argparse.Namespace) -> int:
     print(
         "Usage: hermes local-memory session <list|show|prune|purge> [options]",
         file=sys.stderr,
@@ -4150,6 +4148,7 @@ class _PeerAction(argparse.Action):
     """Mark an explicitly supplied --peer value, even when it is local-user."""
 
     def __call__(self, parser, namespace, values, option_string=None):
+        del parser, option_string
         setattr(namespace, self.dest, values)
         namespace._peer_explicit = True
 
@@ -4180,6 +4179,7 @@ class _UnsupportedScopeAction(argparse.Action):
         super().__init__(option_strings, dest, nargs=nargs, **kwargs)
 
     def __call__(self, parser, namespace, values, option_string=None):
+        del namespace, values
         parser.error(
             f"{option_string} is not supported for this command; "
             "use a scope-aware command such as search, list, or pending"
@@ -4416,6 +4416,7 @@ class _TrackExplicitAction(argparse.Action):
         values: Any,
         option_string: str | None = None,
     ) -> None:
+        del parser, option_string
         setattr(namespace, self.dest, values)
         setattr(namespace, f"{self.dest}_explicit", True)
 
