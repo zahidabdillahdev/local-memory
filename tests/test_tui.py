@@ -904,7 +904,10 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
             app = MemoryTUIApp(db_path)
             async with app.run_test(size=(120, 40)) as pilot:
                 tabs = app.query_one("#tabs", TabbedContent)
-                await self._wait_until(pilot, lambda: tabs.active == "facts")
+                await self._wait_until(
+                    pilot,
+                    lambda: app._snapshot_ready and tabs.active == "facts",
+                )
                 self.assertTrue(app.query(Footer))
 
                 await pilot.press("3")
@@ -916,6 +919,11 @@ class TextualTUITests(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("2")
                 await self._wait_until(pilot, lambda: tabs.active == "facts")
                 await pilot.press("/")
+                await self._wait_until(
+                    pilot,
+                    lambda: app.focused is not None
+                    and app.focused.id == "search",
+                )
                 await pilot.press("k", "o", "p", "i")
                 await self._wait_until(
                     pilot,
@@ -1113,7 +1121,9 @@ class TUIStartupAndNavigationTests(unittest.IsolatedAsyncioTestCase):
                     splash = app.screen
                     self.assertIsInstance(splash, SplashScreen)
                     frame = splash._frame
-                    await pilot.pause(0.4)
+                    await self._wait_until(
+                        pilot, lambda: splash._frame > frame
+                    )
                     self.assertIsInstance(app.screen, SplashScreen)
                     self.assertGreater(splash._frame, frame)
                     # A key must skip the splash while the loader is paused.
