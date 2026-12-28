@@ -268,6 +268,85 @@ CONFIG_SCHEMA = ProviderConfigSchema(
             group="Scopes",
         ),
         ProviderField(
+            key="reconciliation_cross_source_policy",
+            label="Cross-source conflicts",
+            kind=KIND_SELECT,
+            default="uncertainty",
+            options=(
+                ProviderFieldOption(
+                    "uncertainty",
+                    "Stage for review",
+                    "Never overwrite a fact written by another source",
+                ),
+                ProviderFieldOption(
+                    "supersede",
+                    "Allow supersede",
+                    "Let a stronger extraction replace the fact",
+                ),
+            ),
+            description=(
+                "What happens when a new fact conflicts with one from a "
+                "different provenance (turn, document, upsert)."
+            ),
+            inline=True,
+            group="Conflicts",
+        ),
+        ProviderField(
+            key="reconcile_confidence_floor",
+            label="Reconciliation confidence floor",
+            kind=KIND_NUMBER,
+            default="0.7",
+            description=(
+                "A same-source update must reach this confidence, and at "
+                "least the target's confidence, before it can supersede."
+            ),
+            inline=True,
+            group="Conflicts",
+        ),
+        ProviderField(
+            key="lifecycle_expire_enabled",
+            label="Expire context facts",
+            kind=KIND_BOOL,
+            default="true",
+            description=(
+                "Soft-expire working-context facts after their TTL instead "
+                "of keeping them active forever."
+            ),
+            inline=True,
+            group="Lifecycle",
+        ),
+        ProviderField(
+            key="context_ttl_days",
+            label="Context TTL (days)",
+            kind=KIND_NUMBER,
+            default="7",
+            description=(
+                "Active context facts older than this many days are soft "
+                "expired by the background lifecycle job; 0 disables it."
+            ),
+            group="Lifecycle",
+        ),
+        ProviderField(
+            key="lifecycle_decay_enabled",
+            label="Decay importance",
+            kind=KIND_BOOL,
+            default="false",
+            description=(
+                "Opt-in daily importance decay per memory kind. Off by "
+                "default so ranking stays stable until measured."
+            ),
+            inline=True,
+            group="Lifecycle",
+        ),
+        ProviderField(
+            key="lifecycle_decay_floor",
+            label="Decay floor",
+            kind=KIND_NUMBER,
+            default="0.01",
+            description="Lowest importance a decayed fact can reach.",
+            group="Lifecycle",
+        ),
+        ProviderField(
             key="auto_capture",
             label="Capture turns",
             kind=KIND_BOOL,

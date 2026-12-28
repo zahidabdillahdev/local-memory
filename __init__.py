@@ -89,6 +89,7 @@ try:
     from .core.provider_common import clean_messages as clean_messages
     from .core.provider_common import datetime as datetime
     from .core.provider_common import enqueue_fact_evolution as enqueue_fact_evolution
+    from .core.provider_common import evidence_span as evidence_span
     from .core.provider_common import evolve_fact_links as evolve_fact_links
     from .core.provider_common import extract_candidates as extract_candidates
     from .core.provider_common import fact_is_active as fact_is_active
@@ -132,6 +133,7 @@ try:
     from .core.provider_common import resolve_scope as resolve_scope
     from .core.provider_common import resolve_secret_value as resolve_secret_value
     from .core.provider_common import route_scope as route_scope
+    from .core.provider_common import run_lifecycle as run_lifecycle
     from .core.provider_common import save_user_config_keys as save_user_config_keys
     from .core.provider_common import scope_label as scope_label
     from .core.provider_common import select_facts as select_facts
@@ -240,6 +242,7 @@ except ImportError:  # direct import from the plugin directory
     from core.provider_common import clean_messages as clean_messages
     from core.provider_common import datetime as datetime
     from core.provider_common import enqueue_fact_evolution as enqueue_fact_evolution
+    from core.provider_common import evidence_span as evidence_span
     from core.provider_common import evolve_fact_links as evolve_fact_links
     from core.provider_common import extract_candidates as extract_candidates
     from core.provider_common import fact_is_active as fact_is_active
@@ -283,6 +286,7 @@ except ImportError:  # direct import from the plugin directory
     from core.provider_common import resolve_scope as resolve_scope
     from core.provider_common import resolve_secret_value as resolve_secret_value
     from core.provider_common import route_scope as route_scope
+    from core.provider_common import run_lifecycle as run_lifecycle
     from core.provider_common import save_user_config_keys as save_user_config_keys
     from core.provider_common import scope_label as scope_label
     from core.provider_common import select_facts as select_facts
@@ -652,6 +656,8 @@ class LocalMemoryProvider(
             or self._config.get("consolidation_enabled", True)
             or self._config.get("dream_enabled", True)
             or self._config.get("proactive_evolution_enabled", True)
+            or self._config.get("lifecycle_expire_enabled", True)
+            or self._config.get("lifecycle_decay_enabled", False)
             or self._config.get("auto_backup", True)
             or int(self._config.get("event_retention_days", 0)) > 0
             or int(self._config.get("max_events", 0)) > 0
@@ -680,10 +686,12 @@ class LocalMemoryProvider(
                 "refresh_summary", self._handle_refresh_summary_job
             )
             self._job_worker.register("maintenance", self._handle_maintenance_job)
+            self._job_worker.register("lifecycle", self._handle_lifecycle_job)
             self._job_worker.start()
             self._maybe_enqueue_consolidation()
             self._maybe_enqueue_dream()
             self._maybe_enqueue_maintenance()
+            self._maybe_enqueue_lifecycle()
 
         if self._primary and self._embedding_index is not None:
             self._embedding_thread = spawn_context_thread(
@@ -1033,6 +1041,92 @@ class LocalMemoryProvider(
             bool(result.get("full_scan")),
         )
 
+    def _maybe_enqueue_lifecycle(self) -> None:
+        if not self._store:
+            return
+        expire_enabled = bool(self._config.get("lifecycle_expire_enabled", True))
+        decay_enabled = bool(self._config.get("lifecycle_decay_enabled", False))
+        if not expire_enabled and not decay_enabled:
+            return
+        if self._store.has_pending_job("lifecycle"):
+            return
+        expire_due = False
+        decay_due = False
+        if expire_enabled:
+            try:
+                expire_interval = float(
+                    self._config.get("lifecycle_expire_interval_hours", 1)
+                )
+            except (TypeError, ValueError):
+                expire_interval = 1.0
+            expire_due = bool(
+                self._maintenance_trigger_reason(
+                    pending=0,
+                    threshold=0,
+                    interval_hours=expire_interval,
+                    last_run_at=self._store.get_meta(
+                        "lifecycle_last_expire_at", ""
+                    ),
+                )
+            )
+        if decay_enabled:
+            try:
+                decay_interval = float(
+                    self._config.get("lifecycle_decay_interval_hours", 24)
+                )
+            except (TypeError, ValueError):
+                decay_interval = 24.0
+            decay_due = bool(
+                self._maintenance_trigger_reason(
+                    pending=0,
+                    threshold=0,
+                    interval_hours=decay_interval,
+                    last_run_at=self._store.get_meta(
+                        "lifecycle_last_decay_at", ""
+                    ),
+                )
+            )
+        if not expire_due and not decay_due:
+            return
+        try:
+            self._store.enqueue_job(
+                "lifecycle",
+                {
+                    "peer_id": self._peer_id,
+                    "workspace_id": self._workspace_id,
+                    "trigger_reason": "interval",
+                    "expire": expire_due,
+                    "decay": decay_due,
+                },
+            )
+        except Exception as exc:
+            logger.warning("local-memory: could not enqueue lifecycle: %s", exc)
+
+    def _handle_lifecycle_job(
+        self, payload: dict[str, Any], job: dict[str, Any]
+    ) -> None:
+        del job
+        store = self._store
+        if not store:
+            raise RuntimeError("local memory store is not available; retry the job")
+        expire_flag = payload.get("expire")
+        decay_flag = payload.get("decay")
+        result = run_lifecycle(
+            store,
+            config=self._config,
+            apply=True,
+            expire=None if expire_flag is None else bool(expire_flag),
+            decay=None if decay_flag is None else bool(decay_flag),
+        )
+        expire = result.get("expire") or {}
+        decay = result.get("decay") or {}
+        logger.info(
+            "local-memory: lifecycle trigger=%s expired=%s decayed=%s",
+            payload.get("trigger_reason"),
+            expire.get("expired"),
+            sum(int(value or 0) for value in (decay.get("updated") or {}).values()),
+        )
+
     def _enqueue_fact_evolution(
         self,
         fact_id: int,
@@ -1364,6 +1458,7 @@ class LocalMemoryProvider(
         peer_id: str,
         scope_id: str,
         confidence: float | None = None,
+        provenance_kind: str = "",
     ) -> Any:
         detector = self._conflict_detector()
         if detector is None:
@@ -1374,6 +1469,8 @@ class LocalMemoryProvider(
             peer_id=peer_id,
             workspace_id=self._workspace_id,
             scope_id=scope_id,
+            provenance_kind=provenance_kind,
+            confidence=confidence,
         )
         if decision is None or decision.action == "coexist":
             boundary = detector.detect_boundary(
@@ -1385,27 +1482,6 @@ class LocalMemoryProvider(
             )
             if boundary is not None:
                 decision = boundary
-        if (
-            decision is not None
-            and decision.action == "supersede"
-            and confidence is not None
-            and decision.fact_id is not None
-            and self._store is not None
-        ):
-            old = self._store.get_fact(
-                int(decision.fact_id),
-                peer_id=self._peer_id,
-                workspace_id=self._workspace_id,
-                scope_ids=[str(scope_id or "")],
-            )
-            if old is not None and float(confidence) + 0.15 < float(
-                old.get("confidence") or 0.0
-            ):
-                return replace(
-                    decision,
-                    action="ambiguous",
-                    reason="lower-confidence update needs review",
-                )
         return decision
 
     def _observation_conflict_handler(
@@ -1414,12 +1490,15 @@ class LocalMemoryProvider(
         category: str,
         scope_id: str,
         peer_id: str,
+        confidence: float | None = None,
     ) -> dict[str, Any] | None:
         decision = self._conflict_for_write(
             text,
             category=category,
             peer_id=peer_id,
             scope_id=scope_id,
+            confidence=confidence,
+            provenance_kind="turn",
         )
         if decision is None:
             return None
@@ -1736,6 +1815,9 @@ class LocalMemoryProvider(
             if not safe_observation_text:
                 continue
             observation = {**observation, "text": safe_observation_text}
+            span_start, span_end = evidence_span(
+                user, observation.get("evidence") or ""
+            )
             category = category_for_type(
                 str(observation.get("type") or "general")
             )
@@ -1763,6 +1845,7 @@ class LocalMemoryProvider(
                 peer_id=peer_id,
                 scope_id=scope_id,
                 confidence=float(observation.get("confidence") or 0.0),
+                provenance_kind="turn",
             )
             needs_review = bool(
                 decision is not None
@@ -1791,10 +1874,17 @@ class LocalMemoryProvider(
                         decision.reason if needs_review and decision is not None else ""
                     ),
                     valid_to=observation.get("valid_to") or "",
+                    memory_kind=observation.get("memory_kind") or "",
                 )
             except ValueError as exc:
                 logger.debug("local-memory: observation skipped: %s", exc)
                 continue
+            if span_start is not None:
+                row = {
+                    **row,
+                    "source_span_start": span_start,
+                    "source_span_end": span_end,
+                }
             if (
                 not needs_review
                 and self._config.get("llm_auto_accept", True)
@@ -2443,6 +2533,10 @@ class LocalMemoryProvider(
                 profile = self._filter_cached_profile(
                     profile, read_scope=read_scope
                 )
+        instructions, open_questions = self._prefetch_auxiliary_rows(
+            read_scope=read_scope,
+            min_trust=float(self._config.get("min_trust", 0.3)),
+        )
         merged_facts = list(facts)
         seen = {int(row.get("id") or 0) for row in merged_facts}
         for row in pinned:
@@ -2465,6 +2559,8 @@ class LocalMemoryProvider(
             merged_facts,
             sessions,
             profile=profile,
+            instructions=instructions,
+            open_questions=open_questions,
             budget=budget,
             query=normalized,
             session_limit=int(self._config.get("session_prefetch_limit", 5)),
@@ -3050,6 +3146,10 @@ class LocalMemoryProvider(
                 logger.debug("local-memory: profile prefetch failed", exc_info=True)
         profile_ms = (time.perf_counter() - profile_started) * 1000.0
 
+        instructions, open_questions = self._prefetch_auxiliary_rows(
+            read_scope=read_scope, min_trust=min_trust
+        )
+
         facts = select_facts(
             facts,
             limit=limit,
@@ -3057,10 +3157,16 @@ class LocalMemoryProvider(
             skip_builtin_mirrors=skip_mirrors,
             skip_builtin_imports=skip_imports,
         )
-        if not facts and not sessions and not profile:
+        if (
+            not facts
+            and not sessions
+            and not profile
+            and not instructions
+            and not open_questions
+        ):
             trace["empty_reason"] = (
-                "no matching active facts, session summaries, or profile "
-                "under the selected scope"
+                "no matching active facts, session summaries, profile, "
+                "instructions, or open questions under the selected scope"
             )
             trace.update(
                 {
@@ -3131,6 +3237,8 @@ class LocalMemoryProvider(
             facts,
             sessions,
             profile=profile,
+            instructions=instructions,
+            open_questions=open_questions,
             budget=budget,
             query=query,
             session_limit=session_limit,

@@ -17,6 +17,7 @@ try:
         fact_is_active,
         is_profile_query,
         logger,
+        normalize_memory_kind,
         normalize_temporal_time,
         normalize_text,
         query_terms,
@@ -40,6 +41,7 @@ except ImportError:  # direct import from the plugin directory
         fact_is_active,
         is_profile_query,
         logger,
+        normalize_memory_kind,
         normalize_temporal_time,
         normalize_text,
         query_terms,
@@ -211,6 +213,57 @@ class ProviderRetrievalToolsMixin:
             reverse=True,
         )
         return merged[: max(1, int(limit))]
+
+    def _prefetch_auxiliary_rows(
+        self, *, read_scope: dict[str, Any], min_trust: float
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Rows the prefetch injects outside ranking: instructions and open questions."""
+
+        if self._store is None:
+            return [], []
+        skip_mirrors = bool(self._config.get("skip_builtin_mirrors", True))
+        skip_imports = bool(self._config.get("skip_builtin_imports", True))
+        try:
+            instructions = self._store.list_facts(
+                limit=20,
+                memory_kind="instruction",
+                order_by="importance",
+                peer_id=self._peer_id,
+                workspace_id=self._workspace_id,
+                **read_scope,
+            )
+        except Exception:
+            instructions = []
+            logger.debug(
+                "local-memory: instruction prefetch lookup failed", exc_info=True
+            )
+        instructions = [
+            row
+            for row in instructions
+            if float(row.get("trust") or 0.0) >= float(min_trust)
+            and not bool(row.get("pinned"))
+            and not (
+                skip_mirrors and str(row.get("source") or "") == "builtin-memory"
+            )
+            and not (
+                skip_imports and str(row.get("source") or "") == "builtin-import"
+            )
+        ]
+        try:
+            open_questions = self._store.list_conflicting_observations(
+                status="candidate",
+                peer_id=self._peer_id,
+                workspace_id=self._workspace_id,
+                limit=3,
+                order="desc",
+                **read_scope,
+            )
+        except Exception:
+            open_questions = []
+            logger.debug(
+                "local-memory: open question prefetch lookup failed", exc_info=True
+            )
+        return instructions, open_questions
 
     def _expand_linked_facts(
         self,
@@ -442,6 +495,12 @@ class ProviderRetrievalToolsMixin:
                     hint="Pass a positive integer token budget or omit it.",
                 )
         category = args.get("category") or None
+        raw_memory_kind = str(args.get("memory_kind") or "").strip()
+        memory_kind = (
+            normalize_memory_kind(raw_memory_kind, default="")
+            if raw_memory_kind
+            else ""
+        )
         read_scope = self._read_scope_kwargs(
             all_scopes=_arg_bool(args, "all_scopes"),
             explicit_scope=args.get("scope_id") if "scope_id" in args else None,
@@ -484,6 +543,7 @@ class ProviderRetrievalToolsMixin:
                 limit=limit,
                 **self._associative_recall_kwargs(),
                 category=category,
+                memory_kind=memory_kind,
                 peer_id=self._peer_id,
                 workspace_id=self._workspace_id,
                 **read_scope,
@@ -510,6 +570,7 @@ class ProviderRetrievalToolsMixin:
                 query,
                 limit=limit,
                 category=category,
+                memory_kind=memory_kind,
                 peer_id=self._peer_id,
                 workspace_id=self._workspace_id,
                 **read_scope,
@@ -533,6 +594,12 @@ class ProviderRetrievalToolsMixin:
             belief_as_of=belief_as_of,
             min_trust=float(self._config.get("min_trust", 0.3)),
         )
+        if memory_kind:
+            rows = [
+                row
+                for row in rows
+                if str(row.get("memory_kind") or "") == memory_kind
+            ]
         try:
             from .retrieval import (
                 apply_token_budget,

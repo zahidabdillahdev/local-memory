@@ -5,12 +5,14 @@ from __future__ import annotations
 try:
     from .provider_common import (
         CATEGORIES,
+        FACT_MEMORY_KINDS,
         OUTCOME_STATUSES,
         Any,
     )
 except ImportError:  # direct import from the plugin directory
     from core.provider_common import (
         CATEGORIES,
+        FACT_MEMORY_KINDS,
         OUTCOME_STATUSES,
         Any,
     )
@@ -76,6 +78,16 @@ class ProviderToolSchemasMixin:
                             "type": "string",
                             "enum": sorted(CATEGORIES),
                             "default": "general",
+                        },
+                        "memory_kind": {
+                            "type": "string",
+                            "enum": list(FACT_MEMORY_KINDS),
+                            "description": (
+                                "Optional durable kind: identity (stable user facts), "
+                                "knowledge (general facts and preferences), context "
+                                "(temporary working state that expires), instruction "
+                                "(standing behaviour rules)."
+                            ),
                         },
                         "keywords": {
                             "type": "array",
@@ -199,6 +211,14 @@ class ProviderToolSchemasMixin:
                             "enum": sorted(CATEGORIES),
                             "description": "Optional new category.",
                         },
+                        "memory_kind": {
+                            "type": "string",
+                            "enum": list(FACT_MEMORY_KINDS),
+                            "description": (
+                                "Optional new memory kind; keeps the current kind "
+                                "when omitted."
+                            ),
+                        },
                         "keywords": {
                             "type": "array",
                             "items": {"type": "string"},
@@ -278,6 +298,11 @@ class ProviderToolSchemasMixin:
                             "type": "string",
                             "enum": sorted(CATEGORIES),
                             "description": "Optional category filter.",
+                        },
+                        "memory_kind": {
+                            "type": "string",
+                            "enum": list(FACT_MEMORY_KINDS),
+                            "description": "Optional memory kind filter.",
                         },
                         "scope_id": {
                             "type": "string",

@@ -22,7 +22,18 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 try:
     from .accel import optional_numpy as _optional_numpy
-    from .choices import CATEGORIES, LINK_RELATIONS, OUTCOME_STATUSES
+    from .choices import (
+        CATEGORIES,
+        FACT_MEMORY_KINDS,
+        LINK_RELATIONS,
+        MEMORY_KINDS,
+        OUTCOME_STATUSES,
+        PROVENANCE_KINDS,
+        memory_kind_for_category,
+        normalize_memory_kind,
+        normalize_provenance_kind,
+        provenance_kind_for_source,
+    )
     from .embeddings import (
         EMBEDDING_TABLE_SQL,
         bump_embedding_cache_epoch,
@@ -80,7 +91,18 @@ try:
     )
 except ImportError:  # direct import from the plugin directory
     from core.accel import optional_numpy as _optional_numpy
-    from core.choices import CATEGORIES, LINK_RELATIONS, OUTCOME_STATUSES
+    from core.choices import (
+        CATEGORIES,
+        FACT_MEMORY_KINDS,
+        LINK_RELATIONS,
+        MEMORY_KINDS,
+        OUTCOME_STATUSES,
+        PROVENANCE_KINDS,
+        memory_kind_for_category,
+        normalize_memory_kind,
+        normalize_provenance_kind,
+        provenance_kind_for_source,
+    )
     from core.embeddings import (
         EMBEDDING_TABLE_SQL,
         bump_embedding_cache_epoch,
@@ -139,7 +161,7 @@ except ImportError:  # direct import from the plugin directory
 
 logger = logging.getLogger(__name__.removesuffix("_common"))
 
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 MAX_FACT_CHARS = 8000
 # In-memory event-chunk vector cache budget.  Above this the search falls back
 # to the filtered SQL scan instead of retaining a large matrix.
@@ -562,6 +584,41 @@ def _clamp(value: Any, low: float, high: float, default: float) -> float:
     return max(low, min(high, number))
 
 
+def _coerce_span_int(value: Any) -> int | None:
+    """Return a non-negative character offset or ``None``."""
+
+    if value in (None, ""):
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if number >= 0 else None
+
+
+def _normalize_derived_from(value: Any) -> str:
+    """Return a JSON array of positive fact ids for ``facts.derived_from``."""
+
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return "[]"
+        try:
+            value = json.loads(raw)
+        except (TypeError, ValueError):
+            return "[]"
+    items: list[int] = []
+    if isinstance(value, (list, tuple, set, frozenset)):
+        for item in value:
+            try:
+                number = int(item)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if number > 0 and number not in items:
+                items.append(number)
+    return json.dumps(items)
+
+
 def _fts_query(terms: Sequence[str]) -> str:
     return " OR ".join(f'"{term}"*' for term in terms)
 
@@ -801,7 +858,12 @@ CREATE TABLE IF NOT EXISTS facts (
     quarantine_reason TEXT,
     source_session_id TEXT,
     recorded_at     TEXT,
-    superseded_at   TEXT
+    superseded_at   TEXT,
+    memory_kind     TEXT NOT NULL DEFAULT 'knowledge',
+    provenance_kind TEXT NOT NULL DEFAULT 'turn',
+    source_span_start INTEGER,
+    source_span_end INTEGER,
+    derived_from    TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE INDEX IF NOT EXISTS idx_facts_active
@@ -892,7 +954,8 @@ CREATE TABLE IF NOT EXISTS observations (
     quarantine_reason TEXT,
     valid_to        TEXT,
     created_at      TEXT NOT NULL,
-    updated_at      TEXT NOT NULL
+    updated_at      TEXT NOT NULL,
+    memory_kind     TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_observations_status
@@ -1335,6 +1398,7 @@ __all__ = [
     "EVENT_CHUNK_VECTOR_MAX_ROWS",
     "EVOLUTION_LINK_RELATIONS",
     "EXPIRY_REASON",
+    "FACT_MEMORY_KINDS",
     "EventChunkMetadataCache",
     "FEEDBACK_SIGNALS",
     "FEEDBACK_SOURCES",
@@ -1344,8 +1408,10 @@ __all__ = [
     "LINK_RELATIONS",
     "MAX_FACT_CHARS",
     "MAX_LIST_LIMIT",
+    "MEMORY_KINDS",
     "Mapping",
     "OUTCOME_STATUSES",
+    "PROVENANCE_KINDS",
     "Path",
     "PinnedFactError",
     "SCHEMA_SQL",
@@ -1375,6 +1441,7 @@ __all__ = [
     "_active_fact_sql",
     "_clamp",
     "_coerce_schema_version",
+    "_coerce_span_int",
     "_embedding_prune_summary",
     "_execute_script",
     "_extract_drift_tokens",
@@ -1384,6 +1451,7 @@ __all__ = [
     "_guard_verdict",
     "_link_temporal_predicate",
     "_message_text",
+    "_normalize_derived_from",
     "_optional_numpy",
     "_recency_score",
     "_redact_json_value",
@@ -1423,9 +1491,12 @@ __all__ = [
     "logger",
     "logging",
     "looks_like_secret",
+    "memory_kind_for_category",
     "normalize_link_origin",
     "normalize_link_relation",
+    "normalize_memory_kind",
     "normalize_outcome_status",
+    "normalize_provenance_kind",
     "normalize_temporal_time",
     "normalize_text",
     "normalize_trust_tier",
@@ -1433,6 +1504,7 @@ __all__ = [
     "normalize_vector_format",
     "pack_vector",
     "passes_signal_gate",
+    "provenance_kind_for_source",
     "query_terms",
     "re",
     "redact_for_storage",

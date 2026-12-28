@@ -459,7 +459,13 @@ class Consolidator:
         ]
 
     def _build_representation(
-        self, facts: Iterable[dict[str, Any]], *, peer_id: str, max_facts: int
+        self,
+        facts: Iterable[dict[str, Any]],
+        *,
+        peer_id: str,
+        max_facts: int,
+        workspace_id: str = "hermes",
+        scope_id: str = "",
     ) -> str:
         facts = self._filter_representation_facts(facts)
         layout = (
@@ -551,6 +557,21 @@ class Consolidator:
         if rendered:
             lines.extend(rendered)
 
+        open_questions = self._open_question_items(
+            peer_id=peer_id, workspace_id=workspace_id, scope_id=scope_id
+        )
+        if open_questions:
+            used_chars = sum(1 + len(line) for line in lines)
+            remaining = max(0, content_budget - used_chars)
+            if remaining > 40:
+                rendered, _ = self._render_profile_group(
+                    open_questions,
+                    "Open questions",
+                    min(240, remaining),
+                )
+                if rendered:
+                    lines.extend(rendered)
+
         if not lines:
             return ""
         text = "\n".join([header, *lines])
@@ -631,6 +652,33 @@ class Consolidator:
         value = str(scope_id or "").strip()
         return [""] if not value else ["", value]
 
+    def _open_question_items(
+        self, *, peer_id: str, workspace_id: str, scope_id: str
+    ) -> list[dict[str, Any]]:
+        """Unresolved conflict observations rendered under Open questions."""
+
+        try:
+            rows = self._store.list_conflicting_observations(
+                status="candidate",
+                peer_id=peer_id,
+                workspace_id=workspace_id,
+                scope_ids=self._representation_scope_ids(scope_id),
+                limit=3,
+                order="desc",
+            )
+        except Exception:
+            return []
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            text = " ".join(str(row.get("text") or "").split())
+            if not text:
+                continue
+            target = row.get("conflicts_with")
+            if target:
+                text = f"{text} (vs F#{int(target)})"
+            items.append({"id": row.get("id"), "text": text, "pinned": False})
+        return items
+
     def refresh_representation(
         self,
         *,
@@ -656,6 +704,8 @@ class Consolidator:
                 if max_facts is not None
                 else self._number("representation_max_facts", 12)
             ),
+            workspace_id=workspace_id,
+            scope_id=scope,
         )
         if text:
             self._store.save_representation(
@@ -836,6 +886,8 @@ class Consolidator:
                         max_facts=int(
                             self._number("representation_max_facts", 12)
                         ),
+                        workspace_id=workspace_id,
+                        scope_id=scope,
                     )
                     representation_model = "deterministic"
                 if representation and not dry_run:

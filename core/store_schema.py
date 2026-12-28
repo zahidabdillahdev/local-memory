@@ -363,6 +363,45 @@ class StoreSchemaMixin:
             "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
             (23, utc_now()),
         )
+        # Schema 24 adds provenance and memory-kind columns.  Additive only:
+        # existing rows get defaults, then a deterministic backfill from the
+        # legacy source and category columns.
+        if start_version < 24:
+            self._ensure_column(
+                "facts", "memory_kind", "TEXT NOT NULL DEFAULT 'knowledge'"
+            )
+            self._ensure_column(
+                "facts", "provenance_kind", "TEXT NOT NULL DEFAULT 'turn'"
+            )
+            self._ensure_column("facts", "source_span_start", "INTEGER")
+            self._ensure_column("facts", "source_span_end", "INTEGER")
+            self._ensure_column(
+                "facts", "derived_from", "TEXT NOT NULL DEFAULT '[]'"
+            )
+            self._ensure_column(
+                "observations", "memory_kind", "TEXT NOT NULL DEFAULT ''"
+            )
+            self._conn.execute(
+                "UPDATE facts SET provenance_kind = 'document' "
+                "WHERE source IN ('builtin-memory','builtin-import')"
+            )
+            self._conn.execute(
+                "UPDATE facts SET provenance_kind = 'upsert' "
+                "WHERE source IN ('cli','review-merge','restore','backfill','user')"
+            )
+            self._conn.execute(
+                "UPDATE facts SET memory_kind = 'instruction' "
+                "WHERE category = 'user_pref'"
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_facts_kind "
+                "ON facts (memory_kind, valid_to)"
+            )
+            self._conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, applied_at) "
+                "VALUES (?, ?)",
+                (24, utc_now()),
+            )
         self._conn.execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
             (str(SCHEMA_VERSION),),

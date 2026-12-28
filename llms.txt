@@ -208,7 +208,7 @@ eligibility under the store lock, lists changed facts in `skipped_at_apply`,
 soft-archives only eligible non-pinned facts through the forget path (`valid_to`
 set, embeddings deleted, `fact_history` `forget` metadata carrying actor and
 reason), leaves non-eligible facts untouched, is idempotent, and keeps schema
-v23. Recover archived facts with `hermes local-memory restore <fact_id>` (active
+v24. Recover archived facts with `hermes local-memory restore <fact_id>` (active
 again, `restore` history, `embedding_queued` when an embedder is configured,
 otherwise `needs_embedding: true`).
 Do not pass `--yes` for `--stale` without explicit user confirmation; preview
@@ -239,7 +239,7 @@ include `evolution_queued`.
 `job_health.evolve_fact`; `local_memory_health` (opt-in operator tool) and
 `local_memory_stats` include `evolution`, and `local_memory_stats` also
 includes `job_health.evolve_fact`.
-Observability is read-only, schema stays v23, no new config keys, and existing
+Observability is read-only, schema stays v24, no new config keys, and existing
 keys and human output are unchanged.
 
 The TUI Review detail pane shows `triage_group`, `classification`, and
@@ -261,7 +261,10 @@ hermes local-memory import ./local-memory.jsonl   # idempotent; conflicts stage
 `local_memory_search` and `hermes local-memory search` accept:
 
 - `diagnostics=true` (CLI `--diagnostics`): attach per-row `signals` and
-  `evidence` (source kind, validity flags, provenance ids).
+  `evidence` (source kind, validity flags, provenance ids, `memory_kind`,
+  `provenance_kind`, `source_span_start`, `source_span_end`).
+- `memory_kind=identity|knowledge|context|instruction` (CLI `--memory-kind`):
+  filter by the fact's durable memory kind.
 - `token_budget=N` (CLI `--token-budget N`): cap estimated tokens after
   deduplication.
 - `related_limit=0..5` (CLI `--related N`): attach linked facts.
@@ -332,6 +335,7 @@ hermes local-memory pending|approve|reject|resolve     # review queue
 hermes local-memory review --merge <pending-id> --text-file ./merged.txt --dry-run  # add --yes to apply
 hermes local-memory improve --dry-run                  # gated distillation
 hermes local-memory consolidate|dream                 # offline maintenance
+hermes local-memory lifecycle --status|--expire|--decay  # dry-run by default; add --yes to apply
 hermes local-memory scopes --json
 hermes local-memory promote-scope <fact_id> --to global --reason "..."
 hermes local-memory feedback <fact_id> --signal helpful|unhelpful|harmful|stale

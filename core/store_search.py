@@ -40,6 +40,7 @@ try:
         is_container_vector_blob,
         is_historical_query,
         is_indonesian_query,
+        normalize_memory_kind,
         normalize_temporal_time,
         normalize_text,
         normalize_trust_tier,
@@ -95,6 +96,7 @@ except ImportError:  # direct import from the plugin directory
         is_container_vector_blob,
         is_historical_query,
         is_indonesian_query,
+        normalize_memory_kind,
         normalize_temporal_time,
         normalize_text,
         normalize_trust_tier,
@@ -134,6 +136,7 @@ class StoreSearchMixin:
         *,
         limit: int = 5,
         category: str | None = None,
+        memory_kind: str = "",
         peer_id: str = "",
         workspace_id: str = "",
         scope_id: str = "",
@@ -152,6 +155,11 @@ class StoreSearchMixin:
             return []
         limit = max(1, min(int(limit), 50))
         category = category if category in CATEGORIES else None
+        memory_kind = (
+            normalize_memory_kind(memory_kind, default="")
+            if str(memory_kind or "").strip()
+            else ""
+        )
         as_of = normalize_temporal_time(as_of, date_end=True) if as_of else ""
         belief_as_of = (
             normalize_temporal_time(
@@ -176,6 +184,7 @@ class StoreSearchMixin:
                     include_superseded=include_superseded,
                     as_of=as_of,
                     belief_as_of=belief_as_of,
+                    memory_kind=memory_kind,
                 )
             except sqlite3.OperationalError:
                 rows = self._like_search(
@@ -190,6 +199,7 @@ class StoreSearchMixin:
                     include_superseded=include_superseded,
                     as_of=as_of,
                     belief_as_of=belief_as_of,
+                    memory_kind=memory_kind,
                 )
 
             raw_rows = [dict(row) for row in rows]
@@ -247,6 +257,7 @@ class StoreSearchMixin:
         vector_scores: dict[str, float] | None = None,
         limit: int = 5,
         category: str | None = None,
+        memory_kind: str = "",
         peer_id: str = "",
         workspace_id: str = "",
         scope_id: str = "",
@@ -317,6 +328,11 @@ class StoreSearchMixin:
             return []
         limit = max(1, min(int(limit), 50))
         category = category if category in CATEGORIES else None
+        memory_kind = (
+            normalize_memory_kind(memory_kind, default="")
+            if str(memory_kind or "").strip()
+            else ""
+        )
         peer_id = str(peer_id or "")
         as_of = normalize_temporal_time(as_of, date_end=True) if as_of else ""
         belief_as_of = (
@@ -372,6 +388,7 @@ class StoreSearchMixin:
                     include_superseded=include_superseded,
                     as_of=as_of,
                     belief_as_of=belief_as_of,
+                    memory_kind=memory_kind,
                 )
             except sqlite3.OperationalError:
                 rows = self._like_search(
@@ -386,6 +403,7 @@ class StoreSearchMixin:
                     include_superseded=include_superseded,
                     as_of=as_of,
                     belief_as_of=belief_as_of,
+                    memory_kind=memory_kind,
                 )
             for row in rows:
                 item = dict(row)
@@ -451,6 +469,8 @@ class StoreSearchMixin:
                 "f.supersede_reason, f.recorded_at, f.superseded_at, "
                 "f.source_event_id, f.source_session_id, f.created_at, "
                 "f.last_recalled_at, f.recall_count, f.quarantine_reason, "
+                "f.memory_kind, f.provenance_kind, f.source_span_start, "
+                "f.source_span_end, f.derived_from, "
                 "f.occurred_at, f.learned_at, NULL AS rank FROM facts f "
                 f"WHERE f.id IN ({placeholders})"
             )
@@ -472,6 +492,9 @@ class StoreSearchMixin:
             if workspace_id:
                 sql += " AND f.workspace_id = ?"
                 params.append(workspace_id)
+            if memory_kind:
+                sql += " AND f.memory_kind = ?"
+                params.append(memory_kind)
             scope_sql, scope_params = _scope_predicate(
                 "f.scope_id",
                 scope_id=scope_id,
@@ -768,6 +791,8 @@ class StoreSearchMixin:
                         "f.superseded_at, f.source_event_id, "
                         "f.source_session_id, f.created_at, "
                         "f.last_recalled_at, f.recall_count, "
+                        "f.memory_kind, f.provenance_kind, f.source_span_start, "
+                        "f.source_span_end, f.derived_from, "
                         "f.quarantine_reason, f.occurred_at, f.learned_at, "
                         "NULL AS rank FROM facts f "
                         f"WHERE f.id IN ({placeholders})"
@@ -792,6 +817,9 @@ class StoreSearchMixin:
                     if workspace_id:
                         graph_sql += " AND f.workspace_id = ?"
                         graph_params.append(workspace_id)
+                    if memory_kind:
+                        graph_sql += " AND f.memory_kind = ?"
+                        graph_params.append(memory_kind)
                     scope_sql, scope_params = _scope_predicate(
                         "f.scope_id",
                         scope_id=scope_id,
@@ -886,6 +914,8 @@ class StoreSearchMixin:
                     "f.valid_to, f.superseded_by, f.supersede_reason, f.recorded_at, "
                     "f.superseded_at, f.source_event_id, f.source_session_id, "
                     "f.created_at, f.last_recalled_at, f.recall_count, "
+                    "f.memory_kind, f.provenance_kind, f.source_span_start, "
+                    "f.source_span_end, f.derived_from, "
                     "f.quarantine_reason, f.occurred_at, f.learned_at, NULL AS rank "
                     f"FROM facts f WHERE f.superseded_by IN ({placeholders})"
                 )
@@ -907,6 +937,9 @@ class StoreSearchMixin:
                 if workspace_id:
                     predecessor_sql += " AND f.workspace_id = ?"
                     params.append(workspace_id)
+                if memory_kind:
+                    predecessor_sql += " AND f.memory_kind = ?"
+                    params.append(memory_kind)
                 scope_sql, scope_params = _scope_predicate(
                     "f.scope_id",
                     scope_id=scope_id,
@@ -1290,6 +1323,7 @@ class StoreSearchMixin:
         include_superseded: bool = False,
         as_of: str = "",
         belief_as_of: str = "",
+        memory_kind: str = "",
     ) -> list[sqlite3.Row]:
         sql = """
             SELECT f.id, f.category, f.peer_id, f.workspace_id, f.scope_id,
@@ -1300,6 +1334,8 @@ class StoreSearchMixin:
                    f.source_event_id, f.source_session_id, f.created_at,
                    f.last_recalled_at, f.recall_count, f.occurred_at,
                    f.learned_at, f.quarantine_reason,
+                   f.memory_kind, f.provenance_kind, f.source_span_start,
+                   f.source_span_end, f.derived_from,
                    bm25(facts_fts) AS rank
             FROM facts_fts
             JOIN facts f ON f.id = facts_fts.rowid
@@ -1323,6 +1359,9 @@ class StoreSearchMixin:
         if workspace_id:
             sql += " AND f.workspace_id = ?"
             params.append(workspace_id)
+        if memory_kind:
+            sql += " AND f.memory_kind = ?"
+            params.append(memory_kind)
         scope_sql, scope_params = _scope_predicate(
             "f.scope_id",
             scope_id=scope_id,
@@ -1349,6 +1388,7 @@ class StoreSearchMixin:
         include_superseded: bool = False,
         as_of: str = "",
         belief_as_of: str = "",
+        memory_kind: str = "",
     ) -> list[sqlite3.Row]:
         clauses = []
         params: list[Any] = []
@@ -1362,7 +1402,9 @@ class StoreSearchMixin:
             "f.supersede_reason, f.recorded_at, f.superseded_at, "
             "f.source_event_id, f.source_session_id, f.created_at, "
             "f.last_recalled_at, f.recall_count, f.occurred_at, "
-            "f.learned_at, f.quarantine_reason, 0.0 AS rank "
+            "f.learned_at, f.quarantine_reason, "
+            "f.memory_kind, f.provenance_kind, f.source_span_start, "
+            "f.source_span_end, f.derived_from, 0.0 AS rank "
             "FROM facts f WHERE ("
             + " OR ".join(clauses)
             + ")"
@@ -1384,6 +1426,9 @@ class StoreSearchMixin:
         if workspace_id:
             sql += " AND f.workspace_id = ?"
             params.append(workspace_id)
+        if memory_kind:
+            sql += " AND f.memory_kind = ?"
+            params.append(memory_kind)
         scope_sql, scope_params = _scope_predicate(
             "f.scope_id",
             scope_id=scope_id,
@@ -1408,12 +1453,19 @@ class StoreSearchMixin:
         all_scopes: bool = False,
         trust_tier: str = "",
         pinned_only: bool = False,
+        memory_kind: str = "",
+        order_by: str = "",
         as_of: str = "",
         belief_as_of: str = "",
         recorded_as_of: str = "",
     ) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit), 100))
         category = category if category in CATEGORIES else None
+        memory_kind = (
+            normalize_memory_kind(memory_kind, default="")
+            if str(memory_kind or "").strip()
+            else ""
+        )
         as_of = normalize_temporal_time(as_of, date_end=True) if as_of else ""
         belief_as_of = (
             normalize_temporal_time(
@@ -1428,7 +1480,9 @@ class StoreSearchMixin:
             "f.quarantine_reason, f.source, f.valid_from, f.valid_to, "
             "f.superseded_by, f.supersede_reason, f.recorded_at, f.superseded_at, "
             "f.source_event_id, f.source_session_id, f.created_at, f.updated_at, "
-            "f.last_recalled_at, f.recall_count FROM facts f WHERE 1=1"
+            "f.last_recalled_at, f.recall_count, f.memory_kind, f.provenance_kind, "
+            "f.source_span_start, f.source_span_end, f.derived_from "
+            "FROM facts f WHERE 1=1"
         )
         params: list[Any] = []
         visibility_sql, visibility_params = _fact_visibility_predicate(
@@ -1452,12 +1506,18 @@ class StoreSearchMixin:
             params.append(normalize_trust_tier(trust_tier))
         if pinned_only:
             sql += " AND f.pinned = 1"
+        if memory_kind:
+            sql += " AND f.memory_kind = ?"
+            params.append(memory_kind)
         scope_sql, scope_params = _scope_predicate(
             "f.scope_id", scope_id=scope_id, scope_ids=scope_ids, all_scopes=all_scopes
         )
         sql += scope_sql
         params.extend(scope_params)
-        sql += " ORDER BY f.created_at DESC, f.id DESC LIMIT ?"
+        if str(order_by or "").strip().lower() == "importance":
+            sql += " ORDER BY f.importance DESC, f.created_at DESC, f.id DESC LIMIT ?"
+        else:
+            sql += " ORDER BY f.created_at DESC, f.id DESC LIMIT ?"
         params.append(limit)
         with self._lock:
             rows = self._conn.execute(sql, params).fetchall()

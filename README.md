@@ -125,6 +125,7 @@ The tested model matrix, prompt behavior, dtype rules, and gated-model notes liv
 | Control | Where | Effect |
 |---|---|---|
 | `diagnostics` | search tool, CLI `--diagnostics` | Adds `signals` and `evidence` metadata to each result. |
+| `memory_kind` | search tool, CLI `--memory-kind` | Filters by `identity`, `knowledge`, `context`, or `instruction`. |
 | `token_budget` | search tool, CLI `--token-budget N` | Caps the estimated token count of returned rows after deduplication. |
 | `related_limit` | search tool, CLI `--related N` | Attaches 0 to 5 linked facts per hit. Default 0. |
 | `historical` | search tool, CLI `--historical` | Includes superseded facts for past-state questions. |
@@ -146,9 +147,13 @@ CLI `search` output omits these top-level evidence fields. Use the tool or `trac
 With `diagnostics=true`, each result row also includes:
 
 - `signals`: semantic rank, keyword rank, graph rank, temporal match, vector/BM25/RRF/anchor/graph/temporal scores, and match score.
-- `evidence`: source, source kind (`user`, `agent`, or `other`), validity flags (`valid`, `superseded`, `expired`, `flagged_stale`, `quarantined`, `pinned`), validity dates, and provenance ids.
+- `evidence`: source, source kind (`user`, `agent`, or `other`), validity flags (`valid`, `superseded`, `expired`, `flagged_stale`, `quarantined`, `pinned`), validity dates, provenance ids, `memory_kind`, `provenance_kind`, `source_span_start`, and `source_span_end`.
 
 Duplicates are removed after ranking. Distinct facts, negation differences, and pinned human rules are preserved.
+
+### Memory kinds and lifecycle
+
+Every fact carries a `memory_kind` (`identity`, `knowledge`, `context`, `instruction`) and a `provenance_kind` (`turn`, `document`, `upsert`, `reflect`, `elaboration`, `consolidation`). Prefetch adds `Instructions:` and `Open questions:` sections under the untrusted-memory header, and `local_memory_profile` returns structured `sections`. Active `context` facts older than `context_ttl_days` (default 7) are soft-expired; opt-in decay (`lifecycle_decay_enabled`, default false) multiplies importance per kind. Cross-provenance conflicts never overwrite another source's fact while `reconciliation_cross_source_policy` is `uncertainty`. Use `hermes local-memory lifecycle --status` to inspect, and `--expire --yes` or `--decay --yes` to apply.
 
 ### Temporal and change queries
 
@@ -178,7 +183,7 @@ The report covers recall@1/3/5/10, MRR, nDCG@10, negative pass rate, stale hit r
   <img src="assets/pipeline.svg" alt="local-memory retrieval pipeline: FTS5, optional vectors, graph, evidence gate" width="900" />
 </p>
 
-One SQLite file holds scoped facts, archived turns, summaries, optional vectors, graph links, and feedback. Hooks call the provider in process, and bounded maintenance jobs run on an in-process worker, so there is no separate daemon or scheduler. The schema is at v23. Full internals and option tables live in [docs/configuration.md](docs/configuration.md) and [docs/OPERATIONS.md](docs/OPERATIONS.md).
+One SQLite file holds scoped facts, archived turns, summaries, optional vectors, graph links, and feedback. Hooks call the provider in process, and bounded maintenance jobs run on an in-process worker, so there is no separate daemon or scheduler. The schema is at v24. Full internals and option tables live in [docs/configuration.md](docs/configuration.md) and [docs/OPERATIONS.md](docs/OPERATIONS.md).
 
 ### Architecture flowchart
 
@@ -190,7 +195,7 @@ flowchart TD
     P -.-> W[Background worker<br/>Evolution, dream, consolidation, retention]:::opt
     P -. optional .-> E[Embedding endpoint<br/>BYOK or local model]:::opt
     P -. opt-in cold path .-> L[Hermes model provider<br/>session_summary_llm and llm_extraction]:::opt
-    C & R & W --> D[(Single SQLite file<br/>schema v23 · WAL · 0600)]:::core
+    C & R & W --> D[(Single SQLite file<br/>schema v24 · WAL · 0600)]:::core
     R --> G[Evidence gate and diagnostics<br/>evidence_tier · abstention_reason · signals and evidence]:::result
     R --> B[Token budget and dedupe<br/>Pinned rules preserved]:::result
     G & B --> O[Results or prompt context]:::result
@@ -243,9 +248,9 @@ flowchart TD
 
 Prompt prefetch adds session summaries and the peer profile when they are relevant. Explicit search skips prefetch-only steps and returns fact rows plus the top-level evidence metadata.
 
-## Schema v23
+## Schema v24
 
-Schema v23 adds a nullable `observations.valid_to` column so extracted expiry times survive the pending-observation queue. Existing observation rows keep `NULL`. The diagram shows the core tables and a subset of their columns; `meta`, `schema_migrations`, `jobs`, `recall_metrics`, `scopes`, `session_scopes`, `workspaces`, `consolidation_runs`, and `pipeline_runs` also exist.
+Schema v24 adds `memory_kind`, `provenance_kind`, `source_span_start`, `source_span_end`, and `derived_from` to `facts`, plus `memory_kind` to `observations`. Existing facts get a deterministic backfill: `user_pref` becomes `instruction`, `builtin-memory` and `builtin-import` become `document`, direct CLI writes (`cli`, `review-merge`, `restore`, `backfill`, `user`) become `upsert`, and everything else defaults to `knowledge` / `turn`. The diagram shows the core tables and a subset of their columns; `meta`, `schema_migrations`, `jobs`, `recall_metrics`, `scopes`, `session_scopes`, `workspaces`, `consolidation_runs`, and `pipeline_runs` also exist.
 
 ```mermaid
 erDiagram
@@ -282,6 +287,7 @@ erDiagram
         text type
         text status
         text valid_to
+        text memory_kind
         int resolved_fact_id
     }
     FACTS {
@@ -294,6 +300,11 @@ erDiagram
         text valid_to
         int superseded_by
         text trust_tier
+        text memory_kind
+        text provenance_kind
+        int source_span_start
+        int source_span_end
+        text derived_from
     }
     FACT_LINKS {
         int id PK

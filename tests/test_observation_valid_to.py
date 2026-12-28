@@ -1,4 +1,4 @@
-"""Regression tests for schema v23 observation valid_to persistence."""
+"""Regression tests for observation valid_to persistence (schema v23 and later)."""
 
 from __future__ import annotations
 
@@ -93,9 +93,27 @@ def _downgrade_to_v18(db_path: Path) -> None:
                 pass
         for table in V21_TABLES:
             conn.execute(f"DROP TABLE IF EXISTS {table}")
+        conn.execute("DROP INDEX IF EXISTS idx_facts_kind")
+        for column in (
+            "memory_kind",
+            "provenance_kind",
+            "source_span_start",
+            "source_span_end",
+            "derived_from",
+        ):
+            try:
+                conn.execute(
+                    f"ALTER TABLE facts DROP COLUMN {column}"
+                )
+            except sqlite3.OperationalError:
+                pass
+        try:
+            conn.execute("ALTER TABLE observations DROP COLUMN memory_kind")
+        except sqlite3.OperationalError:
+            pass
         conn.execute(
             "DELETE FROM schema_migrations "
-            "WHERE version IN (19, 20, 21, 22, 23)"
+            "WHERE version IN (19, 20, 21, 22, 23, 24)"
         )
         conn.execute("PRAGMA user_version=18")
         conn.execute("UPDATE meta SET value='18' WHERE key='schema_version'")
@@ -134,22 +152,22 @@ def _make_provider(store: MemoryStore):
 
 
 class ObservationValidToSchemaTests(unittest.TestCase):
-    def test_fresh_database_is_v23_with_observation_valid_to(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 23)
-        self.assertEqual(EXPECTED_SCHEMA_VERSION, 23)
-        with tempfile.TemporaryDirectory(prefix="lm-obs-v23-") as tmp:
+    def test_fresh_database_is_v24_with_observation_valid_to(self) -> None:
+        self.assertEqual(SCHEMA_VERSION, 24)
+        self.assertEqual(EXPECTED_SCHEMA_VERSION, 24)
+        with tempfile.TemporaryDirectory(prefix="lm-obs-v24-") as tmp:
             store = MemoryStore(Path(tmp) / "memory.db")
             try:
-                self.assertEqual(store.schema_version(), 23)
+                self.assertEqual(store.schema_version(), 24)
                 self.assertEqual(
                     store._conn.execute("PRAGMA user_version").fetchone()[0],
-                    23,
+                    24,
                 )
                 self.assertEqual(
                     store._conn.execute(
                         "SELECT value FROM meta WHERE key='schema_version'"
                     ).fetchone()[0],
-                    "23",
+                    "24",
                 )
                 self.assertIn("valid_to", _columns(store, "observations"))
                 self.assertEqual(
@@ -190,7 +208,7 @@ class ObservationValidToSchemaTests(unittest.TestCase):
 
             reopened = MemoryStore(db_path)
             try:
-                self.assertEqual(reopened.schema_version(), 23)
+                self.assertEqual(reopened.schema_version(), 24)
                 self.assertIn("valid_to", _columns(reopened, "observations"))
                 row = reopened.get_observation(int(observation["id"]))
                 self.assertIsNotNone(row)
@@ -211,7 +229,7 @@ class ObservationValidToSchemaTests(unittest.TestCase):
 
             second = MemoryStore(db_path)
             try:
-                self.assertEqual(second.schema_version(), 23)
+                self.assertEqual(second.schema_version(), 24)
                 self.assertEqual(
                     second._conn.execute(
                         "SELECT COUNT(*) FROM schema_migrations "
@@ -225,7 +243,7 @@ class ObservationValidToSchemaTests(unittest.TestCase):
             finally:
                 second.close()
 
-    def test_full_v18_to_v23_chain_preserves_rows_and_keeps_old_null(self) -> None:
+    def test_full_v18_to_v24_chain_preserves_rows_and_keeps_old_null(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lm-obs-chain-") as tmp:
             db_path = Path(tmp) / "memory.db"
             store = MemoryStore(db_path)
@@ -251,14 +269,14 @@ class ObservationValidToSchemaTests(unittest.TestCase):
 
             reopened = MemoryStore(db_path)
             try:
-                self.assertEqual(reopened.schema_version(), 23)
+                self.assertEqual(reopened.schema_version(), 24)
                 migrations = {
                     int(row["version"])
                     for row in reopened._conn.execute(
                         "SELECT version FROM schema_migrations"
                     )
                 }
-                self.assertTrue({18, 19, 20, 21, 22, 23} <= migrations)
+                self.assertTrue({18, 19, 20, 21, 22, 23, 24} <= migrations)
                 self.assertEqual(
                     [int(row["id"]) for row in reopened.search("survives")],
                     [int(fact["id"])],

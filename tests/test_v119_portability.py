@@ -107,7 +107,7 @@ class ExportFormatTests(unittest.TestCase):
             self.assertEqual(header["type"], "meta")
             self.assertEqual(header["format_version"], FORMAT_VERSION)
             self.assertEqual(header["plugin_version"], "1.5.0")
-            self.assertEqual(header["schema_version"], 23)
+            self.assertEqual(header["schema_version"], 24)
             self.assertEqual(header["scope_filter"], "all")
             self.assertTrue(header["exported_at"])
             self.assertEqual(

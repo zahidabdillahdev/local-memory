@@ -393,13 +393,87 @@ class ProviderReviewToolsMixin:
             {"untrusted_notice": UNTRUSTED_HEADER, **result}
         )
 
+    @staticmethod
+    def _profile_fact_item(row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": int(row.get("id") or 0),
+            "text": str(row.get("text") or ""),
+            "category": str(row.get("category") or ""),
+            "memory_kind": str(row.get("memory_kind") or ""),
+            "provenance_kind": str(row.get("provenance_kind") or ""),
+            "importance": float(row.get("importance") or 0.0),
+            "confidence": float(row.get("confidence") or 0.0),
+            "pinned": bool(row.get("pinned")),
+            "source_span_start": row.get("source_span_start"),
+            "source_span_end": row.get("source_span_end"),
+        }
+
+    def _profile_sections(self, read_scope: dict[str, Any]) -> dict[str, Any]:
+        """Structured profile: one list per memory kind plus open unknowns."""
+
+        if self._store is None:
+            return {}
+        sections: dict[str, Any] = {}
+        for kind in ("identity", "knowledge", "context", "instruction"):
+            try:
+                rows = self._store.list_facts(
+                    limit=10,
+                    memory_kind=kind,
+                    order_by="importance",
+                    peer_id=self._peer_id,
+                    workspace_id=self._workspace_id,
+                    **read_scope,
+                )
+            except Exception:
+                rows = []
+            sections[kind] = [self._profile_fact_item(row) for row in rows]
+        try:
+            pinned = self._store.list_facts(
+                limit=10,
+                pinned_only=True,
+                peer_id=self._peer_id,
+                workspace_id=self._workspace_id,
+                **read_scope,
+            )
+        except Exception:
+            pinned = []
+        seen = {item["id"] for item in sections["instruction"]}
+        for row in pinned:
+            item = self._profile_fact_item(row)
+            if item["id"] and item["id"] not in seen:
+                sections["instruction"].append(item)
+                seen.add(item["id"])
+        try:
+            unknowns = self._store.list_conflicting_observations(
+                status="candidate",
+                peer_id=self._peer_id,
+                workspace_id=self._workspace_id,
+                limit=5,
+                order="desc",
+                **read_scope,
+            )
+        except Exception:
+            unknowns = []
+        sections["unknowns"] = [
+            {
+                "id": int(row.get("id") or 0),
+                "text": str(row.get("text") or ""),
+                "conflicts_with": row.get("conflicts_with"),
+                "reason": str(row.get("conflict_reason") or ""),
+                "confidence": float(row.get("confidence") or 0.0),
+            }
+            for row in unknowns
+        ]
+        return sections
+
     def _tool_profile(self) -> str:
         if not self._store:
             return _error("local memory is not initialized")
+        read_scope = self._read_scope_kwargs()
         representation = self._store.latest_representation(
             peer_id=self._peer_id,
             workspace_id=self._workspace_id,
-            **self._read_scope_kwargs(),
+            **read_scope,
         )
         if representation is None:
             result = Consolidator(
@@ -414,7 +488,7 @@ class ProviderReviewToolsMixin:
             representation = self._store.latest_representation(
                 peer_id=self._peer_id,
                 workspace_id=self._workspace_id,
-                **self._read_scope_kwargs(),
+                **read_scope,
             )
             if representation is None:
                 return _json(
@@ -422,6 +496,7 @@ class ProviderReviewToolsMixin:
                         "ok": True,
                         "untrusted_notice": UNTRUSTED_HEADER,
                         "representation": result.get("representation", ""),
+                        "sections": self._profile_sections(read_scope),
                     }
                 )
         return _json(
@@ -429,5 +504,6 @@ class ProviderReviewToolsMixin:
                 "ok": True,
                 "untrusted_notice": UNTRUSTED_HEADER,
                 "representation": representation,
+                "sections": self._profile_sections(read_scope),
             }
         )

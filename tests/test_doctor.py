@@ -150,8 +150,8 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(plugin.status, doctor.OK)
         self.assertEqual(plugin.details["expected"], "1.5.0")
         self.assertEqual(schema.status, doctor.OK)
-        self.assertEqual(schema.details["version"], 23)
-        self.assertEqual(schema.details["expected"], 23)
+        self.assertEqual(schema.details["version"], 24)
+        self.assertEqual(schema.details["expected"], 24)
 
     def test_fts5_mode_reports_local_hf_packages_as_optional(self) -> None:
         backup_if_due(self.db_path, self.backup_dir, interval_hours=0)

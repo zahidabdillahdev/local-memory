@@ -4,14 +4,16 @@ Usage:
     python3 -m core.eval_recall --db /path/to/local_memory.db --cases cases.json
 
 The case file is a JSON list of objects with ``query`` and ``expected``. Optional
-fields: ``kind`` (``fact``, ``session``, ``prefetch``, or ``negative``),
-``category`` (fact category filter), ``group`` (scenario label for reporting),
-and ``forbidden`` (string or list of strings that must not appear in the top
-results). Negative cases may omit ``expected`` and are checked against
-``forbidden`` and, when embeddings are enabled, the negative score threshold.
-``prefetch`` cases run the hybrid search, the relative score floor, and the
-prefetch selection limit; optional fields ``prefetch_limit`` and
-``prefetch_relative_floor`` override the defaults.
+fields: ``kind`` (``fact``, ``session``, ``prefetch``, ``block``, or
+``negative``), ``category`` (fact category filter), ``group`` (scenario label
+for reporting), and ``forbidden`` (string or list of strings that must not
+appear in the top results). Negative cases may omit ``expected`` and are
+checked against ``forbidden`` and, when embeddings are enabled, the negative
+score threshold. ``prefetch`` cases run the hybrid search, the relative score
+floor, and the prefetch selection limit; optional fields ``prefetch_limit`` and
+``prefetch_relative_floor`` override the defaults. ``block`` cases run the
+full no-worker preview prefetch and match against the rendered block, so they
+cover the instructions and open questions sections.
 """
 
 from __future__ import annotations
@@ -29,12 +31,16 @@ from pathlib import Path
 from typing import Any, Iterable
 
 try:  # package import when run as a plugin module
+    from .config import DEFAULT_CONFIG
     from .embeddings import EmbeddingIndex, build_embedder
+    from .preview import preview_local_memory
     from .recall import apply_relative_score_floor, is_profile_query, select_facts
     from .sessions import SessionRecall
     from .store import MemoryStore
 except ImportError:  # direct script run
+    from core.config import DEFAULT_CONFIG
     from core.embeddings import EmbeddingIndex, build_embedder
+    from core.preview import preview_local_memory
     from core.recall import apply_relative_score_floor, is_profile_query, select_facts
     from core.sessions import SessionRecall
     from core.store import MemoryStore
@@ -181,6 +187,15 @@ def run_cases(
     peak_ram_bytes: int | None = None
 
     def retrieve(case: Case) -> tuple[list[dict[str, Any]], list[float], dict[str, str] | None]:
+        if case.kind == "block":
+            payload = preview_local_memory(
+                home=Path(db_path).expanduser().parent,
+                db_path=db_path,
+                config=dict(DEFAULT_CONFIG),
+                query=case.query,
+                scope_id=case.scope_id or None,
+            )
+            return [{"text": str(payload.get("block") or "")}], [], None
         case_fetch_k = fetch_k
         if case.kind == "prefetch":
             case_fetch_k = max(

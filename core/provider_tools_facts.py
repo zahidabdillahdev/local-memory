@@ -17,6 +17,7 @@ try:
         logger,
         normalize_scope_id,
         normalize_text,
+        provenance_kind_for_source,
         redact_for_storage,
         replace,
     )
@@ -35,6 +36,7 @@ except ImportError:  # direct import from the plugin directory
         logger,
         normalize_scope_id,
         normalize_text,
+        provenance_kind_for_source,
         redact_for_storage,
         replace,
     )
@@ -61,6 +63,8 @@ class ProviderFactsToolsMixin:
         supersedes_id: int | None = None,
         conflict_enabled: bool = True,
         trust_tier: str = "agent_extracted",
+        memory_kind: str = "",
+        provenance_kind: str = "",
         reference_time: Any = "",
         outcome_status: str = "",
         evidence_exit_code: Any = None,
@@ -77,6 +81,10 @@ class ProviderFactsToolsMixin:
             text = redact_for_storage(text, field="fact text")
         except ValueError as exc:
             return {"status": "rejected", "reason": str(exc)}
+        detection_provenance = (
+            str(provenance_kind or "").strip().lower()
+            or provenance_kind_for_source(source)
+        )
         decision = None
         if supersedes_id is None and conflict_enabled:
             decision = self._conflict_for_write(
@@ -85,6 +93,7 @@ class ProviderFactsToolsMixin:
                 peer_id=peer_id,
                 scope_id=scope_id,
                 confidence=confidence,
+                provenance_kind=detection_provenance,
             )
             if decision is not None and decision.action == "duplicate":
                 existing = self._store.get_fact(
@@ -200,6 +209,8 @@ class ProviderFactsToolsMixin:
             scope_id=scope_id,
             source_session_id=session_id,
             trust_tier=trust_tier,
+            memory_kind=memory_kind,
+            provenance_kind=detection_provenance,
             reference_time=reference_time,
             outcome_status=outcome_status,
             evidence_exit_code=evidence_exit_code,
@@ -450,6 +461,7 @@ class ProviderFactsToolsMixin:
                 scope_id=scope_id,
                 session_id=str(getattr(self, "_session_id", "") or ""),
                 supersedes_id=supersedes_id,
+                memory_kind=str(args.get("memory_kind") or ""),
                 reference_time=str(args.get("reference_time") or ""),
                 conflict_enabled=not str(args.get("outcome_status") or ""),
                 outcome_status=str(args.get("outcome_status") or ""),
@@ -644,6 +656,9 @@ class ProviderFactsToolsMixin:
                 scope_id=target_scope,
                 allow_scope_move=scope_move_requested,
                 trust_tier="agent_extracted",
+                memory_kind=str(
+                    args.get("memory_kind") or old.get("memory_kind") or ""
+                ),
                 source_session_id=str(getattr(self, "_session_id", "") or ""),
                 reference_time=str(args.get("reference_time") or ""),
                 evolution_config=self._config,
@@ -688,6 +703,8 @@ class ProviderFactsToolsMixin:
                 "old_fact_id": fact_id,
                 "new_fact_id": result.get("id"),
                 "text": text,
+                "memory_kind": result.get("memory_kind"),
+                "provenance_kind": result.get("provenance_kind"),
                 "untrusted_notice": UNTRUSTED_HEADER,
             }
         )

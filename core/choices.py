@@ -16,8 +16,56 @@ OUTCOME_STATUSES = frozenset({"success", "failure", "workaround"})
 CATEGORIES = frozenset(
     {"user_pref", "project", "tool", "decision", "event", "outcome", "general"}
 )
+# Durable memory kinds: stable identity facts, general knowledge, short-lived
+# working context, and standing behaviour instructions.  "uncertainty" is
+# listed for vocabulary parity but lives in observations, not active facts.
+MEMORY_KINDS = ("identity", "knowledge", "context", "instruction", "uncertainty")
+FACT_MEMORY_KINDS = ("identity", "knowledge", "context", "instruction")
+PROVENANCE_KINDS = (
+    "turn",
+    "document",
+    "upsert",
+    "reflect",
+    "elaboration",
+    "consolidation",
+)
 OUTPUT_MODES = ("jsonl", "markdown")
 CONFLICT_POLICIES = ("skip", "stage", "overwrite")
+
+
+def normalize_memory_kind(value: Any, default: str = "knowledge") -> str:
+    """Return a known fact memory kind, or ``default``."""
+
+    text = str(value or "").strip().lower()
+    return text if text in FACT_MEMORY_KINDS else default
+
+
+def normalize_provenance_kind(value: Any, default: str = "") -> str:
+    """Return a known provenance kind, or ``default`` when unknown/empty."""
+
+    text = str(value or "").strip().lower()
+    return text if text in PROVENANCE_KINDS else default
+
+
+def memory_kind_for_category(category: Any) -> str:
+    """Default memory kind for a legacy category."""
+
+    return (
+        "instruction"
+        if str(category or "").strip().lower() == "user_pref"
+        else "knowledge"
+    )
+
+
+def provenance_kind_for_source(source: Any) -> str:
+    """Default provenance kind for the legacy ``facts.source`` value."""
+
+    text = str(source or "").strip().lower()
+    if text in {"builtin-memory", "builtin-import"}:
+        return "document"
+    if text in {"cli", "review-merge", "restore", "backfill", "user"}:
+        return "upsert"
+    return "turn"
 
 # BYOK OpenAI-compatible endpoints.  A preset is only a default: an explicit
 # ``embedding_base_url`` / ``embedding_api_key_env`` / ``embedding_model`` in

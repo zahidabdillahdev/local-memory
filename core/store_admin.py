@@ -20,8 +20,10 @@ try:
         Sequence,
         _active_fact_sql,
         _clamp,
+        _coerce_span_int,
         _embedding_prune_summary,
         _extract_drift_tokens,
+        _normalize_derived_from,
         _redact_json_value,
         _scope_predicate,
         bump_embedding_cache_epoch,
@@ -32,12 +34,16 @@ try:
         enqueue_fact_evolution,
         hashlib,
         json,
+        memory_kind_for_category,
         normalize_link_origin,
         normalize_link_relation,
+        normalize_memory_kind,
         normalize_outcome_status,
+        normalize_provenance_kind,
         normalize_temporal_time,
         normalize_text,
         normalize_trust_tier,
+        provenance_kind_for_source,
         query_terms,
         re,
         redact_for_storage,
@@ -67,8 +73,10 @@ except ImportError:  # direct import from the plugin directory
         Sequence,
         _active_fact_sql,
         _clamp,
+        _coerce_span_int,
         _embedding_prune_summary,
         _extract_drift_tokens,
+        _normalize_derived_from,
         _redact_json_value,
         _scope_predicate,
         bump_embedding_cache_epoch,
@@ -79,12 +87,16 @@ except ImportError:  # direct import from the plugin directory
         enqueue_fact_evolution,
         hashlib,
         json,
+        memory_kind_for_category,
         normalize_link_origin,
         normalize_link_relation,
+        normalize_memory_kind,
         normalize_outcome_status,
+        normalize_provenance_kind,
         normalize_temporal_time,
         normalize_text,
         normalize_trust_tier,
+        provenance_kind_for_source,
         query_terms,
         re,
         redact_for_storage,
@@ -2971,7 +2983,9 @@ class StoreAdminMixin:
             "f.valid_from, f.valid_to, f.superseded_by, f.supersede_reason, "
             "f.source, f.created_at, f.updated_at, f.occurred_at, f.learned_at, "
             "f.trust_tier, f.pinned, f.quarantine_reason, f.source_session_id, "
-            "f.recorded_at, f.superseded_at, f.last_recalled_at, f.recall_count "
+            "f.recorded_at, f.superseded_at, f.last_recalled_at, f.recall_count, "
+            "f.memory_kind, f.provenance_kind, f.source_span_start, "
+            "f.source_span_end, f.derived_from "
             "FROM facts f WHERE 1=1"
         )
         fact_params: list[Any] = []
@@ -3353,9 +3367,11 @@ class StoreAdminMixin:
                             "valid_to, superseded_by, supersede_reason, source, "
                             "created_at, updated_at, occurred_at, learned_at, "
                             "trust_tier, pinned, quarantine_reason, "
-                            "source_session_id, recorded_at, superseded_at"
+                            "source_session_id, recorded_at, superseded_at, "
+                            "memory_kind, provenance_kind, source_span_start, "
+                            "source_span_end, derived_from"
                             ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, "
-                            "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                             (
                                 category,
                                 rec_peer,
@@ -3391,6 +3407,22 @@ class StoreAdminMixin:
                                 str(record.get("source_session_id") or ""),
                                 str(record.get("recorded_at") or now),
                                 str(record.get("superseded_at") or ""),
+                                (
+                                    normalize_memory_kind(record.get("memory_kind"))
+                                    if str(record.get("memory_kind") or "").strip()
+                                    else memory_kind_for_category(category)
+                                ),
+                                (
+                                    normalize_provenance_kind(
+                                        record.get("provenance_kind")
+                                    )
+                                    if str(record.get("provenance_kind") or "").strip()
+                                    else provenance_kind_for_source(source_id_value)
+                                )
+                                or "turn",
+                                _coerce_span_int(record.get("source_span_start")),
+                                _coerce_span_int(record.get("source_span_end")),
+                                _normalize_derived_from(record.get("derived_from")),
                             ),
                         )
                         new_id = int(cursor.lastrowid)

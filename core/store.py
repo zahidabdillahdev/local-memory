@@ -34,13 +34,16 @@ try:
     from .store_common import EVENT_CHUNK_VECTOR_MAX_ROWS as EVENT_CHUNK_VECTOR_MAX_ROWS
     from .store_common import EVOLUTION_LINK_RELATIONS as EVOLUTION_LINK_RELATIONS
     from .store_common import EXPIRY_REASON as EXPIRY_REASON
+    from .store_common import FACT_MEMORY_KINDS as FACT_MEMORY_KINDS
     from .store_common import FEEDBACK_SIGNALS as FEEDBACK_SIGNALS
     from .store_common import FEEDBACK_SOURCES as FEEDBACK_SOURCES
     from .store_common import LINK_ORIGINS as LINK_ORIGINS
     from .store_common import LINK_RELATIONS as LINK_RELATIONS
     from .store_common import MAX_FACT_CHARS as MAX_FACT_CHARS
     from .store_common import MAX_LIST_LIMIT as MAX_LIST_LIMIT
+    from .store_common import MEMORY_KINDS as MEMORY_KINDS
     from .store_common import OUTCOME_STATUSES as OUTCOME_STATUSES
+    from .store_common import PROVENANCE_KINDS as PROVENANCE_KINDS
     from .store_common import SCHEMA_SQL as SCHEMA_SQL
     from .store_common import SCHEMA_VERSION as SCHEMA_VERSION
     from .store_common import TRUST_TIERS as TRUST_TIERS
@@ -116,9 +119,12 @@ try:
     from .store_common import logger as logger
     from .store_common import logging as logging
     from .store_common import looks_like_secret as looks_like_secret
+    from .store_common import memory_kind_for_category as memory_kind_for_category
     from .store_common import normalize_link_origin as normalize_link_origin
     from .store_common import normalize_link_relation as normalize_link_relation
+    from .store_common import normalize_memory_kind as normalize_memory_kind
     from .store_common import normalize_outcome_status as normalize_outcome_status
+    from .store_common import normalize_provenance_kind as normalize_provenance_kind
     from .store_common import normalize_temporal_time as normalize_temporal_time
     from .store_common import normalize_text as normalize_text
     from .store_common import normalize_trust_tier as normalize_trust_tier
@@ -126,6 +132,7 @@ try:
     from .store_common import normalize_vector_format as normalize_vector_format
     from .store_common import pack_vector as pack_vector
     from .store_common import passes_signal_gate as passes_signal_gate
+    from .store_common import provenance_kind_for_source as provenance_kind_for_source
     from .store_common import query_terms as query_terms
     from .store_common import re as re
     from .store_common import redact_for_storage as redact_for_storage
@@ -178,13 +185,16 @@ except ImportError:  # direct import from the plugin directory
     )
     from core.store_common import EVOLUTION_LINK_RELATIONS as EVOLUTION_LINK_RELATIONS
     from core.store_common import EXPIRY_REASON as EXPIRY_REASON
+    from core.store_common import FACT_MEMORY_KINDS as FACT_MEMORY_KINDS
     from core.store_common import FEEDBACK_SIGNALS as FEEDBACK_SIGNALS
     from core.store_common import FEEDBACK_SOURCES as FEEDBACK_SOURCES
     from core.store_common import LINK_ORIGINS as LINK_ORIGINS
     from core.store_common import LINK_RELATIONS as LINK_RELATIONS
     from core.store_common import MAX_FACT_CHARS as MAX_FACT_CHARS
     from core.store_common import MAX_LIST_LIMIT as MAX_LIST_LIMIT
+    from core.store_common import MEMORY_KINDS as MEMORY_KINDS
     from core.store_common import OUTCOME_STATUSES as OUTCOME_STATUSES
+    from core.store_common import PROVENANCE_KINDS as PROVENANCE_KINDS
     from core.store_common import SCHEMA_SQL as SCHEMA_SQL
     from core.store_common import SCHEMA_VERSION as SCHEMA_VERSION
     from core.store_common import TRUST_TIERS as TRUST_TIERS
@@ -264,9 +274,12 @@ except ImportError:  # direct import from the plugin directory
     from core.store_common import logger as logger
     from core.store_common import logging as logging
     from core.store_common import looks_like_secret as looks_like_secret
+    from core.store_common import memory_kind_for_category as memory_kind_for_category
     from core.store_common import normalize_link_origin as normalize_link_origin
     from core.store_common import normalize_link_relation as normalize_link_relation
+    from core.store_common import normalize_memory_kind as normalize_memory_kind
     from core.store_common import normalize_outcome_status as normalize_outcome_status
+    from core.store_common import normalize_provenance_kind as normalize_provenance_kind
     from core.store_common import normalize_temporal_time as normalize_temporal_time
     from core.store_common import normalize_text as normalize_text
     from core.store_common import normalize_trust_tier as normalize_trust_tier
@@ -274,6 +287,9 @@ except ImportError:  # direct import from the plugin directory
     from core.store_common import normalize_vector_format as normalize_vector_format
     from core.store_common import pack_vector as pack_vector
     from core.store_common import passes_signal_gate as passes_signal_gate
+    from core.store_common import (
+        provenance_kind_for_source as provenance_kind_for_source,
+    )
     from core.store_common import query_terms as query_terms
     from core.store_common import re as re
     from core.store_common import redact_for_storage as redact_for_storage
@@ -396,6 +412,7 @@ class ReadOnlyStore:
     _table_exists = MemoryStore._table_exists
     schema_version = MemoryStore.schema_version
     database_overview = MemoryStore.database_overview
+    get_meta = MemoryStore.get_meta
     evolution_health = MemoryStore.evolution_health
     scope_stats = MemoryStore.scope_stats
     _fts_identity_counts = MemoryStore._fts_identity_counts

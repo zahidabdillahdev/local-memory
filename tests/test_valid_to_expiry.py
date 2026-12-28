@@ -176,12 +176,12 @@ class SoftExpiryRetrievalTests(unittest.TestCase):
         self.assertNotIn("expiredonly", filtered)
         self.assertIn("User prefers durable notes", filtered)
 
-    def test_schema_is_v23(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 23)
+    def test_schema_is_v24(self) -> None:
+        self.assertEqual(SCHEMA_VERSION, 24)
         with tempfile.TemporaryDirectory(prefix="lm-valid-to-") as tmp:
             store = MemoryStore(Path(tmp) / "tui.db")
             try:
-                self.assertEqual(store.schema_version(), 23)
+                self.assertEqual(store.schema_version(), 24)
             finally:
                 store.close()
 

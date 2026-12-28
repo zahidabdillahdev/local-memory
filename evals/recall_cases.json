@@ -69,5 +69,30 @@
     "prefetch_limit": 2,
     "prefetch_relative_floor": 0.6,
     "forbidden": ["Cat6", "listrik", "hijau gelap"]
+  },
+  {
+    "query": "migrasi jadwal rilis",
+    "expected": "",
+    "kind": "negative",
+    "group": "context_ttl",
+    "forbidden": "Konteks sementara"
+  },
+  {
+    "query": "runbook rilis resmi skrip deploy",
+    "expected": "deploy-rilis",
+    "group": "authority_no_overwrite",
+    "forbidden": "deploy-lama"
+  },
+  {
+    "query": "ringkasan preferensi tampilan",
+    "expected": "Instruksi eval: selalu jawab dengan tabel",
+    "kind": "block",
+    "group": "memory_kind_profile"
+  },
+  {
+    "query": "konflik eval database proyek",
+    "expected": "Konflik eval: database proyek memakai MySQL",
+    "kind": "block",
+    "group": "unknowns"
   }
 ]

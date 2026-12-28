@@ -18,8 +18,10 @@ try:
         Sequence,
         _active_fact_sql,
         _clamp,
+        _coerce_span_int,
         _fact_visibility_predicate,
         _guard_verdict,
+        _normalize_derived_from,
         _redact_json_value,
         _scope_predicate,
         bump_embedding_cache_epoch,
@@ -29,11 +31,15 @@ try:
         fact_is_active,
         json,
         logger,
+        memory_kind_for_category,
+        normalize_memory_kind,
         normalize_outcome_status,
+        normalize_provenance_kind,
         normalize_temporal_time,
         normalize_text,
         normalize_trust_tier,
         normalize_unicode_text,
+        provenance_kind_for_source,
         query_terms,
         re,
         redact_for_storage,
@@ -59,8 +65,10 @@ except ImportError:  # direct import from the plugin directory
         Sequence,
         _active_fact_sql,
         _clamp,
+        _coerce_span_int,
         _fact_visibility_predicate,
         _guard_verdict,
+        _normalize_derived_from,
         _redact_json_value,
         _scope_predicate,
         bump_embedding_cache_epoch,
@@ -70,11 +78,15 @@ except ImportError:  # direct import from the plugin directory
         fact_is_active,
         json,
         logger,
+        memory_kind_for_category,
+        normalize_memory_kind,
         normalize_outcome_status,
+        normalize_provenance_kind,
         normalize_temporal_time,
         normalize_text,
         normalize_trust_tier,
         normalize_unicode_text,
+        provenance_kind_for_source,
         query_terms,
         re,
         redact_for_storage,
@@ -157,6 +169,11 @@ class StoreFactsMixin:
         allow_scope_move: bool = False,
         trust_tier: str = DEFAULT_TRUST_TIER,
         pinned: bool = False,
+        memory_kind: str = "",
+        provenance_kind: str = "",
+        source_span_start: int | None = None,
+        source_span_end: int | None = None,
+        derived_from: Sequence[int] | str | None = None,
         quarantine_reason: str = "",
         source_session_id: str = "",
         reference_time: Any = "",
@@ -180,6 +197,23 @@ class StoreFactsMixin:
         if outcome_status_norm:
             category = "outcome"
         category = category if category in CATEGORIES else "general"
+        memory_kind_norm = (
+            normalize_memory_kind(memory_kind)
+            if str(memory_kind or "").strip()
+            else memory_kind_for_category(category)
+        )
+        provenance_norm = (
+            normalize_provenance_kind(provenance_kind)
+            if str(provenance_kind or "").strip()
+            else provenance_kind_for_source(source)
+        )
+        if not provenance_norm:
+            provenance_norm = "turn"
+        span_start = _coerce_span_int(source_span_start)
+        span_end = _coerce_span_int(source_span_end)
+        if span_start is not None and span_end is not None and span_end < span_start:
+            span_start, span_end = None, None
+        derived_from_text = _normalize_derived_from(derived_from)
         exit_code = self._coerce_exit_code(evidence_exit_code)
         outcome_summary = (
             redact_for_storage(evidence_summary, field="outcome evidence")
@@ -404,8 +438,10 @@ class StoreFactsMixin:
                         source_event_id, source, created_at, updated_at,
                         occurred_at, learned_at,
                         trust_tier, pinned, quarantine_reason, source_session_id,
-                        recorded_at, superseded_at, supersede_reason
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        recorded_at, superseded_at, supersede_reason,
+                        memory_kind, provenance_kind, source_span_start,
+                        source_span_end, derived_from
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         category,
@@ -432,6 +468,11 @@ class StoreFactsMixin:
                         recorded_at,
                         None,
                         effective_reason or None,
+                        memory_kind_norm,
+                        provenance_norm,
+                        span_start,
+                        span_end,
+                        derived_from_text,
                     ),
                 )
                 new_id = int(cursor.lastrowid)
@@ -532,6 +573,8 @@ class StoreFactsMixin:
             "category": category,
             "trust_tier": tier,
             "pinned": bool(pinned),
+            "memory_kind": memory_kind_norm,
+            "provenance_kind": provenance_norm,
             "valid_from": valid_from,
             "valid_to": valid_to_time or None,
             "recorded_at": recorded_at,
@@ -606,6 +649,15 @@ class StoreFactsMixin:
                 "SELECT * FROM facts WHERE id = ?", (int(fact_id),)
             ).fetchone()
         return dict(row) if row is not None else None
+
+    def get_event_text(self, event_id: int) -> str:
+        """Return the stored content of one event, or an empty string."""
+
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT content FROM events WHERE id = ?", (int(event_id),)
+            ).fetchone()
+        return str(row["content"]) if row is not None and row["content"] else ""
 
     def fact_ids_for_scope(
         self,
@@ -703,7 +755,8 @@ class StoreFactsMixin:
         recent_sql = (
             "SELECT id, category, peer_id, workspace_id, scope_id, text, keywords, "
             "importance, confidence, trust, source, valid_to, superseded_by, "
-            "supersede_reason, created_at, updated_at, last_recalled_at, recall_count "
+            "supersede_reason, created_at, updated_at, last_recalled_at, "
+            "recall_count, trust_tier, pinned, memory_kind, provenance_kind "
             "FROM facts WHERE (valid_to IS NULL OR valid_to > ?)"
         )
         params: list[Any] = [utc_now()]
@@ -778,7 +831,8 @@ class StoreFactsMixin:
         recent_sql = (
             "SELECT id, category, peer_id, workspace_id, scope_id, text, keywords, "
             "importance, confidence, trust, source, valid_to, superseded_by, "
-            "supersede_reason, created_at, updated_at, last_recalled_at, recall_count "
+            "supersede_reason, created_at, updated_at, last_recalled_at, "
+            "recall_count, trust_tier, pinned, memory_kind, provenance_kind "
             "FROM facts WHERE (valid_to IS NULL OR valid_to > ?)"
         )
         params: list[Any] = [utc_now()]
@@ -974,6 +1028,8 @@ class StoreFactsMixin:
         reason: str = "forget",
         actor: str = "",
         stale_only: bool = False,
+        history_action: str = "forget",
+        supersede_reason: str = "",
         peer_id: str = "",
         workspace_id: str = "",
         scope_id: str = "",
@@ -1082,13 +1138,27 @@ class StoreFactsMixin:
                     result["source_event_purged"] = False
                 return result
 
-            self._conn.execute(
-                "UPDATE facts SET valid_to = ?, updated_at = ?, "
-                "supersede_reason = CASE WHEN supersede_reason = ? "
-                "THEN NULL ELSE supersede_reason END "
-                "WHERE id = ? AND (valid_to IS NULL OR valid_to > ?)",
-                (now, now, EXPIRY_REASON, int(fact_id), utc_now()),
-            )
+            if supersede_reason:
+                self._conn.execute(
+                    "UPDATE facts SET valid_to = ?, updated_at = ?, "
+                    "supersede_reason = ? "
+                    "WHERE id = ? AND (valid_to IS NULL OR valid_to > ?)",
+                    (
+                        now,
+                        now,
+                        redact_secrets(str(supersede_reason))[:500],
+                        int(fact_id),
+                        utc_now(),
+                    ),
+                )
+            else:
+                self._conn.execute(
+                    "UPDATE facts SET valid_to = ?, updated_at = ?, "
+                    "supersede_reason = CASE WHEN supersede_reason = ? "
+                    "THEN NULL ELSE supersede_reason END "
+                    "WHERE id = ? AND (valid_to IS NULL OR valid_to > ?)",
+                    (now, now, EXPIRY_REASON, int(fact_id), utc_now()),
+                )
             self._conn.execute(
                 "DELETE FROM embeddings WHERE owner_type = 'fact' AND owner_id = ?",
                 (str(int(fact_id)),),
@@ -1108,7 +1178,7 @@ class StoreFactsMixin:
                 """,
                 (
                     int(fact_id),
-                    "forget",
+                    str(history_action or "forget")[:40],
                     row["text"],
                     None,
                     now,
@@ -1211,7 +1281,9 @@ class StoreFactsMixin:
             "importance, confidence, trust, trust_tier, pinned, source, valid_from, "
             "valid_to, superseded_by, supersede_reason, recorded_at, superseded_at, "
             "source_event_id, source_session_id, created_at, updated_at, "
-            "last_recalled_at, recall_count FROM facts WHERE valid_to IS NOT NULL "
+            "last_recalled_at, recall_count, memory_kind, provenance_kind, "
+            "source_span_start, source_span_end, derived_from "
+            "FROM facts WHERE valid_to IS NOT NULL "
             "AND superseded_by IS NOT NULL"
         )
         params: list[Any] = []
@@ -1385,6 +1457,7 @@ class StoreFactsMixin:
         conflict_reason: str = "",
         quarantine_reason: str = "",
         valid_to: Any = "",
+        memory_kind: str = "",
     ) -> dict[str, Any]:
         clean = redact_for_storage(text, field="observation text")
         if not clean:
@@ -1397,6 +1470,11 @@ class StoreFactsMixin:
         valid_to_time = ""
         if str(valid_to or "").strip():
             valid_to_time = normalize_temporal_time(valid_to)
+        memory_kind_norm = (
+            normalize_memory_kind(memory_kind)
+            if str(memory_kind or "").strip()
+            else ""
+        )
         now = utc_now()
         with self._lock, self._conn:
             cursor = self._conn.execute(
@@ -1405,9 +1483,9 @@ class StoreFactsMixin:
                     session_id, event_id, peer_id, workspace_id, scope_id, text,
                     type, confidence, trust, evidence, status, model, prompt_version,
                     resolved_fact_id, conflicts_with, conflict_reason,
-                    quarantine_reason, valid_to, created_at, updated_at
+                    quarantine_reason, valid_to, created_at, updated_at, memory_kind
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'candidate', ?, ?, NULL,
-                          ?, ?, ?, ?, ?, ?)
+                          ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     str(session_id or ""),
@@ -1428,6 +1506,7 @@ class StoreFactsMixin:
                     valid_to_time or None,
                     now,
                     now,
+                    memory_kind_norm,
                 ),
             )
         return {
@@ -1447,6 +1526,7 @@ class StoreFactsMixin:
             "conflict_reason": redact_secrets(str(conflict_reason or ""))[:500],
             "quarantine_reason": quarantine,
             "valid_to": valid_to_time or None,
+            "memory_kind": memory_kind_norm,
         }
 
     def get_observation(
@@ -1547,16 +1627,45 @@ class StoreFactsMixin:
         return int(row["n"]) if row is not None else 0
 
     def list_conflicting_observations(
-        self, *, status: str = "candidate"
+        self,
+        *,
+        status: str = "candidate",
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
+        limit: int = 0,
+        order: str = "asc",
     ) -> list[dict[str, Any]]:
         """Return every observation carrying a conflict annotation."""
 
         sql = (
             "SELECT * FROM observations WHERE conflicts_with IS NOT NULL "
-            "AND status = ? ORDER BY id"
+            "AND status = ?"
         )
+        params: list[Any] = [str(status or "candidate")]
+        if peer_id:
+            sql += " AND peer_id = ?"
+            params.append(str(peer_id))
+        if workspace_id:
+            sql += " AND workspace_id = ?"
+            params.append(str(workspace_id))
+        scope_sql, scope_params = _scope_predicate(
+            "scope_id", scope_id=scope_id, scope_ids=scope_ids, all_scopes=all_scopes
+        )
+        sql += scope_sql
+        params.extend(scope_params)
+        sql += (
+            " ORDER BY id DESC"
+            if str(order or "").strip().lower() == "desc"
+            else " ORDER BY id"
+        )
+        if int(limit or 0) > 0:
+            sql += " LIMIT ?"
+            params.append(max(1, min(int(limit), MAX_LIST_LIMIT)))
         with self._lock:
-            rows = self._conn.execute(sql, (str(status or "candidate"),)).fetchall()
+            rows = self._conn.execute(sql, tuple(params)).fetchall()
         return [dict(row) for row in rows]
 
     def candidate_observation_exists(
@@ -1853,6 +1962,14 @@ class StoreFactsMixin:
             "pinned": bool(target.get("pinned")),
             "valid_to": observation.get("valid_to") or target.get("valid_to"),
             "supersedes_id": target_id,
+            "memory_kind": (
+                normalize_memory_kind(observation.get("memory_kind"))
+                if str(observation.get("memory_kind") or "").strip()
+                else normalize_memory_kind(
+                    target.get("memory_kind"), default=memory_kind_for_category(category)
+                )
+            ),
+            "provenance_kind": provenance_kind_for_source("review-merge"),
         }
         merge_reason = "merged in review"
 
@@ -1959,8 +2076,9 @@ class StoreFactsMixin:
                         source_event_id, source, created_at, updated_at,
                         occurred_at, learned_at,
                         trust_tier, pinned, quarantine_reason, source_session_id,
-                        recorded_at, superseded_at, supersede_reason
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        recorded_at, superseded_at, supersede_reason,
+                        memory_kind, provenance_kind
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         category,
@@ -1987,6 +2105,8 @@ class StoreFactsMixin:
                         now,
                         None,
                         merge_reason,
+                        proposal["memory_kind"],
+                        proposal["provenance_kind"],
                     ),
                 )
                 new_id = int(cursor.lastrowid)
@@ -2362,6 +2482,7 @@ class StoreFactsMixin:
         scope_id: str = "",
         scope_ids: Sequence[str] | None = None,
         all_scopes: bool = False,
+        pinned_only: bool = False,
         limit: int = 1000,
         as_of: str = "",
         belief_as_of: str = "",
@@ -2383,7 +2504,9 @@ class StoreFactsMixin:
             "f.pinned, f.quarantine_reason, f.source, f.valid_from, f.valid_to, "
             "f.superseded_by, f.supersede_reason, f.recorded_at, f.superseded_at, "
             "f.source_event_id, f.source_session_id, f.created_at, f.updated_at, "
-            "f.last_recalled_at, f.recall_count FROM facts f WHERE 1=1"
+            "f.last_recalled_at, f.recall_count, f.memory_kind, f.provenance_kind, "
+            "f.source_span_start, f.source_span_end, f.derived_from "
+            "FROM facts f WHERE 1=1"
         )
         params: list[Any] = []
         visibility_sql, visibility_params = _fact_visibility_predicate(
@@ -2400,6 +2523,8 @@ class StoreFactsMixin:
         if workspace_id:
             sql += " AND f.workspace_id = ?"
             params.append(str(workspace_id))
+        if pinned_only:
+            sql += " AND f.pinned = 1"
         scope_sql, scope_params = _scope_predicate(
             "f.scope_id",
             scope_id=scope_id,
