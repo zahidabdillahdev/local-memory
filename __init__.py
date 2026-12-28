@@ -1364,6 +1364,7 @@ class LocalMemoryProvider(
         peer_id: str,
         scope_id: str,
         confidence: float | None = None,
+        provenance_kind: str = "",
     ) -> Any:
         detector = self._conflict_detector()
         if detector is None:
@@ -1374,6 +1375,8 @@ class LocalMemoryProvider(
             peer_id=peer_id,
             workspace_id=self._workspace_id,
             scope_id=scope_id,
+            provenance_kind=provenance_kind,
+            confidence=confidence,
         )
         if decision is None or decision.action == "coexist":
             boundary = detector.detect_boundary(
@@ -1385,27 +1388,6 @@ class LocalMemoryProvider(
             )
             if boundary is not None:
                 decision = boundary
-        if (
-            decision is not None
-            and decision.action == "supersede"
-            and confidence is not None
-            and decision.fact_id is not None
-            and self._store is not None
-        ):
-            old = self._store.get_fact(
-                int(decision.fact_id),
-                peer_id=self._peer_id,
-                workspace_id=self._workspace_id,
-                scope_ids=[str(scope_id or "")],
-            )
-            if old is not None and float(confidence) + 0.15 < float(
-                old.get("confidence") or 0.0
-            ):
-                return replace(
-                    decision,
-                    action="ambiguous",
-                    reason="lower-confidence update needs review",
-                )
         return decision
 
     def _observation_conflict_handler(
@@ -1414,12 +1396,15 @@ class LocalMemoryProvider(
         category: str,
         scope_id: str,
         peer_id: str,
+        confidence: float | None = None,
     ) -> dict[str, Any] | None:
         decision = self._conflict_for_write(
             text,
             category=category,
             peer_id=peer_id,
             scope_id=scope_id,
+            confidence=confidence,
+            provenance_kind="turn",
         )
         if decision is None:
             return None
@@ -1763,6 +1748,7 @@ class LocalMemoryProvider(
                 peer_id=peer_id,
                 scope_id=scope_id,
                 confidence=float(observation.get("confidence") or 0.0),
+                provenance_kind="turn",
             )
             needs_review = bool(
                 decision is not None
@@ -1791,6 +1777,7 @@ class LocalMemoryProvider(
                         decision.reason if needs_review and decision is not None else ""
                     ),
                     valid_to=observation.get("valid_to") or "",
+                    memory_kind=observation.get("memory_kind") or "",
                 )
             except ValueError as exc:
                 logger.debug("local-memory: observation skipped: %s", exc)

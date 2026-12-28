@@ -225,6 +225,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "conflict_candidate_vector": 0.55,
     "conflict_candidate_lexical": 0.30,
     "conflict_candidate_entity": 0.50,
+    # Cross-provenance conflicts never overwrite an authoritative fact unless
+    # the operator opts back into plain supersede.
+    "reconciliation_cross_source_policy": "uncertainty",
+    "reconcile_confidence_floor": 0.7,
     "backup_interval_hours": 24,
     "backup_keep": 7,
     "purge_on_session_delete": False,
@@ -533,11 +537,21 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
         ("conflict_candidate_vector", 0.55),
         ("conflict_candidate_lexical", 0.30),
         ("conflict_candidate_entity", 0.50),
+        ("reconcile_confidence_floor", 0.7),
     ):
         try:
             result[key] = max(0.0, min(1.0, float(config.get(key, default))))
         except (TypeError, ValueError, OverflowError):
             result[key] = default
+    cross_source_policy = str(
+        config.get("reconciliation_cross_source_policy", "uncertainty")
+        or "uncertainty"
+    ).strip().lower()
+    result["reconciliation_cross_source_policy"] = (
+        cross_source_policy
+        if cross_source_policy in {"uncertainty", "supersede"}
+        else "uncertainty"
+    )
     backup_dir = str(
         config.get("backup_dir") or DEFAULT_CONFIG["backup_dir"]
     ).strip()

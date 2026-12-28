@@ -489,6 +489,71 @@ class ConflictDetector:
         except (TypeError, ValueError):
             return default
 
+    def _cross_source_policy(self) -> str:
+        value = str(
+            self._config.get("reconciliation_cross_source_policy", "uncertainty")
+            or "uncertainty"
+        ).strip().lower()
+        return value if value in {"uncertainty", "supersede"} else "uncertainty"
+
+    def _authority_block(
+        self,
+        candidate: ConflictCandidate,
+        *,
+        provenance_kind: str = "",
+        confidence: float | None = None,
+    ) -> str:
+        """Return a review reason when a supersede must not happen.
+
+        A supersede never replaces a human-owned fact, never crosses a
+        provenance boundary by default, and never lowers confidence below the
+        configured floor or the target's own confidence.
+        """
+
+        fact = candidate.fact
+        if bool(fact.get("pinned")) or str(
+            fact.get("trust_tier") or ""
+        ).strip().lower() == "human_direct":
+            return "human-owned fact requires review before replacement"
+        old_provenance = str(fact.get("provenance_kind") or "").strip().lower()
+        new_provenance = str(provenance_kind or "").strip().lower()
+        if (
+            old_provenance
+            and new_provenance
+            and old_provenance != new_provenance
+            and self._cross_source_policy() == "uncertainty"
+        ):
+            return (
+                f"cross-source conflict: {old_provenance} -> {new_provenance}; "
+                "authoritative record preserved"
+            )
+        if confidence is not None:
+            try:
+                score = float(confidence)
+            except (TypeError, ValueError):
+                score = None
+            if score is not None:
+                floor = self._number("reconcile_confidence_floor", 0.7)
+                if score < floor:
+                    return (
+                        f"confidence {score:.2f} is below the reconciliation "
+                        f"floor {floor:.2f}"
+                    )
+                target_confidence = fact.get("confidence")
+                try:
+                    target_score = (
+                        float(target_confidence)
+                        if target_confidence is not None
+                        else None
+                    )
+                except (TypeError, ValueError):
+                    target_score = None
+                # Preserve the pre-v24 tolerance: a slightly lower confidence
+                # still updates, but a clearly lower one waits for review.
+                if target_score is not None and score + 0.15 < target_score:
+                    return "lower-confidence update needs review"
+        return ""
+
     @staticmethod
     def compatible_category(left: str, right: str) -> bool:
         # Deliberately strict: cross-category updates are staged as ambiguous
@@ -662,6 +727,8 @@ class ConflictDetector:
         candidate: ConflictCandidate | None,
         *,
         category: str = "general",
+        provenance_kind: str = "",
+        confidence: float | None = None,
     ) -> ConflictDecision:
         del category
         if candidate is None:
@@ -725,6 +792,22 @@ class ConflictDetector:
             reason = ""
 
         if reason:
+            blocked_reason = self._authority_block(
+                candidate,
+                provenance_kind=provenance_kind,
+                confidence=confidence,
+            )
+            if blocked_reason:
+                return ConflictDecision(
+                    "ambiguous",
+                    blocked_reason,
+                    fact_id=candidate.fact_id,
+                    score=candidate.score,
+                    semantic=candidate.semantic,
+                    lexical=candidate.lexical,
+                    entity=candidate.entity,
+                    candidate_text=old_text,
+                )
             return ConflictDecision(
                 "supersede",
                 reason,
@@ -766,6 +849,8 @@ class ConflictDetector:
         peer_id: str = "local-user",
         workspace_id: str = "hermes",
         scope_id: str = "",
+        provenance_kind: str = "",
+        confidence: float | None = None,
     ) -> ConflictDecision:
         candidates = self.candidates(
             text,
@@ -778,6 +863,8 @@ class ConflictDetector:
             text,
             candidates[0] if candidates else None,
             category=category,
+            provenance_kind=provenance_kind,
+            confidence=confidence,
         )
 
     def detect_boundary(

@@ -517,7 +517,11 @@ class ObservationResolver:
         decision: dict[str, Any] | None = None
         if force_supersedes is None and self._conflict_handler is not None:
             decision = self._conflict_handler(
-                text, category, scope_id, peer_id
+                text,
+                category,
+                scope_id,
+                peer_id,
+                confidence=float(observation.get("confidence") or 0.0),
             )
             action = str((decision or {}).get("action") or "coexist")
             if action == "duplicate":
@@ -635,6 +639,8 @@ class ObservationResolver:
                 trust_tier=(
                     "human_direct" if human_approved else "agent_extracted"
                 ),
+                memory_kind=str(observation.get("memory_kind") or ""),
+                provenance_kind="upsert" if human_approved else "turn",
                 allow_pinned_override=bool(human_approved),
                 evolution_config=(
                     self._evolution_config
@@ -815,7 +821,11 @@ def _default_conflict_handler(
         return None
 
     def handler(
-        text: str, category: str, scope_id: str, peer_id: str
+        text: str,
+        category: str,
+        scope_id: str,
+        peer_id: str,
+        confidence: float | None = None,
     ) -> dict[str, Any] | None:
         try:
             decision = detector.detect(
@@ -824,6 +834,7 @@ def _default_conflict_handler(
                 peer_id=peer_id,
                 workspace_id=workspace_id,
                 scope_id=scope_id,
+                confidence=confidence,
             )
         except Exception:
             return None

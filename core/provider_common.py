@@ -150,6 +150,7 @@ from .store import (
     redacted_text_has_content,
     utc_now,
 )
+from .store import provenance_kind_for_source as provenance_kind_for_source
 from .summary import (
     build_summary,
     clean_messages,

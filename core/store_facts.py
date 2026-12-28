@@ -746,7 +746,8 @@ class StoreFactsMixin:
         recent_sql = (
             "SELECT id, category, peer_id, workspace_id, scope_id, text, keywords, "
             "importance, confidence, trust, source, valid_to, superseded_by, "
-            "supersede_reason, created_at, updated_at, last_recalled_at, recall_count "
+            "supersede_reason, created_at, updated_at, last_recalled_at, "
+            "recall_count, trust_tier, pinned, memory_kind, provenance_kind "
             "FROM facts WHERE (valid_to IS NULL OR valid_to > ?)"
         )
         params: list[Any] = [utc_now()]
@@ -821,7 +822,8 @@ class StoreFactsMixin:
         recent_sql = (
             "SELECT id, category, peer_id, workspace_id, scope_id, text, keywords, "
             "importance, confidence, trust, source, valid_to, superseded_by, "
-            "supersede_reason, created_at, updated_at, last_recalled_at, recall_count "
+            "supersede_reason, created_at, updated_at, last_recalled_at, "
+            "recall_count, trust_tier, pinned, memory_kind, provenance_kind "
             "FROM facts WHERE (valid_to IS NULL OR valid_to > ?)"
         )
         params: list[Any] = [utc_now()]
