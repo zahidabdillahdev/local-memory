@@ -343,29 +343,51 @@ def run_lifecycle(
     config: Mapping[str, Any] | None = None,
     now: str = "",
     apply: bool = False,
+    expire: bool | None = None,
+    decay: bool | None = None,
 ) -> dict[str, Any]:
-    """Run the enabled lifecycle passes in order: expire, then decay."""
+    """Run the enabled lifecycle passes in order: expire, then decay.
+
+    ``expire`` and ``decay`` override the config toggles when provided, so a
+    scheduled job can run only the pass that is actually due.
+    """
 
     config = config or {}
     now_text = str(now or utc_now())
-    if bool(config.get("lifecycle_expire_enabled", True)):
-        expire: dict[str, Any] = expire_context_facts(
+    do_expire = (
+        bool(config.get("lifecycle_expire_enabled", True))
+        if expire is None
+        else bool(expire)
+    )
+    do_decay = (
+        bool(config.get("lifecycle_decay_enabled", False))
+        if decay is None
+        else bool(decay)
+    )
+    if do_expire:
+        expire_result: dict[str, Any] = expire_context_facts(
             store, config=config, now=now_text, apply=apply
         )
     else:
-        expire = {"ok": True, "skipped": "lifecycle_expire_enabled is false"}
-    if bool(config.get("lifecycle_decay_enabled", False)):
-        decay: dict[str, Any] = decay_importance(
+        expire_result = {
+            "ok": True,
+            "skipped": "lifecycle_expire_enabled is false",
+        }
+    if do_decay:
+        decay_result: dict[str, Any] = decay_importance(
             store, config=config, now=now_text, apply=apply
         )
     else:
-        decay = {"ok": True, "skipped": "lifecycle_decay_enabled is false"}
+        decay_result = {
+            "ok": True,
+            "skipped": "lifecycle_decay_enabled is false",
+        }
     return {
         "ok": True,
         "dry_run": not apply,
         "at": now_text,
-        "expire": expire,
-        "decay": decay,
+        "expire": expire_result,
+        "decay": decay_result,
     }
 
 

@@ -1050,34 +1050,43 @@ class LocalMemoryProvider(
             return
         if self._store.has_pending_job("lifecycle"):
             return
-        reason = ""
+        expire_due = False
+        decay_due = False
         if expire_enabled:
             try:
-                interval = float(
+                expire_interval = float(
                     self._config.get("lifecycle_expire_interval_hours", 1)
                 )
             except (TypeError, ValueError):
-                interval = 1.0
-            reason = self._maintenance_trigger_reason(
-                pending=0,
-                threshold=0,
-                interval_hours=interval,
-                last_run_at=self._store.get_meta("lifecycle_last_expire_at", ""),
+                expire_interval = 1.0
+            expire_due = bool(
+                self._maintenance_trigger_reason(
+                    pending=0,
+                    threshold=0,
+                    interval_hours=expire_interval,
+                    last_run_at=self._store.get_meta(
+                        "lifecycle_last_expire_at", ""
+                    ),
+                )
             )
-        if not reason and decay_enabled:
+        if decay_enabled:
             try:
-                interval = float(
+                decay_interval = float(
                     self._config.get("lifecycle_decay_interval_hours", 24)
                 )
             except (TypeError, ValueError):
-                interval = 24.0
-            reason = self._maintenance_trigger_reason(
-                pending=0,
-                threshold=0,
-                interval_hours=interval,
-                last_run_at=self._store.get_meta("lifecycle_last_decay_at", ""),
+                decay_interval = 24.0
+            decay_due = bool(
+                self._maintenance_trigger_reason(
+                    pending=0,
+                    threshold=0,
+                    interval_hours=decay_interval,
+                    last_run_at=self._store.get_meta(
+                        "lifecycle_last_decay_at", ""
+                    ),
+                )
             )
-        if not reason:
+        if not expire_due and not decay_due:
             return
         try:
             self._store.enqueue_job(
@@ -1085,7 +1094,9 @@ class LocalMemoryProvider(
                 {
                     "peer_id": self._peer_id,
                     "workspace_id": self._workspace_id,
-                    "trigger_reason": reason,
+                    "trigger_reason": "interval",
+                    "expire": expire_due,
+                    "decay": decay_due,
                 },
             )
         except Exception as exc:
@@ -1098,7 +1109,15 @@ class LocalMemoryProvider(
         store = self._store
         if not store:
             raise RuntimeError("local memory store is not available; retry the job")
-        result = run_lifecycle(store, config=self._config, apply=True)
+        expire_flag = payload.get("expire")
+        decay_flag = payload.get("decay")
+        result = run_lifecycle(
+            store,
+            config=self._config,
+            apply=True,
+            expire=None if expire_flag is None else bool(expire_flag),
+            decay=None if decay_flag is None else bool(decay_flag),
+        )
         expire = result.get("expire") or {}
         decay = result.get("decay") or {}
         logger.info(

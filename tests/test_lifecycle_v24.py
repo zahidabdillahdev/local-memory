@@ -481,6 +481,125 @@ class LifecycleJobTests(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_expire_job_does_not_decay_before_interval(self) -> None:
+        from test_prefetch import _load_provider_module
+
+        module = _load_provider_module()
+        with tempfile.TemporaryDirectory(prefix="lm-lifecycle-interval-") as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            try:
+                old_context = _seed(
+                    store, "Old context", memory_kind="context", days_old=10
+                )
+                knowledge = _seed(
+                    store,
+                    "Knowledge fact",
+                    memory_kind="knowledge",
+                    importance=0.8,
+                )
+                provider = object.__new__(module.LocalMemoryProvider)
+                provider._store = store
+                provider._config = dict(module.DEFAULT_CONFIG)
+                provider._config["lifecycle_decay_enabled"] = True
+                provider._peer_id = "local-user"
+                provider._workspace_id = "hermes"
+                with store._conn:
+                    store._conn.execute(
+                        "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                        ("lifecycle_last_decay_at", utc_now()),
+                    )
+                provider._maybe_enqueue_lifecycle()
+                job = store._conn.execute(
+                    "SELECT payload FROM jobs WHERE kind = 'lifecycle'"
+                ).fetchone()
+                payload = json.loads(job["payload"])
+                self.assertTrue(payload["expire"])
+                self.assertFalse(payload["decay"])
+                provider._handle_lifecycle_job(payload, {})
+                self.assertIsNone(store.get_fact(old_context))
+                self.assertEqual(store.get_fact(knowledge)["importance"], 0.8)
+            finally:
+                store.close()
+
+    def test_decay_job_runs_only_after_its_interval(self) -> None:
+        from test_prefetch import _load_provider_module
+
+        module = _load_provider_module()
+        with tempfile.TemporaryDirectory(prefix="lm-lifecycle-decay-due-") as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            try:
+                knowledge = _seed(
+                    store,
+                    "Knowledge fact",
+                    memory_kind="knowledge",
+                    importance=0.8,
+                )
+                provider = object.__new__(module.LocalMemoryProvider)
+                provider._store = store
+                provider._config = dict(module.DEFAULT_CONFIG)
+                provider._config["lifecycle_decay_enabled"] = True
+                provider._peer_id = "local-user"
+                provider._workspace_id = "hermes"
+                old_run = (
+                    datetime.now(timezone.utc) - timedelta(hours=25)
+                ).isoformat(timespec="seconds")
+                with store._conn:
+                    store._conn.execute(
+                        "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                        ("lifecycle_last_expire_at", utc_now()),
+                    )
+                    store._conn.execute(
+                        "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                        ("lifecycle_last_decay_at", old_run),
+                    )
+                provider._maybe_enqueue_lifecycle()
+                job = store._conn.execute(
+                    "SELECT payload FROM jobs WHERE kind = 'lifecycle'"
+                ).fetchone()
+                payload = json.loads(job["payload"])
+                self.assertFalse(payload["expire"])
+                self.assertTrue(payload["decay"])
+                provider._handle_lifecycle_job(payload, {})
+                self.assertAlmostEqual(
+                    store.get_fact(knowledge)["importance"],
+                    0.8 * 0.995,
+                    places=6,
+                )
+            finally:
+                store.close()
+
+    def test_recent_expire_and_decay_enqueue_nothing(self) -> None:
+        from test_prefetch import _load_provider_module
+
+        module = _load_provider_module()
+        with tempfile.TemporaryDirectory(prefix="lm-lifecycle-fresh-") as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            try:
+                provider = object.__new__(module.LocalMemoryProvider)
+                provider._store = store
+                provider._config = dict(module.DEFAULT_CONFIG)
+                provider._config["lifecycle_decay_enabled"] = True
+                provider._peer_id = "local-user"
+                provider._workspace_id = "hermes"
+                with store._conn:
+                    store._conn.execute(
+                        "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                        ("lifecycle_last_expire_at", utc_now()),
+                    )
+                    store._conn.execute(
+                        "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                        ("lifecycle_last_decay_at", utc_now()),
+                    )
+                provider._maybe_enqueue_lifecycle()
+                self.assertEqual(
+                    store._conn.execute(
+                        "SELECT COUNT(*) FROM jobs WHERE kind = 'lifecycle'"
+                    ).fetchone()[0],
+                    0,
+                )
+            finally:
+                store.close()
+
 
 class ForgetHistoryActionTests(unittest.TestCase):
     def test_forget_fact_records_custom_history_action(self) -> None:
