@@ -412,6 +412,7 @@ class ReadOnlyStore:
     _table_exists = MemoryStore._table_exists
     schema_version = MemoryStore.schema_version
     database_overview = MemoryStore.database_overview
+    get_meta = MemoryStore.get_meta
     evolution_health = MemoryStore.evolution_health
     scope_stats = MemoryStore.scope_stats
     _fts_identity_counts = MemoryStore._fts_identity_counts

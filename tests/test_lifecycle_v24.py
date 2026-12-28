@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import argparse
+import contextlib
+import io
 import json
 import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
+
+import core.cli as cli
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -499,6 +505,146 @@ class ForgetHistoryActionTests(unittest.TestCase):
                 self.assertEqual(fact["supersede_reason"], EXPIRY_REASON)
             finally:
                 store.close()
+
+
+
+def run_cli(home: Path, *argv: str) -> tuple[int, str, str]:
+    parser = argparse.ArgumentParser(prog="hermes")
+    subs = parser.add_subparsers()
+    lm = subs.add_parser("local-memory")
+    cli.register_cli(lm)
+    args = parser.parse_args(["local-memory", *argv])
+    stdout, stderr = io.StringIO(), io.StringIO()
+    with mock.patch.object(cli, "_home", return_value=home):
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = args.func(args)
+    return code, stdout.getvalue(), stderr.getvalue()
+
+
+class LifecycleCliTests(unittest.TestCase):
+    def _seed_home(self, home: Path) -> dict[str, int]:
+        store = MemoryStore(home / "local_memory.db")
+        try:
+            old = _seed(
+                store, "Old context", memory_kind="context", days_old=10
+            )
+            young = _seed(
+                store, "Young context", memory_kind="context", days_old=1
+            )
+            knowledge = _seed(
+                store,
+                "Knowledge fact",
+                memory_kind="knowledge",
+                importance=0.8,
+            )
+            return {"old": old, "young": young, "knowledge": knowledge}
+        finally:
+            store.close()
+
+    def test_status_is_read_only_and_requires_a_flag(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-lifecycle-cli-") as tmp:
+            home = Path(tmp)
+            ids = self._seed_home(home)
+            code, out, err = run_cli(home, "lifecycle")
+            self.assertEqual(code, 2)
+            self.assertIn("choose --status", err)
+            code, out, err = run_cli(home, "lifecycle", "--status", "--json")
+            self.assertEqual(code, 0, err)
+            payload = json.loads(out)
+            self.assertTrue(payload["read_only"])
+            status = payload["actions"]["status"]
+            self.assertEqual(status["active_by_kind"]["context"], 2)
+            self.assertEqual(status["active_by_kind"]["knowledge"], 1)
+            self.assertEqual(status["expire_candidates"], 1)
+            self.assertFalse(status["decay_enabled"])
+            store = MemoryStore(home / "local_memory.db")
+            try:
+                self.assertIsNotNone(store.get_fact(ids["old"]))
+            finally:
+                store.close()
+
+    def test_expire_defaults_to_dry_run_and_dry_run_wins_over_yes(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-lifecycle-cli-dry-") as tmp:
+            home = Path(tmp)
+            ids = self._seed_home(home)
+            code, out, err = run_cli(home, "lifecycle", "--expire", "--json")
+            self.assertEqual(code, 0, err)
+            payload = json.loads(out)
+            self.assertTrue(payload["dry_run"])
+            self.assertEqual(payload["actions"]["expire"]["candidates"], 1)
+            self.assertEqual(payload["actions"]["expire"]["expired"], 0)
+            code, out, err = run_cli(
+                home, "lifecycle", "--expire", "--yes", "--dry-run", "--json"
+            )
+            self.assertEqual(code, 0, err)
+            payload = json.loads(out)
+            self.assertTrue(payload["dry_run"])
+            self.assertEqual(payload["actions"]["expire"]["expired"], 0)
+            store = MemoryStore(home / "local_memory.db")
+            try:
+                self.assertIsNotNone(store.get_fact(ids["old"]))
+            finally:
+                store.close()
+
+    def test_expire_yes_soft_expires_only_old_context(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-lifecycle-cli-exp-") as tmp:
+            home = Path(tmp)
+            ids = self._seed_home(home)
+            code, out, err = run_cli(
+                home, "lifecycle", "--expire", "--yes", "--json"
+            )
+            self.assertEqual(code, 0, err)
+            payload = json.loads(out)
+            self.assertFalse(payload["dry_run"])
+            self.assertEqual(payload["actions"]["expire"]["expired"], 1)
+            store = MemoryStore(home / "local_memory.db")
+            try:
+                self.assertIsNone(store.get_fact(ids["old"]))
+                self.assertIsNotNone(store.get_fact(ids["young"]))
+                self.assertIsNotNone(store.get_fact(ids["knowledge"]))
+                row = store.get_fact_any_state(ids["old"])
+                self.assertEqual(row["supersede_reason"], EXPIRY_REASON)
+            finally:
+                store.close()
+
+    def test_decay_yes_uses_enabled_config(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-lifecycle-cli-dec-") as tmp:
+            home = Path(tmp)
+            ids = self._seed_home(home)
+            (home / "local_memory.json").write_text(
+                json.dumps({"lifecycle_decay_enabled": True}), encoding="utf-8"
+            )
+            code, out, err = run_cli(
+                home, "lifecycle", "--decay", "--yes", "--json"
+            )
+            self.assertEqual(code, 0, err)
+            payload = json.loads(out)
+            decay = payload["actions"]["decay"]
+            self.assertEqual(decay["updated"]["knowledge"], 1)
+            self.assertEqual(decay["updated"]["context"], 2)
+            store = MemoryStore(home / "local_memory.db")
+            try:
+                self.assertAlmostEqual(
+                    store.get_fact(ids["knowledge"])["importance"],
+                    0.8 * 0.995,
+                    places=6,
+                )
+            finally:
+                store.close()
+
+    def test_human_output(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-lifecycle-cli-txt-") as tmp:
+            home = Path(tmp)
+            self._seed_home(home)
+            code, out, err = run_cli(home, "lifecycle", "--status")
+            self.assertEqual(code, 0, err)
+            self.assertIn("local-memory lifecycle (read-only)", out)
+            self.assertIn("context 2", out)
+            code, out, err = run_cli(home, "lifecycle", "--expire")
+            self.assertEqual(code, 0, err)
+            self.assertIn("local-memory lifecycle (dry-run)", out)
+            self.assertIn("dry run", out)
+
 
 
 if __name__ == "__main__":

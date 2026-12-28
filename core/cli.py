@@ -3393,6 +3393,135 @@ def _maintain(args: argparse.Namespace) -> int:
     return 0
 
 
+def _lifecycle(args: argparse.Namespace) -> int:
+    """Explicit memory lifecycle: expire context facts and decay importance."""
+
+    from .lifecycle import (
+        decay_importance,
+        expire_context_facts,
+        lifecycle_status,
+    )
+    from .render import print_json
+    from .store import MemoryStore, ReadOnlyStore, SchemaVersionError
+
+    home = _home()
+    config = _config(home)
+    db_path = Path(_db_path(home, config))
+    do_status = bool(getattr(args, "status", False))
+    do_expire = bool(getattr(args, "expire", False))
+    do_decay = bool(getattr(args, "decay", False))
+    if not (do_status or do_expire or do_decay):
+        print(
+            "local-memory lifecycle: choose --status, --expire, and/or --decay",
+            file=sys.stderr,
+        )
+        return 2
+    # ``--dry-run`` is explicit and wins over ``--yes``: a caller that asked
+    # for a preview must never expire or decay rows.
+    apply = (
+        bool(getattr(args, "yes", False))
+        and not bool(getattr(args, "dry_run", False))
+        and (do_expire or do_decay)
+    )
+    dry_run = not apply
+    if not db_path.exists():
+        return _storage_error(
+            args,
+            "local-memory lifecycle",
+            FileNotFoundError(f"database not found: {db_path}"),
+        )
+    try:
+        store = MemoryStore(db_path) if apply else ReadOnlyStore(db_path)
+    except (sqlite3.Error, SchemaVersionError, OSError) as exc:
+        return _storage_error(args, "local-memory lifecycle", exc)
+    report: dict[str, Any] = {
+        "ok": True,
+        "dry_run": dry_run,
+        "read_only": not apply,
+        "actions": {},
+    }
+    try:
+        if do_status:
+            report["actions"]["status"] = lifecycle_status(store, config=config)
+        if do_expire:
+            report["actions"]["expire"] = expire_context_facts(
+                store, config=config, apply=apply
+            )
+        if do_decay:
+            report["actions"]["decay"] = decay_importance(
+                store, config=config, apply=apply
+            )
+    except (sqlite3.Error, SchemaVersionError, OSError) as exc:
+        return _storage_error(args, "local-memory lifecycle", exc)
+    finally:
+        store.close()
+    if getattr(args, "json", False):
+        print_json(report)
+        return 0
+    if not (do_expire or do_decay):
+        print("local-memory lifecycle (read-only)")
+    else:
+        print(f"local-memory lifecycle ({'dry-run' if dry_run else 'applied'})")
+    status = report["actions"].get("status")
+    if status is not None:
+        kinds = status.get("active_by_kind") or {}
+        print(
+            "  active        "
+            + (
+                " | ".join(
+                    f"{kind or 'unknown'} {count}"
+                    for kind, count in sorted(kinds.items())
+                )
+                or "none"
+            )
+        )
+        print(
+            "  config        "
+            f"context_ttl_days {status.get('context_ttl_days')} | "
+            f"expire_candidates {status.get('expire_candidates')} | "
+            f"decay_enabled {str(bool(status.get('decay_enabled'))).lower()}"
+        )
+        print(
+            "  last runs     "
+            f"expire {status.get('last_expire_at') or '-'} | "
+            f"decay {status.get('last_decay_at') or '-'}"
+        )
+    expire = report["actions"].get("expire")
+    if expire is not None:
+        line = (
+            "  expire        "
+            f"{expire.get('candidates', 0)} candidates | "
+            f"{expire.get('expired', 0)} expired | "
+            f"ttl {expire.get('ttl_days')} days"
+        )
+        if expire.get("cutoff"):
+            line += f" | cutoff {expire['cutoff']}"
+        print(line)
+        if expire.get("skipped"):
+            print(f"  expire skip   {expire['skipped']}")
+        if expire.get("errors"):
+            print(f"  expire errors {len(expire['errors'])}")
+    decay = report["actions"].get("decay")
+    if decay is not None:
+        updated = decay.get("updated") or {}
+        candidates = decay.get("candidates") or {}
+        rates = decay.get("rates") or {}
+        for kind in ("context", "knowledge", "identity"):
+            print(
+                f"  decay {kind:<9} rate {rates.get(kind)} | "
+                f"{candidates.get(kind, 0)} candidates | "
+                f"{updated.get(kind, 0)} updated"
+            )
+        print(
+            "  decay limits  "
+            f"floor {decay.get('floor')} | skip recalled within "
+            f"{decay.get('skip_recalled_days')} days"
+        )
+    if dry_run and (do_expire or do_decay):
+        print("  dry run       no rows changed; re-run with --yes to apply")
+    return 0
+
+
 def _session_usage(_args: argparse.Namespace) -> int:
     print(
         "Usage: hermes local-memory session <list|show|prune|purge> [options]",
@@ -5156,6 +5285,41 @@ def register_cli(subparser: Any) -> None:
     _add_output_args(maintain)
     maintain.set_defaults(func=_wrap_cli_handler(_maintain))
 
+    lifecycle = subs.add_parser(
+        "lifecycle",
+        help=(
+            "Preview or apply memory lifecycle (context TTL expiry and "
+            "opt-in importance decay); dry-run by default"
+        ),
+    )
+    lifecycle.add_argument(
+        "--status",
+        action="store_true",
+        help="show active facts per memory kind, TTL candidates, and last runs",
+    )
+    lifecycle.add_argument(
+        "--expire",
+        action="store_true",
+        help="soft-expire context facts older than context_ttl_days",
+    )
+    lifecycle.add_argument(
+        "--decay",
+        action="store_true",
+        help="apply importance decay when lifecycle_decay_enabled is true",
+    )
+    lifecycle.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="preview without writing (default when --yes is absent)",
+    )
+    lifecycle.add_argument(
+        "--yes",
+        action="store_true",
+        help="apply the selected lifecycle pass (default is dry-run)",
+    )
+    _add_output_args(lifecycle)
+    lifecycle.set_defaults(func=_wrap_cli_handler(_lifecycle))
+
     restore = subs.add_parser(
         "restore", help="Restore a soft-deleted fact and re-embed when configured"
     )
@@ -5482,7 +5646,7 @@ def local_memory_command(args: argparse.Namespace) -> int:
             "promote|profile|import-builtin|consolidate|dream|link|unlink|links|record-outcome|add|"
             "search|reindex|keywords|list|stats|restore|"
             "pin|unpin|inspect|forget|health|doctor|backup|status|"
-            "session|scopes|promote-scope|export|import|feedback|tui>"
+            "lifecycle|session|scopes|promote-scope|export|import|feedback|tui>"
         )
         return 2
     return _run_cli_handler(handler, args)
