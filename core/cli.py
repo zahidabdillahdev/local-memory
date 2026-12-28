@@ -1410,6 +1410,7 @@ def _search(args: argparse.Namespace) -> int:
         historical = bool(getattr(args, "historical", False)) or bool(as_of)
         diagnostics = bool(getattr(args, "diagnostics", False))
         adaptive_weights = bool(getattr(args, "adaptive_weights", False))
+        memory_kind = str(getattr(args, "memory_kind", "") or "").strip().lower()
         token_budget = getattr(args, "token_budget", None)
         if token_budget is not None:
             token_budget = max(1, int(token_budget))
@@ -1450,6 +1451,7 @@ def _search(args: argparse.Namespace) -> int:
                 vector_scores=vector_scores,
                 limit=limit,
                 category=args.category,
+                memory_kind=memory_kind,
                 peer_id=args.peer,
                 workspace_id=workspace,
                 **scope,
@@ -1487,6 +1489,7 @@ def _search(args: argparse.Namespace) -> int:
                     vector_scores=None,
                     limit=limit,
                     category=args.category,
+                    memory_kind=memory_kind,
                     peer_id=args.peer,
                     workspace_id=workspace,
                     **scope,
@@ -1507,6 +1510,7 @@ def _search(args: argparse.Namespace) -> int:
                     query,
                     limit=limit,
                     category=args.category,
+                    memory_kind=memory_kind,
                     peer_id=args.peer,
                     workspace_id=workspace,
                     **scope,
@@ -4773,6 +4777,12 @@ def register_cli(subparser: Any) -> None:
     search.add_argument("query")
     search.add_argument("--limit", type=int, default=8)
     search.add_argument("--category", choices=sorted(CATEGORIES), default=None)
+    search.add_argument(
+        "--memory-kind",
+        choices=["identity", "knowledge", "context", "instruction"],
+        default="",
+        help="optional memory kind filter",
+    )
     _add_peer_arg(search)
     search.add_argument(
         "--historical",

@@ -214,6 +214,54 @@ class ToolSurfaceTests(unittest.TestCase):
         self.assertEqual(payload["count"], 1)
         self.assertEqual(payload["results"][0]["memory_kind"], "knowledge")
 
+    def test_cli_search_memory_kind_filter(self) -> None:
+        import argparse
+        import contextlib
+        import io
+        from unittest import mock
+
+        import core.cli as cli
+
+        def run_cli(home: Path, *argv: str) -> tuple[int, str, str]:
+            parser = argparse.ArgumentParser(prog="hermes")
+            subs = parser.add_subparsers()
+            lm = subs.add_parser("local-memory")
+            cli.register_cli(lm)
+            args = parser.parse_args(["local-memory", *argv])
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with mock.patch.object(cli, "_home", return_value=home):
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    code = args.func(args)
+            return code, stdout.getvalue(), stderr.getvalue()
+
+        with tempfile.TemporaryDirectory(prefix="lm-kind-cli-") as tmp:
+            home = Path(tmp)
+            store = MemoryStore(home / "local_memory.db")
+            try:
+                store.add_fact(
+                    "Always answer in English about SQLite",
+                    category="user_pref",
+                )
+                store.add_fact(
+                    "User works with SQLite every day", category="project"
+                )
+            finally:
+                store.close()
+            code, out, err = run_cli(
+                home,
+                "search",
+                "answer English SQLite",
+                "--memory-kind",
+                "instruction",
+                "--json",
+            )
+            self.assertEqual(code, 0, err)
+            payload = json.loads(out)
+            self.assertEqual(payload["count"], 1)
+            self.assertEqual(
+                payload["results"][0]["memory_kind"], "instruction"
+            )
+
     def test_inspect_fact_includes_provenance_fields(self) -> None:
         added = self.store.add_fact(
             "PostgreSQL migration uses alembic",
