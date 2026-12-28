@@ -138,7 +138,7 @@ print(json.dumps(out))
             self.assertEqual(completed.returncode, 0, completed.stderr[-2000:])
             payload = json.loads(completed.stdout.strip().splitlines()[-1])
             self.assertEqual(payload["stats"]["code"], 0)
-            self.assertEqual(payload["stats"]["payload"]["db"]["schema_version"], 23)
+            self.assertEqual(payload["stats"]["payload"]["db"]["schema_version"], 24)
             self.assertEqual(
                 payload["compact"]["payload"]["orphaned_embeddings_removed"], 0
             )

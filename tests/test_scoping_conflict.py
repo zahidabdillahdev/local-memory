@@ -471,7 +471,7 @@ class Schema15MigrationTests(unittest.TestCase):
 
             reopened = MemoryStore(db_path)
             try:
-                self.assertEqual(reopened.schema_version(), 23)
+                self.assertEqual(reopened.schema_version(), 24)
                 fact_columns = {
                     row["name"]
                     for row in reopened._conn.execute(

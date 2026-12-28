@@ -69,7 +69,7 @@ class StoreSplitStructureTests(unittest.TestCase):
             "pack_vector",
         ):
             self.assertTrue(hasattr(store, name), name)
-        self.assertEqual(store.SCHEMA_VERSION, 23)
+        self.assertEqual(store.SCHEMA_VERSION, 24)
 
     def test_readonly_store_aliases_still_resolve(self) -> None:
         for name in (

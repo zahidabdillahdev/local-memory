@@ -151,6 +151,11 @@ _FACT_FIELDS = (
     "superseded_at",
     "last_recalled_at",
     "recall_count",
+    "memory_kind",
+    "provenance_kind",
+    "source_span_start",
+    "source_span_end",
+    "derived_from",
 )
 _LINK_FIELDS = (
     "source_fact_id",

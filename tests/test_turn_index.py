@@ -382,7 +382,7 @@ class Schema10To12MigrationTests(unittest.TestCase):
             store = MemoryStore(db_path)
             try:
                 self.assertEqual(
-                    store._conn.execute("PRAGMA user_version").fetchone()[0], 23
+                    store._conn.execute("PRAGMA user_version").fetchone()[0], 24
                 )
                 self.assertEqual(
                     store._conn.execute(
@@ -433,7 +433,7 @@ class Schema10To12MigrationTests(unittest.TestCase):
             reopened = MemoryStore(db_path)
             try:
                 self.assertEqual(
-                    reopened._conn.execute("PRAGMA user_version").fetchone()[0], 23
+                    reopened._conn.execute("PRAGMA user_version").fetchone()[0], 24
                 )
                 again = reopened.index_session_turns("s1")
                 self.assertEqual(again["chunks_indexed"], 0)

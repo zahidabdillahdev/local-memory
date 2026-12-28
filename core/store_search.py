@@ -451,6 +451,8 @@ class StoreSearchMixin:
                 "f.supersede_reason, f.recorded_at, f.superseded_at, "
                 "f.source_event_id, f.source_session_id, f.created_at, "
                 "f.last_recalled_at, f.recall_count, f.quarantine_reason, "
+                "f.memory_kind, f.provenance_kind, f.source_span_start, "
+                "f.source_span_end, f.derived_from, "
                 "f.occurred_at, f.learned_at, NULL AS rank FROM facts f "
                 f"WHERE f.id IN ({placeholders})"
             )
@@ -768,6 +770,8 @@ class StoreSearchMixin:
                         "f.superseded_at, f.source_event_id, "
                         "f.source_session_id, f.created_at, "
                         "f.last_recalled_at, f.recall_count, "
+                        "f.memory_kind, f.provenance_kind, f.source_span_start, "
+                        "f.source_span_end, f.derived_from, "
                         "f.quarantine_reason, f.occurred_at, f.learned_at, "
                         "NULL AS rank FROM facts f "
                         f"WHERE f.id IN ({placeholders})"
@@ -886,6 +890,8 @@ class StoreSearchMixin:
                     "f.valid_to, f.superseded_by, f.supersede_reason, f.recorded_at, "
                     "f.superseded_at, f.source_event_id, f.source_session_id, "
                     "f.created_at, f.last_recalled_at, f.recall_count, "
+                    "f.memory_kind, f.provenance_kind, f.source_span_start, "
+                    "f.source_span_end, f.derived_from, "
                     "f.quarantine_reason, f.occurred_at, f.learned_at, NULL AS rank "
                     f"FROM facts f WHERE f.superseded_by IN ({placeholders})"
                 )
@@ -1300,6 +1306,8 @@ class StoreSearchMixin:
                    f.source_event_id, f.source_session_id, f.created_at,
                    f.last_recalled_at, f.recall_count, f.occurred_at,
                    f.learned_at, f.quarantine_reason,
+                   f.memory_kind, f.provenance_kind, f.source_span_start,
+                   f.source_span_end, f.derived_from,
                    bm25(facts_fts) AS rank
             FROM facts_fts
             JOIN facts f ON f.id = facts_fts.rowid
@@ -1362,7 +1370,9 @@ class StoreSearchMixin:
             "f.supersede_reason, f.recorded_at, f.superseded_at, "
             "f.source_event_id, f.source_session_id, f.created_at, "
             "f.last_recalled_at, f.recall_count, f.occurred_at, "
-            "f.learned_at, f.quarantine_reason, 0.0 AS rank "
+            "f.learned_at, f.quarantine_reason, "
+            "f.memory_kind, f.provenance_kind, f.source_span_start, "
+            "f.source_span_end, f.derived_from, 0.0 AS rank "
             "FROM facts f WHERE ("
             + " OR ".join(clauses)
             + ")"
@@ -1428,7 +1438,9 @@ class StoreSearchMixin:
             "f.quarantine_reason, f.source, f.valid_from, f.valid_to, "
             "f.superseded_by, f.supersede_reason, f.recorded_at, f.superseded_at, "
             "f.source_event_id, f.source_session_id, f.created_at, f.updated_at, "
-            "f.last_recalled_at, f.recall_count FROM facts f WHERE 1=1"
+            "f.last_recalled_at, f.recall_count, f.memory_kind, f.provenance_kind, "
+            "f.source_span_start, f.source_span_end, f.derived_from "
+            "FROM facts f WHERE 1=1"
         )
         params: list[Any] = []
         visibility_sql, visibility_params = _fact_visibility_predicate(

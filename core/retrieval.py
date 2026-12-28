@@ -563,6 +563,10 @@ def fact_evidence_metadata(row: dict[str, Any]) -> dict[str, Any]:
         "valid_to": row.get("valid_to"),
         "source_event_id": row.get("source_event_id"),
         "source_session_id": row.get("source_session_id"),
+        "memory_kind": str(row.get("memory_kind") or ""),
+        "provenance_kind": str(row.get("provenance_kind") or ""),
+        "source_span_start": row.get("source_span_start"),
+        "source_span_end": row.get("source_span_end"),
     }
 
 
