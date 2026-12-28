@@ -10,11 +10,23 @@ from typing import Any, Sequence
 try:  # package import from the provider
     from .guard import detect_injection_payload
     from .retrieval import has_expansion_intent
-    from .store import fact_is_active, normalize_text, query_terms, utc_now
+    from .store import (
+        fact_is_active,
+        normalize_text,
+        query_terms,
+        redact_secrets,
+        utc_now,
+    )
 except ImportError:  # direct import from the plugin directory
     from core.guard import detect_injection_payload
     from core.retrieval import has_expansion_intent
-    from core.store import fact_is_active, normalize_text, query_terms, utc_now
+    from core.store import (
+        fact_is_active,
+        normalize_text,
+        query_terms,
+        redact_secrets,
+        utc_now,
+    )
 
 PROFILE_RE = re.compile(
     r"(?i)\b(profile|profil|tentang aku|about me|siapa aku|who am i|"
@@ -35,8 +47,38 @@ HEADER = (
 SESSION_HEADING = "Historical session summaries (may be outdated):"
 FACT_HEADING = "Facts:"
 PINNED_HEADING = "Pinned User Rules:"
+INSTRUCTION_HEADING = "Instructions:"
+OPEN_QUESTIONS_HEADING = "Open questions:"
 TURN_EVIDENCE_MIN_SCORE = 0.45
 TURN_EVIDENCE_MAX_CHARS = 280
+
+OPEN_QUESTION_TEXT_CHARS = 220
+OPEN_QUESTION_REASON_CHARS = 140
+
+
+def _open_question_line(row: dict[str, Any]) -> str:
+    """Render one unresolved conflict as a compact, redacted question."""
+
+    text = " ".join(str(row.get("text") or "").split())
+    text = redact_secrets(text)
+    if len(text) > OPEN_QUESTION_TEXT_CHARS:
+        text = text[: OPEN_QUESTION_TEXT_CHARS - 3] + "..."
+    if not text:
+        return ""
+    reason = " ".join(str(row.get("conflict_reason") or "").split())
+    reason = redact_secrets(reason)
+    if len(reason) > OPEN_QUESTION_REASON_CHARS:
+        reason = reason[: OPEN_QUESTION_REASON_CHARS - 3] + "..."
+    target = row.get("conflicts_with")
+    details: list[str] = []
+    if target:
+        details.append(f"vs F#{int(target)}")
+    if reason:
+        details.append(reason)
+    suffix = f" ({'; '.join(details)})" if details else ""
+    prefix = _suspicious_tag(text)
+    prefix = f"{prefix} " if prefix else ""
+    return f"- {prefix}{text}{suffix}"
 
 
 def is_profile_query(query: str) -> bool:
@@ -593,6 +635,10 @@ def build_prefetch_block(
     sessions: list[dict[str, Any]],
     *,
     profile: str = "",
+    instructions: Sequence[dict[str, Any]] | None = None,
+    open_questions: Sequence[dict[str, Any]] | None = None,
+    instruction_limit: int = 3,
+    open_question_limit: int = 3,
     budget: int = 6000,
     query: str = "",
     session_limit: int | None = None,
@@ -711,6 +757,45 @@ def build_prefetch_block(
                 "count": duplicate_profile_facts,
             }
         )
+    # Facts already shown lower in the block must not repeat as instructions.
+    fact_ids = {int(row.get("id") or 0) for row in facts}
+    instruction_rows = [
+        row
+        for row in (instructions or ())
+        if int(row.get("id") or 0) not in fact_ids
+        and not bool(row.get("pinned"))
+        and not _fact_in_profile(row, profile_keys)
+    ][: max(0, int(instruction_limit))]
+    instruction_lines = [
+        _fact_line(row, include_id=include_ids or include_fact_ids)
+        for row in instruction_rows
+    ]
+    question_lines = [
+        line
+        for line in (
+            _open_question_line(row)
+            for row in (open_questions or ())[: max(0, int(open_question_limit))]
+        )
+        if line
+    ]
+
+    instruction_block: list[str] = []
+    instruction_count = 0
+    instruction_used_chars = 0
+    if instruction_lines:
+        instruction_capacity = max(0, budget - used - session_reserve)
+        instruction_block, instruction_used = _take_lines(
+            instruction_lines, instruction_capacity, INSTRUCTION_HEADING
+        )
+        instruction_count = sum(
+            1 for line in instruction_block if line.startswith("- ")
+        )
+        instruction_used_chars = (
+            len("\n".join(instruction_block)) if instruction_block else 0
+        )
+        used += instruction_used
+        included += instruction_count
+
     pinned_facts = [
         row
         for row in facts
@@ -748,6 +833,31 @@ def build_prefetch_block(
         "cap_chars": fact_capacity,
         "included": bool(fact_block),
         "selected_lines": fact_count,
+    }
+
+    question_block: list[str] = []
+    question_count = 0
+    if question_lines:
+        question_capacity = max(0, budget - used - session_reserve)
+        question_block, question_used = _take_lines(
+            question_lines, question_capacity, OPEN_QUESTIONS_HEADING
+        )
+        question_count = sum(
+            1 for line in question_block if line.startswith("- ")
+        )
+        used += question_used
+        included += question_count
+    sections["instructions"] = {
+        "used_chars": instruction_used_chars,
+        "cap_chars": max(0, budget - used),
+        "included": bool(instruction_block),
+        "selected_lines": instruction_count,
+    }
+    sections["open_questions"] = {
+        "used_chars": len("\\n".join(question_block)) if question_block else 0,
+        "cap_chars": max(0, budget - used),
+        "included": bool(question_block),
+        "selected_lines": question_count,
     }
 
     session_capacity = max(0, budget - used - evidence_reserve)
@@ -833,6 +943,8 @@ def build_prefetch_block(
                     "used_chars": used,
                     "included": 0,
                     "fact_ids": [],
+                    "instruction_ids": [],
+                    "open_question_count": 0,
                     "session_ids": [],
                     "profile_included": False,
                     "warming": "empty",
@@ -851,6 +963,13 @@ def build_prefetch_block(
                     int(value)
                     for value in re.findall(r"\[F#(\d+)\]", "\n".join(fact_block))
                 ],
+                "instruction_ids": [
+                    int(value)
+                    for value in re.findall(
+                        r"\[F#(\d+)\]", "\n".join(instruction_block)
+                    )
+                ],
+                "open_question_count": question_count,
                 "session_ids": re.findall(
                     r"\[S#([^\]]+)\]", "\n".join(session_block)
                 ),
@@ -862,7 +981,9 @@ def build_prefetch_block(
             }
         )
     lines.extend(profile_lines)
+    lines.extend(instruction_block)
     lines.extend(fact_block)
+    lines.extend(question_block)
     lines.extend(session_block)
     lines.extend(evidence_block)
     return "\n".join(lines), included
@@ -870,8 +991,11 @@ def build_prefetch_block(
 
 __all__ = [
     "HEADER",
+    "INSTRUCTION_HEADING",
+    "OPEN_QUESTIONS_HEADING",
     "TURN_EVIDENCE_MAX_CHARS",
     "TURN_EVIDENCE_MIN_SCORE",
+    "_open_question_line",
     "apply_relative_score_floor",
     "build_prefetch_block",
     "is_profile_query",

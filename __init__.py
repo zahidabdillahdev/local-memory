@@ -2503,6 +2503,10 @@ class LocalMemoryProvider(
                 profile = self._filter_cached_profile(
                     profile, read_scope=read_scope
                 )
+        instructions, open_questions = self._prefetch_auxiliary_rows(
+            read_scope=read_scope,
+            min_trust=float(self._config.get("min_trust", 0.3)),
+        )
         merged_facts = list(facts)
         seen = {int(row.get("id") or 0) for row in merged_facts}
         for row in pinned:
@@ -2525,6 +2529,8 @@ class LocalMemoryProvider(
             merged_facts,
             sessions,
             profile=profile,
+            instructions=instructions,
+            open_questions=open_questions,
             budget=budget,
             query=normalized,
             session_limit=int(self._config.get("session_prefetch_limit", 5)),
@@ -3110,6 +3116,10 @@ class LocalMemoryProvider(
                 logger.debug("local-memory: profile prefetch failed", exc_info=True)
         profile_ms = (time.perf_counter() - profile_started) * 1000.0
 
+        instructions, open_questions = self._prefetch_auxiliary_rows(
+            read_scope=read_scope, min_trust=min_trust
+        )
+
         facts = select_facts(
             facts,
             limit=limit,
@@ -3117,10 +3127,16 @@ class LocalMemoryProvider(
             skip_builtin_mirrors=skip_mirrors,
             skip_builtin_imports=skip_imports,
         )
-        if not facts and not sessions and not profile:
+        if (
+            not facts
+            and not sessions
+            and not profile
+            and not instructions
+            and not open_questions
+        ):
             trace["empty_reason"] = (
-                "no matching active facts, session summaries, or profile "
-                "under the selected scope"
+                "no matching active facts, session summaries, profile, "
+                "instructions, or open questions under the selected scope"
             )
             trace.update(
                 {
@@ -3191,6 +3207,8 @@ class LocalMemoryProvider(
             facts,
             sessions,
             profile=profile,
+            instructions=instructions,
+            open_questions=open_questions,
             budget=budget,
             query=query,
             session_limit=session_limit,

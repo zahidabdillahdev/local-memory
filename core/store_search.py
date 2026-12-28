@@ -40,6 +40,7 @@ try:
         is_container_vector_blob,
         is_historical_query,
         is_indonesian_query,
+        normalize_memory_kind,
         normalize_temporal_time,
         normalize_text,
         normalize_trust_tier,
@@ -95,6 +96,7 @@ except ImportError:  # direct import from the plugin directory
         is_container_vector_blob,
         is_historical_query,
         is_indonesian_query,
+        normalize_memory_kind,
         normalize_temporal_time,
         normalize_text,
         normalize_trust_tier,
@@ -1418,12 +1420,19 @@ class StoreSearchMixin:
         all_scopes: bool = False,
         trust_tier: str = "",
         pinned_only: bool = False,
+        memory_kind: str = "",
+        order_by: str = "",
         as_of: str = "",
         belief_as_of: str = "",
         recorded_as_of: str = "",
     ) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit), 100))
         category = category if category in CATEGORIES else None
+        memory_kind = (
+            normalize_memory_kind(memory_kind, default="")
+            if str(memory_kind or "").strip()
+            else ""
+        )
         as_of = normalize_temporal_time(as_of, date_end=True) if as_of else ""
         belief_as_of = (
             normalize_temporal_time(
@@ -1464,12 +1473,18 @@ class StoreSearchMixin:
             params.append(normalize_trust_tier(trust_tier))
         if pinned_only:
             sql += " AND f.pinned = 1"
+        if memory_kind:
+            sql += " AND f.memory_kind = ?"
+            params.append(memory_kind)
         scope_sql, scope_params = _scope_predicate(
             "f.scope_id", scope_id=scope_id, scope_ids=scope_ids, all_scopes=all_scopes
         )
         sql += scope_sql
         params.extend(scope_params)
-        sql += " ORDER BY f.created_at DESC, f.id DESC LIMIT ?"
+        if str(order_by or "").strip().lower() == "importance":
+            sql += " ORDER BY f.importance DESC, f.created_at DESC, f.id DESC LIMIT ?"
+        else:
+            sql += " ORDER BY f.created_at DESC, f.id DESC LIMIT ?"
         params.append(limit)
         with self._lock:
             rows = self._conn.execute(sql, params).fetchall()

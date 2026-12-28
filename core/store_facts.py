@@ -1618,16 +1618,45 @@ class StoreFactsMixin:
         return int(row["n"]) if row is not None else 0
 
     def list_conflicting_observations(
-        self, *, status: str = "candidate"
+        self,
+        *,
+        status: str = "candidate",
+        peer_id: str = "",
+        workspace_id: str = "",
+        scope_id: str = "",
+        scope_ids: Sequence[str] | None = None,
+        all_scopes: bool = False,
+        limit: int = 0,
+        order: str = "asc",
     ) -> list[dict[str, Any]]:
         """Return every observation carrying a conflict annotation."""
 
         sql = (
             "SELECT * FROM observations WHERE conflicts_with IS NOT NULL "
-            "AND status = ? ORDER BY id"
+            "AND status = ?"
         )
+        params: list[Any] = [str(status or "candidate")]
+        if peer_id:
+            sql += " AND peer_id = ?"
+            params.append(str(peer_id))
+        if workspace_id:
+            sql += " AND workspace_id = ?"
+            params.append(str(workspace_id))
+        scope_sql, scope_params = _scope_predicate(
+            "scope_id", scope_id=scope_id, scope_ids=scope_ids, all_scopes=all_scopes
+        )
+        sql += scope_sql
+        params.extend(scope_params)
+        sql += (
+            " ORDER BY id DESC"
+            if str(order or "").strip().lower() == "desc"
+            else " ORDER BY id"
+        )
+        if int(limit or 0) > 0:
+            sql += " LIMIT ?"
+            params.append(max(1, min(int(limit), MAX_LIST_LIMIT)))
         with self._lock:
-            rows = self._conn.execute(sql, (str(status or "candidate"),)).fetchall()
+            rows = self._conn.execute(sql, tuple(params)).fetchall()
         return [dict(row) for row in rows]
 
     def candidate_observation_exists(

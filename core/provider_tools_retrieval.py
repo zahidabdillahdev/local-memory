@@ -212,6 +212,57 @@ class ProviderRetrievalToolsMixin:
         )
         return merged[: max(1, int(limit))]
 
+    def _prefetch_auxiliary_rows(
+        self, *, read_scope: dict[str, Any], min_trust: float
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Rows the prefetch injects outside ranking: instructions and open questions."""
+
+        if self._store is None:
+            return [], []
+        skip_mirrors = bool(self._config.get("skip_builtin_mirrors", True))
+        skip_imports = bool(self._config.get("skip_builtin_imports", True))
+        try:
+            instructions = self._store.list_facts(
+                limit=20,
+                memory_kind="instruction",
+                order_by="importance",
+                peer_id=self._peer_id,
+                workspace_id=self._workspace_id,
+                **read_scope,
+            )
+        except Exception:
+            instructions = []
+            logger.debug(
+                "local-memory: instruction prefetch lookup failed", exc_info=True
+            )
+        instructions = [
+            row
+            for row in instructions
+            if float(row.get("trust") or 0.0) >= float(min_trust)
+            and not bool(row.get("pinned"))
+            and not (
+                skip_mirrors and str(row.get("source") or "") == "builtin-memory"
+            )
+            and not (
+                skip_imports and str(row.get("source") or "") == "builtin-import"
+            )
+        ]
+        try:
+            open_questions = self._store.list_conflicting_observations(
+                status="candidate",
+                peer_id=self._peer_id,
+                workspace_id=self._workspace_id,
+                limit=3,
+                order="desc",
+                **read_scope,
+            )
+        except Exception:
+            open_questions = []
+            logger.debug(
+                "local-memory: open question prefetch lookup failed", exc_info=True
+            )
+        return instructions, open_questions
+
     def _expand_linked_facts(
         self,
         facts: list[dict[str, Any]],
