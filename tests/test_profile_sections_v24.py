@@ -159,6 +159,21 @@ class BuildPrefetchBlockSectionTests(unittest.TestCase):
         self.assertIn("Question 3", block)
         self.assertNotIn("Question 4", block)
 
+    def test_open_questions_used_chars_uses_real_newlines(self) -> None:
+        questions = [
+            {"id": 1, "text": "Conflict question", "conflicts_with": 2}
+        ]
+        trace: dict = {}
+        block, _ = build_prefetch_block(
+            [], [], open_questions=questions, trace_out=trace
+        )
+        expected_line = "- Conflict question (vs F#2)"
+        self.assertIn(expected_line, block.splitlines())
+        self.assertEqual(
+            trace["sections"]["open_questions"]["used_chars"],
+            len(OPEN_QUESTIONS_HEADING) + len("\n" + expected_line),
+        )
+
     def test_instructions_do_not_overshoot_budget(self) -> None:
         instructions = [
             _fact(index, f"Instruction {index} " + "x" * 200, memory_kind="instruction")

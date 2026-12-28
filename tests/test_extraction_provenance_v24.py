@@ -18,6 +18,7 @@ from core.config import DEFAULT_CONFIG
 from core.extraction import (
     EXTRACTION_SCHEMA,
     ObservationResolver,
+    approve_observation,
     evidence_span,
     parse_extraction_result,
 )
@@ -235,6 +236,46 @@ class ExtractionJobSpanTests(unittest.TestCase):
                 store.close()
 
 
+class ApprovalSpanTests(unittest.TestCase):
+    def test_approve_recomputes_span_from_source_event(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-span-approve-") as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            try:
+                store.archive_events(
+                    "s1",
+                    [
+                        {
+                            "role": "user",
+                            "content": "Remember: I use PostgreSQL for analytics.",
+                        }
+                    ],
+                    turn_id="t1",
+                )
+                event = store._conn.execute(
+                    "SELECT id, content FROM events WHERE session_id = 's1' "
+                    "AND role = 'user'"
+                ).fetchone()
+                event_text = str(event["content"])
+                evidence = "PostgreSQL for analytics"
+                observation = store.add_observation(
+                    "s1",
+                    "User uses PostgreSQL for analytics",
+                    event_id=int(event["id"]),
+                    type="project",
+                    confidence=0.95,
+                    evidence=evidence,
+                    memory_kind="knowledge",
+                )
+                result = approve_observation(store, observation, actor="tester")
+                fact = store.get_fact(int(result["fact_id"]))
+                self.assertIsNotNone(fact)
+                start = int(fact["source_span_start"])
+                end = int(fact["source_span_end"])
+                self.assertEqual(event_text[start:end], evidence)
+            finally:
+                store.close()
+
+
 class MemoryKindSearchTests(unittest.TestCase):
     def test_search_and_hybrid_filter_by_memory_kind(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lm-kind-search-") as tmp:
@@ -276,6 +317,43 @@ class MemoryKindSearchTests(unittest.TestCase):
                             record_recall=False,
                         )
                         self.assertEqual(len(both), 2)
+            finally:
+                store.close()
+
+    def test_associative_neighbors_respect_memory_kind(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-kind-graph-") as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            try:
+                identity = store.add_fact(
+                    "Alpha integration identity note",
+                    category="general",
+                    memory_kind="identity",
+                )
+                neighbor = store.add_fact(
+                    "Beta integration neighbor note",
+                    category="project",
+                    memory_kind="knowledge",
+                )
+                store.add_link(
+                    int(identity["id"]),
+                    int(neighbor["id"]),
+                    relation="related",
+                    weight=0.9,
+                    confidence=0.9,
+                )
+                rows = store.search_hybrid(
+                    "Alpha integration identity note",
+                    limit=5,
+                    associative_enabled=True,
+                    record_recall=False,
+                    memory_kind="identity",
+                )
+                self.assertEqual(
+                    [int(row["id"]) for row in rows], [int(identity["id"])]
+                )
+                self.assertTrue(
+                    all(row["memory_kind"] == "identity" for row in rows)
+                )
             finally:
                 store.close()
 
