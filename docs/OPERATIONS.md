@@ -10,6 +10,7 @@ Day-to-day commands, maintenance workflows, and checks for `local-memory`.
 | `stats [--json]` | Storage and schema sizes, memory breakdown, scopes, embedding coverage, feedback, top-recalled facts, and health invariants. |
 | `compact [--dry-run] [--vacuum] [--json]` | Remove orphan embeddings, optimize FTS5, checkpoint WAL, run `PRAGMA optimize`, and optionally `VACUUM`. |
 | `maintain [--jobs] [--events] [--provenance] [--observations] [--resolve-exact-duplicates] [--stale] [--by ACTOR] [--reason TEXT] [--links-backfill] [--limit N] [--drift-audit] [--dry-run] [--yes] [--json]` | Preview or apply retention and cleanup. `--stale` previews or soft-archives stale facts. `--observations --resolve-exact-duplicates` resolves exact-duplicate candidates. `--by` and `--reason` require one of those two selections. |
+| `lifecycle [--status] [--expire] [--decay] [--dry-run] [--yes] [--json]` | Preview or apply context-fact expiry (`context_ttl_days`) and opt-in importance decay. `--status` is read-only; writes are dry-run unless `--yes` is passed. |
 | `dream [--dry-run\|--apply] [--full] [--json]` | Deterministic offline link synthesis and audits. Dry run is read-only. |
 | `consolidate [--dry-run]` | Merge near-duplicates, queue contradiction audits, optionally decay, and refresh the peer profile. |
 | `session list\|show\|purge` | Inspect or delete archived sessions. `purge` is a dry run unless `--yes` is passed. |
@@ -108,7 +109,7 @@ hermes local-memory stats --json    # top-level evolution
 hermes local-memory health --json   # evolution + job_health.evolve_fact
 ```
 
-`evolution` reports `jobs`, `links_by_relation`, `facts_with_history`, `latest_at`, `latest_history_at`, and `latest_job_finished_at`. These fields are read-only and schema stays at v23.
+`evolution` reports `jobs`, `links_by_relation`, `facts_with_history`, `latest_at`, `latest_history_at`, and `latest_job_finished_at`. These fields are read-only and schema stays at v24.
 
 ## Removing a session
 

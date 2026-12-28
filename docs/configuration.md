@@ -43,6 +43,8 @@ Environment variables in `db_path` are expanded.
 | `conflict_candidate_vector` | `0.55` | Semantic candidate floor |
 | `conflict_candidate_lexical` | `0.30` | Lexical candidate floor |
 | `conflict_candidate_entity` | `0.50` | Entity-overlap candidate floor |
+| `reconciliation_cross_source_policy` | `uncertainty` | `uncertainty` stages cross-provenance conflicts for review; `supersede` restores plain supersede |
+| `reconcile_confidence_floor` | `0.7` | Minimum confidence for a same-provenance supersede |
 
 With auto-scoping enabled, `user_pref` writes stay Global and project-bound
 categories use the active repository/folder. Reads include **Global + active
@@ -57,6 +59,71 @@ staged in `3 Pending` with `conflicts_with: #<id>`. Approving an annotated
 observation supersedes the referenced fact; rejecting leaves it untouched.
 Set `temporal_arm_weight` above `0` to let historical questions retrieve
 superseded facts (shown with a `[superseded YYYY-MM-DD]` marker).
+
+## Memory kinds, provenance, and lifecycle
+
+Every fact carries two schema v24 columns:
+
+- `memory_kind`: `identity` (stable facts about the user), `knowledge`
+  (general facts and preferences), `context` (temporary working state), or
+  `instruction` (standing behaviour rules). `user_pref` facts default to
+  `instruction`; everything else defaults to `knowledge`.
+- `provenance_kind`: `turn`, `document`, `upsert`, `reflect`, `elaboration`, or
+  `consolidation`. It is derived from `facts.source` when not passed explicitly
+  (`builtin-memory`/`builtin-import` -> `document`, `cli`/`review-merge`/
+  `restore`/`backfill`/`user` -> `upsert`, everything else -> `turn`).
+
+The schema also stores `source_span_start`, `source_span_end` (character
+offsets of the verbatim `evidence` quote in the user turn), `derived_from`
+(JSON array of source fact ids), and `observations.memory_kind`.
+
+Authority policy on conflict:
+
+- A fact from a different provenance never supersedes another one while
+  `reconciliation_cross_source_policy` is `uncertainty`. The candidate waits
+  as a pending observation instead.
+- `pinned` facts and `trust_tier = 'human_direct'` facts are never
+  auto-superseded.
+- A same-provenance update must reach `reconcile_confidence_floor` and stay
+  within 0.15 of the target confidence; otherwise it waits for review.
+
+Lifecycle settings:
+
+| Key | Default | Description |
+|---|---:|---|
+| `context_ttl_days` | `7` | Active `context` facts older than this are soft-expired; `0` disables |
+| `lifecycle_expire_enabled` | `true` | Run context expiry in the background `lifecycle` job |
+| `lifecycle_expire_interval_hours` | `1` | Minimum hours between expiry sweeps |
+| `lifecycle_decay_enabled` | `false` | Opt-in daily decay of `importance` |
+| `lifecycle_decay_interval_hours` | `24` | Minimum hours between decay sweeps |
+| `lifecycle_decay_floor` | `0.01` | Lowest importance decay can reach |
+| `lifecycle_decay_skip_recalled_days` | `30` | Skip decay for facts recalled within this many days |
+| `lifecycle_decay_context` | `0.95` | Daily multiplier for `context` facts |
+| `lifecycle_decay_knowledge` | `0.995` | Daily multiplier for `knowledge` facts |
+| `lifecycle_decay_identity` | `1.0` | Daily multiplier for `identity` facts |
+| `lifecycle_importance_context` | `0.5` | Initial importance for new `context` facts |
+| `lifecycle_importance_knowledge` | `0.8` | Initial importance for new `knowledge` facts |
+| `lifecycle_importance_identity` | `1.0` | Initial importance for new `identity` facts |
+
+Expiry soft-retires a fact (sets `valid_to`, records `fact_history` action
+`context_ttl` with reason and actor, removes the fact embedding, and records a
+`pipeline_runs` row with `kind="lifecycle"` and `stage="expire"`). Decay only
+lowers `importance`; it never deletes or retires a fact. Run either pass on
+demand:
+
+```bash
+hermes local-memory lifecycle --status
+hermes local-memory lifecycle --expire            # dry run
+hermes local-memory lifecycle --expire --yes      # apply
+hermes local-memory lifecycle --decay --yes       # requires lifecycle_decay_enabled
+```
+
+Prefetch adds an `Instructions:` section (up to 3 active non-pinned
+`instruction` facts that are not already in Facts or Profile) and an
+`Open questions:` section (up to 3 pending conflicts, newest first), both
+under the same untrusted-memory header. `local_memory_profile` returns a
+`sections` object with `identity`, `knowledge`, `context`, `instruction`, and
+`unknowns` lists next to the existing `representation` text.
 
 ## Retrieval and fusion
 
@@ -154,6 +221,12 @@ Schema v23 adds a nullable `observations.valid_to` column so extracted expiry
 times survive the pending-observation queue. The migration is additive:
 existing observations keep `NULL` and are never rewritten.
 
+Schema v24 adds `memory_kind`, `provenance_kind`, `source_span_start`,
+`source_span_end`, and `derived_from` to `facts`, plus `memory_kind` to
+`observations`. The migration is additive: existing facts get `memory_kind =
+'knowledge'` (except `user_pref` -> `instruction`) and a `provenance_kind`
+backfilled from `source`, with no rows deleted or rewritten otherwise.
+
 ### Temporal intent and lineage
 
 `search_hybrid` classifies each query as `general`, `historical`, `change`, or
@@ -170,12 +243,15 @@ query-profile RRF weights as an opt-in experiment.
 
 ### Search diagnostics and token budget
 
-`search_hybrid` and `local_memory_search` accept two optional controls:
+`search_hybrid` and `local_memory_search` accept optional controls:
 
 - `diagnostics`: adds per-result `signals` (rank positions and vector, BM25,
   RRF, anchor, graph, temporal, and match scores) and `evidence` (source,
-  `source_kind` as `user`/`agent`/`other`, validity flags, validity dates, and
-  provenance ids).
+  `source_kind` as `user`/`agent`/`other`, validity flags, validity dates,
+  provenance ids, `memory_kind`, `provenance_kind`, `source_span_start`, and
+  `source_span_end`).
+- `memory_kind`: optional filter by `identity`, `knowledge`, `context`, or
+  `instruction`. CLI equivalent is `--memory-kind`.
 - `token_budget`: positive integer limit on estimated tokens across selected
   rows. Deduplication runs first and pinned rows are preserved where they fit.
   CLI equivalents are `--diagnostics` and `--token-budget N`.
@@ -468,7 +544,7 @@ mass backfill of older facts. `import --json` summaries and applied
 `review --merge --yes --json` results include an `evolution_queued` count.
 
 Observability is read-only and adds no schema or config keys (schema stays
-v23):
+v24):
 
 ```bash
 hermes local-memory stats --json     # top-level evolution
@@ -649,7 +725,7 @@ hard delete; the row stays recoverable), fact embeddings are deleted, and
 `fact_history` records `action="forget"` with `{"reason": ..., "actor": ...}`
 metadata (defaults `cli-maintain` and `stale archive`; a custom `--reason` is
 redacted and recorded). Ordinary `forget` metadata is unchanged. Non-eligible
-facts are untouched, repeated runs are idempotent, and schema v23 is unchanged.
+facts are untouched, repeated runs are idempotent, and schema v24 is unchanged.
 Archived facts can be recovered with `hermes local-memory restore <fact_id>`,
 which returns the fact to active status, writes `restore` history, and refreshes
 its embedding when an embedder is configured (`embedding_queued`; otherwise the

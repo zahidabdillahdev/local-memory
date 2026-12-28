@@ -6,6 +6,54 @@ independent of the package version and is called out explicitly.
 
 ## [Unreleased]
 
+### Schema
+
+- SQLite schema v24 adds `memory_kind`, `provenance_kind`, `source_span_start`,
+  `source_span_end`, and `derived_from` to `facts`, plus `memory_kind` to
+  `observations`. The additive migration backfills `provenance_kind` from the
+  legacy `source` (`builtin-memory`/`builtin-import` -> `document`,
+  `cli`/`review-merge`/`restore`/`backfill`/`user` -> `upsert`, else `turn`)
+  and `memory_kind` from the legacy `category` (`user_pref` -> `instruction`,
+  else `knowledge`), adds `idx_facts_kind`, and records migration 24. No rows
+  are deleted or rewritten otherwise.
+
+### Added
+
+- Memory kinds (`identity`, `knowledge`, `context`, `instruction`) on facts and
+  observations, with closed vocabularies and normalisers in `core/choices.py`.
+- Authority policy on conflict: `reconciliation_cross_source_policy` (default
+  `uncertainty`) turns cross-provenance conflicts into pending observations
+  instead of superseding another source's fact; pinned and
+  `trust_tier = 'human_direct'` facts are never auto-superseded;
+  `reconcile_confidence_floor` (default `0.7`) plus the existing 0.15 tolerance
+  gate same-provenance supersede.
+- Per-category lifecycle in `core/lifecycle.py`: `context` facts older than
+  `context_ttl_days` (default `7`) are soft-expired, and opt-in daily decay
+  (`lifecycle_decay_enabled`, default `false`) scales importance per kind
+  (context `0.95`, knowledge `0.995`, identity `1.0`, floor `0.01`, skip facts
+  recalled in the last 30 days). A `lifecycle` background job runs expiry hourly
+  and decay daily.
+- `hermes local-memory lifecycle --status|--expire|--decay` (dry run by
+  default, `--yes` to apply, `--json` supported).
+- `Instructions:` and `Open questions:` sections in the prefetch block, and a
+  structured `sections` object (`identity`, `knowledge`, `context`,
+  `instruction`, `unknowns`) from `local_memory_profile`.
+- LLM extraction emits `memory_kind`; facts store the character span of a
+  verbatim `evidence` quote in `source_span_start`/`source_span_end`.
+- `local_memory_add`, `local_memory_update`, and `local_memory_search` accept
+  `memory_kind`; `hermes local-memory search` gains `--memory-kind`;
+  diagnostics include `memory_kind`, `provenance_kind`, `source_span_start`,
+  and `source_span_end`. `local_memory_update` returns `memory_kind` and
+  `provenance_kind`.
+- Eval: new `context_ttl`, `authority_no_overwrite`, `memory_kind_profile`, and
+  `unknowns` case groups, plus a `block` case kind that evaluates the rendered
+  prefetch block.
+
+### Fixed
+
+- `hermes local-memory list --pinned` now filters pinned rows in SQL instead of
+  after the LIMIT, so pinned facts outside the first page are returned.
+
 ## [1.5.0] — 2026-12-26
 
 ### Schema

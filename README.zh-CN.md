@@ -125,6 +125,7 @@ hermes local-memory reindex --force
 | 控制项 | 使用位置 | 作用 |
 |---|---|---|
 | `diagnostics` | 搜索工具、CLI `--diagnostics` | 为每条结果附加 `signals` 和 `evidence` 元数据。 |
+| `memory_kind` | 搜索工具、CLI `--memory-kind` | 按 `identity`、`knowledge`、`context` 或 `instruction` 过滤。 |
 | `token_budget` | 搜索工具、CLI `--token-budget N` | 去重后限制返回行的预估 token 总数。 |
 | `related_limit` | 搜索工具、CLI `--related N` | 每条结果附加 0 到 5 条关联事实。默认 0。 |
 | `historical` | 搜索工具、CLI `--historical` | 过去状态问题包含已替代事实。 |
@@ -146,9 +147,13 @@ CLI `search` 输出不包含这些顶层证据字段。需要这层判定时请�
 启用 `diagnostics=true` 后，每条结果行还会包含：
 
 - `signals`：语义排名、关键词排名、图谱排名、时序匹配，以及 vector、BM25、RRF、anchor、graph、temporal 和 match 分数。
-- `evidence`：来源、来源类型（`user`、`agent` 或 `other`）、有效性标记（`valid`、`superseded`、`expired`、`flagged_stale`、`quarantined`、`pinned`）、有效日期和来源 id。
+- `evidence`：来源、来源类型（`user`、`agent` 或 `other`）、有效性标记（`valid`、`superseded`、`expired`、`flagged_stale`、`quarantined`、`pinned`）、有效日期、来源 id、`memory_kind`、`provenance_kind`、`source_span_start` 和 `source_span_end`。
 
 重复项在排序后移除。不同事实、否定差异和 pinned 人类规则会保留。
+
+### 记忆类型与生命周期
+
+每个事实都带有 `memory_kind`（`identity`、`knowledge`、`context`、`instruction`）和 `provenance_kind`（`turn`、`document`、`upsert`、`reflect`、`elaboration`、`consolidation`）。预取会在不可信记忆提示头下增加 `Instructions:` 和 `Open questions:` 两部分，`local_memory_profile` 返回结构化 `sections`。超过 `context_ttl_days`（默认 7 天）的活动 `context` 事实会被软过期；可选衰减（`lifecycle_decay_enabled`，默认关闭）按类型乘以重要性。`reconciliation_cross_source_policy` 为 `uncertainty` 时，跨来源冲突不会覆盖其他来源的事实。使用 `hermes local-memory lifecycle --status` 查看，`--expire --yes` 或 `--decay --yes` 执行。
 
 ### 时序与变更查询
 
@@ -178,7 +183,7 @@ python3 -m core.eval_recall --db ./local-memory-eval.db \
   <img src="assets/pipeline.svg" alt="local-memory 检索流水线：FTS5、可选向量、图谱、证据门控" width="900" />
 </p>
 
-一个 SQLite 文件保存带作用域的事实、归档轮次、摘要、可选向量、图谱链接和反馈。Hooks 在进程内调用 provider，有界维护任务运行在进程内 job worker 上，因此没有单独的守护进程或调度器。Schema 当前为 v23。完整内部机制和配置表见 [docs/configuration.md](docs/configuration.md) 与 [docs/OPERATIONS.md](docs/OPERATIONS.md)。
+一个 SQLite 文件保存带作用域的事实、归档轮次、摘要、可选向量、图谱链接和反馈。Hooks 在进程内调用 provider，有界维护任务运行在进程内 job worker 上，因此没有单独的守护进程或调度器。Schema 当前为 v24。完整内部机制和配置表见 [docs/configuration.md](docs/configuration.md) 与 [docs/OPERATIONS.md](docs/OPERATIONS.md)。
 
 ### 架构流程图
 
@@ -190,7 +195,7 @@ flowchart TD
     P -.-> W[后台 worker<br/>演化、dream、整合、保留策略]:::opt
     P -. 可选 .-> E[向量端点<br/>BYOK 或本地模型]:::opt
     P -. 可选冷路径 .-> L[Hermes 模型提供商<br/>session_summary_llm 和 llm_extraction]:::opt
-    C & R & W --> D[(单个 SQLite 文件<br/>schema v23 · WAL · 0600)]:::core
+    C & R & W --> D[(单个 SQLite 文件<br/>schema v24 · WAL · 0600)]:::core
     R --> G[证据门控与诊断<br/>evidence_tier · abstention_reason · signals 和 evidence]:::result
     R --> B[Token 预算与去重<br/>保留 pinned 规则]:::result
     G & B --> O[结果或提示词上下文]:::result
@@ -243,9 +248,9 @@ flowchart TD
 
 提示词预取会在相关时加入会话摘要和 peer 画像。显式搜索会跳过仅预取的步骤，返回事实行和顶层证据元数据。
 
-## Schema v23
+## Schema v24
 
-Schema v23 新增可空的 `observations.valid_to` 列，让提取出的过期时间在待审核 observation 队列中不会丢失。已有的 observation 行保持 `NULL`。下图展示核心表及部分列；另有 `meta`、`schema_migrations`、`jobs`、`recall_metrics`、`scopes`、`session_scopes`、`workspaces`、`consolidation_runs` 和 `pipeline_runs`。
+Schema v24 为 `facts` 新增 `memory_kind`、`provenance_kind`、`source_span_start`、`source_span_end` 和 `derived_from`，并为 `observations` 新增 `memory_kind`。已有事实会进行确定性回填：`user_pref` 变为 `instruction`，`builtin-memory` 和 `builtin-import` 变为 `document`，直接 CLI 写入（`cli`、`review-merge`、`restore`、`backfill`、`user`）变为 `upsert`，其余默认 `knowledge` / `turn`。下图展示核心表及部分列；另有 `meta`、`schema_migrations`、`jobs`、`recall_metrics`、`scopes`、`session_scopes`、`workspaces`、`consolidation_runs` 和 `pipeline_runs`。
 
 ```mermaid
 erDiagram
@@ -282,6 +287,7 @@ erDiagram
         text type
         text status
         text valid_to
+        text memory_kind
         int resolved_fact_id
     }
     FACTS {
@@ -294,6 +300,11 @@ erDiagram
         text valid_to
         int superseded_by
         text trust_tier
+        text memory_kind
+        text provenance_kind
+        int source_span_start
+        int source_span_end
+        text derived_from
     }
     FACT_LINKS {
         int id PK
