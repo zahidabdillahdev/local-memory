@@ -817,6 +817,9 @@ class StoreSearchMixin:
                     if workspace_id:
                         graph_sql += " AND f.workspace_id = ?"
                         graph_params.append(workspace_id)
+                    if memory_kind:
+                        graph_sql += " AND f.memory_kind = ?"
+                        graph_params.append(memory_kind)
                     scope_sql, scope_params = _scope_predicate(
                         "f.scope_id",
                         scope_id=scope_id,
@@ -934,6 +937,9 @@ class StoreSearchMixin:
                 if workspace_id:
                     predecessor_sql += " AND f.workspace_id = ?"
                     params.append(workspace_id)
+                if memory_kind:
+                    predecessor_sql += " AND f.memory_kind = ?"
+                    params.append(memory_kind)
                 scope_sql, scope_params = _scope_predicate(
                     "f.scope_id",
                     scope_id=scope_id,
