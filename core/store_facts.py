@@ -650,6 +650,15 @@ class StoreFactsMixin:
             ).fetchone()
         return dict(row) if row is not None else None
 
+    def get_event_text(self, event_id: int) -> str:
+        """Return the stored content of one event, or an empty string."""
+
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT content FROM events WHERE id = ?", (int(event_id),)
+            ).fetchone()
+        return str(row["content"]) if row is not None and row["content"] else ""
+
     def fact_ids_for_scope(
         self,
         *,

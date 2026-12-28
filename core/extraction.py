@@ -671,6 +671,23 @@ class ObservationResolver:
                 force_supersedes = None
                 supersede_reason = ""
 
+        span_start = observation.get("source_span_start")
+        span_end = observation.get("source_span_end")
+        if (
+            span_start is None
+            and observation.get("event_id") is not None
+            and str(observation.get("evidence") or "").strip()
+        ):
+            try:
+                event_text = self._store.get_event_text(
+                    int(observation["event_id"])
+                )
+            except Exception:
+                event_text = ""
+            if event_text:
+                span_start, span_end = evidence_span(
+                    event_text, observation.get("evidence")
+                )
         try:
             result = self._store.add_fact(
                 text,
@@ -695,8 +712,8 @@ class ObservationResolver:
                 ),
                 memory_kind=str(observation.get("memory_kind") or ""),
                 provenance_kind="upsert" if human_approved else "turn",
-                source_span_start=observation.get("source_span_start"),
-                source_span_end=observation.get("source_span_end"),
+                source_span_start=span_start,
+                source_span_end=span_end,
                 allow_pinned_override=bool(human_approved),
                 evolution_config=(
                     self._evolution_config
