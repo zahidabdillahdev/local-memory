@@ -275,6 +275,47 @@ class EvalTests(unittest.TestCase):
             row = result["cases"][0]
             self.assertEqual(row["count"], 12)
 
+    def test_eval_block_kind_matches_prefetch_block_sections(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            db_path = Path(temp) / "memory.db"
+            store = MemoryStore(db_path)
+            try:
+                store.add_fact(
+                    "Instruksi eval: selalu jawab dengan tabel",
+                    category="user_pref",
+                )
+                target = store.add_fact("Database proyek memakai SQLite")
+                store.add_observation(
+                    "s1",
+                    "Konflik eval: database proyek memakai MySQL",
+                    conflicts_with=int(target["id"]),
+                    conflict_reason="similar active fact needs review",
+                )
+            finally:
+                store.close()
+            result = run_cases(
+                db_path,
+                [
+                    Case(
+                        "preferensi tampilan",
+                        "Instruksi eval",
+                        kind="block",
+                        group="memory_kind_profile",
+                    ),
+                    Case(
+                        "konflik database",
+                        "Konflik eval",
+                        kind="block",
+                        group="unknowns",
+                    ),
+                ],
+                k=5,
+            )
+            self.assertEqual(result["recall@1"], 1.0)
+            self.assertEqual(result["recall@5"], 1.0)
+            self.assertEqual(result["groups"]["memory_kind_profile"]["cases"], 1)
+            self.assertEqual(result["groups"]["unknowns"]["cases"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

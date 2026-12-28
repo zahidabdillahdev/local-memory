@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import argparse
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from core.conflict import ConflictDetector  # noqa: E402
+from core.lifecycle import expire_context_facts  # noqa: E402
 from core.sessions import SessionRecall  # noqa: E402
 from core.store import MemoryStore  # noqa: E402
 
@@ -105,6 +108,81 @@ def build_fixture(db_path: str | Path) -> Path:
             category="user_pref",
             source="user",
         )
+        # Schema v24 lifecycle and provenance fixtures.
+        instruction = store.add_fact(
+            "Instruksi eval: selalu jawab dengan tabel",
+            category="user_pref",
+            source="llm-extraction",
+        )
+        expired_context = store.add_fact(
+            "Konteks sementara: sedang mengerjakan migrasi jadwal rilis",
+            category="project",
+            source="llm-extraction",
+            memory_kind="context",
+            importance=0.5,
+        )
+        old_created = (
+            datetime.now(timezone.utc) - timedelta(days=10)
+        ).isoformat(timespec="seconds")
+        with store._conn:
+            store._conn.execute(
+                "UPDATE facts SET created_at = ? WHERE id = ?",
+                (old_created, int(expired_context["id"])),
+            )
+        expire_context_facts(
+            store, config={"context_ttl_days": 7}, apply=True
+        )
+        authoritative = store.add_fact(
+            "Runbook rilis resmi memakai skrip deploy-rilis",
+            category="project",
+            source="builtin-memory",
+            confidence=0.85,
+        )
+        detector = ConflictDetector(
+            store,
+            config={
+                "auto_supersede_threshold": 0.40,
+                "conflict_review_threshold": 0.90,
+                "conflict_duplicate_threshold": 0.95,
+            },
+        )
+        decision = detector.detect(
+            "Runbook rilis resmi memakai skrip deploy-lama",
+            category="project",
+            scope_id="",
+            provenance_kind="turn",
+            confidence=0.95,
+        )
+        if decision.action == "supersede":
+            store.add_fact(
+                "Runbook rilis resmi memakai skrip deploy-lama",
+                category="project",
+                source="llm-extraction",
+                confidence=0.95,
+                supersedes_id=decision.fact_id,
+            )
+        store.add_observation(
+            "eval-session-1",
+            "Konflik eval: database proyek memakai MySQL",
+            type="project",
+            confidence=0.9,
+            conflicts_with=int(authoritative["id"]),
+            conflict_reason="similar active fact needs review before replacement",
+        )
+        self_check = {
+            "instruction_kind": store.get_fact(int(instruction["id"]))["memory_kind"],
+            "authoritative_provenance": store.get_fact(int(authoritative["id"]))[
+                "provenance_kind"
+            ],
+            "expired_context": store.get_fact(int(expired_context["id"])) is None,
+            "authority_decision": decision.action,
+        }
+        assert self_check == {
+            "instruction_kind": "instruction",
+            "authoritative_provenance": "document",
+            "expired_context": True,
+            "authority_decision": "ambiguous",
+        }, self_check
         sessions.upsert_summary(
             "eval-session-1",
             "Keputusan dari beberapa sesi lalu memilih arsitektur local-first",
