@@ -329,6 +329,20 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "proactive_evolution_min_similarity": 0.68,
     "proactive_evolution_lexical_min_similarity": 0.40,
     "proactive_evolution_refresh_summary": True,
+    # v1.6 memory lifecycle: context TTL and opt-in importance decay.
+    "context_ttl_days": 7,
+    "lifecycle_expire_enabled": True,
+    "lifecycle_expire_interval_hours": 1,
+    "lifecycle_decay_enabled": False,
+    "lifecycle_decay_interval_hours": 24,
+    "lifecycle_decay_floor": 0.01,
+    "lifecycle_decay_skip_recalled_days": 30,
+    "lifecycle_decay_context": 0.95,
+    "lifecycle_decay_knowledge": 0.995,
+    "lifecycle_decay_identity": 1.0,
+    "lifecycle_importance_context": 0.5,
+    "lifecycle_importance_knowledge": 0.8,
+    "lifecycle_importance_identity": 1.0,
     # v1.3.0 bounded associative recall over fact_links.
     "associative_recall_enabled": True,
     "associative_hops": 2,
@@ -946,6 +960,37 @@ def _coerce_config(config: dict[str, Any]) -> dict[str, Any]:
     result["associative_recall_enabled"] = _coerce_bool(
         config.get("associative_recall_enabled"), True
     )
+    result["lifecycle_expire_enabled"] = _coerce_bool(
+        config.get("lifecycle_expire_enabled"), True
+    )
+    result["lifecycle_decay_enabled"] = _coerce_bool(
+        config.get("lifecycle_decay_enabled"), False
+    )
+    for key, default, low, high in (
+        ("lifecycle_decay_floor", 0.01, 0.0, 1.0),
+        ("lifecycle_decay_context", 0.95, 0.0, 1.0),
+        ("lifecycle_decay_knowledge", 0.995, 0.0, 1.0),
+        ("lifecycle_decay_identity", 1.0, 0.0, 1.0),
+        ("lifecycle_importance_context", 0.5, 0.0, 1.0),
+        ("lifecycle_importance_knowledge", 0.8, 0.0, 1.0),
+        ("lifecycle_importance_identity", 1.0, 0.0, 1.0),
+    ):
+        try:
+            result[key] = max(low, min(high, float(config.get(key, default))))
+        except (TypeError, ValueError, OverflowError):
+            result[key] = default
+    for key, default, low, high in (
+        ("context_ttl_days", 7, 0, 3650),
+        ("lifecycle_expire_interval_hours", 1, 1, 720),
+        ("lifecycle_decay_interval_hours", 24, 1, 720),
+        ("lifecycle_decay_skip_recalled_days", 30, 0, 3650),
+    ):
+        try:
+            result[key] = max(
+                low, min(high, int(float(config.get(key, default))))
+            )
+        except (TypeError, ValueError, OverflowError):
+            result[key] = default
     result["dream_enabled"] = _coerce_bool(
         config.get("dream_enabled"), True
     )

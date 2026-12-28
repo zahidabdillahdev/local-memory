@@ -39,6 +39,8 @@ NONZERO_NUMERIC_VALUES = {
     "associative_max_edges": 250,
     "backup_keep": 9,
     "reconcile_confidence_floor": 0.55,
+    "context_ttl_days": 14,
+    "lifecycle_decay_floor": 0.05,
 }
 
 TEXT_VALUES = {

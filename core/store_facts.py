@@ -1019,6 +1019,8 @@ class StoreFactsMixin:
         reason: str = "forget",
         actor: str = "",
         stale_only: bool = False,
+        history_action: str = "forget",
+        supersede_reason: str = "",
         peer_id: str = "",
         workspace_id: str = "",
         scope_id: str = "",
@@ -1127,13 +1129,27 @@ class StoreFactsMixin:
                     result["source_event_purged"] = False
                 return result
 
-            self._conn.execute(
-                "UPDATE facts SET valid_to = ?, updated_at = ?, "
-                "supersede_reason = CASE WHEN supersede_reason = ? "
-                "THEN NULL ELSE supersede_reason END "
-                "WHERE id = ? AND (valid_to IS NULL OR valid_to > ?)",
-                (now, now, EXPIRY_REASON, int(fact_id), utc_now()),
-            )
+            if supersede_reason:
+                self._conn.execute(
+                    "UPDATE facts SET valid_to = ?, updated_at = ?, "
+                    "supersede_reason = ? "
+                    "WHERE id = ? AND (valid_to IS NULL OR valid_to > ?)",
+                    (
+                        now,
+                        now,
+                        redact_secrets(str(supersede_reason))[:500],
+                        int(fact_id),
+                        utc_now(),
+                    ),
+                )
+            else:
+                self._conn.execute(
+                    "UPDATE facts SET valid_to = ?, updated_at = ?, "
+                    "supersede_reason = CASE WHEN supersede_reason = ? "
+                    "THEN NULL ELSE supersede_reason END "
+                    "WHERE id = ? AND (valid_to IS NULL OR valid_to > ?)",
+                    (now, now, EXPIRY_REASON, int(fact_id), utc_now()),
+                )
             self._conn.execute(
                 "DELETE FROM embeddings WHERE owner_type = 'fact' AND owner_id = ?",
                 (str(int(fact_id)),),
@@ -1153,7 +1169,7 @@ class StoreFactsMixin:
                 """,
                 (
                     int(fact_id),
-                    "forget",
+                    str(history_action or "forget")[:40],
                     row["text"],
                     None,
                     now,

@@ -132,6 +132,7 @@ try:
     from .core.provider_common import resolve_scope as resolve_scope
     from .core.provider_common import resolve_secret_value as resolve_secret_value
     from .core.provider_common import route_scope as route_scope
+    from .core.provider_common import run_lifecycle as run_lifecycle
     from .core.provider_common import save_user_config_keys as save_user_config_keys
     from .core.provider_common import scope_label as scope_label
     from .core.provider_common import select_facts as select_facts
@@ -283,6 +284,7 @@ except ImportError:  # direct import from the plugin directory
     from core.provider_common import resolve_scope as resolve_scope
     from core.provider_common import resolve_secret_value as resolve_secret_value
     from core.provider_common import route_scope as route_scope
+    from core.provider_common import run_lifecycle as run_lifecycle
     from core.provider_common import save_user_config_keys as save_user_config_keys
     from core.provider_common import scope_label as scope_label
     from core.provider_common import select_facts as select_facts
@@ -652,6 +654,8 @@ class LocalMemoryProvider(
             or self._config.get("consolidation_enabled", True)
             or self._config.get("dream_enabled", True)
             or self._config.get("proactive_evolution_enabled", True)
+            or self._config.get("lifecycle_expire_enabled", True)
+            or self._config.get("lifecycle_decay_enabled", False)
             or self._config.get("auto_backup", True)
             or int(self._config.get("event_retention_days", 0)) > 0
             or int(self._config.get("max_events", 0)) > 0
@@ -680,10 +684,12 @@ class LocalMemoryProvider(
                 "refresh_summary", self._handle_refresh_summary_job
             )
             self._job_worker.register("maintenance", self._handle_maintenance_job)
+            self._job_worker.register("lifecycle", self._handle_lifecycle_job)
             self._job_worker.start()
             self._maybe_enqueue_consolidation()
             self._maybe_enqueue_dream()
             self._maybe_enqueue_maintenance()
+            self._maybe_enqueue_lifecycle()
 
         if self._primary and self._embedding_index is not None:
             self._embedding_thread = spawn_context_thread(
@@ -1031,6 +1037,73 @@ class LocalMemoryProvider(
             result.get("stale_candidates"),
             result.get("candidates_scanned"),
             bool(result.get("full_scan")),
+        )
+
+    def _maybe_enqueue_lifecycle(self) -> None:
+        if not self._store:
+            return
+        expire_enabled = bool(self._config.get("lifecycle_expire_enabled", True))
+        decay_enabled = bool(self._config.get("lifecycle_decay_enabled", False))
+        if not expire_enabled and not decay_enabled:
+            return
+        if self._store.has_pending_job("lifecycle"):
+            return
+        reason = ""
+        if expire_enabled:
+            try:
+                interval = float(
+                    self._config.get("lifecycle_expire_interval_hours", 1)
+                )
+            except (TypeError, ValueError):
+                interval = 1.0
+            reason = self._maintenance_trigger_reason(
+                pending=0,
+                threshold=0,
+                interval_hours=interval,
+                last_run_at=self._store.get_meta("lifecycle_last_expire_at", ""),
+            )
+        if not reason and decay_enabled:
+            try:
+                interval = float(
+                    self._config.get("lifecycle_decay_interval_hours", 24)
+                )
+            except (TypeError, ValueError):
+                interval = 24.0
+            reason = self._maintenance_trigger_reason(
+                pending=0,
+                threshold=0,
+                interval_hours=interval,
+                last_run_at=self._store.get_meta("lifecycle_last_decay_at", ""),
+            )
+        if not reason:
+            return
+        try:
+            self._store.enqueue_job(
+                "lifecycle",
+                {
+                    "peer_id": self._peer_id,
+                    "workspace_id": self._workspace_id,
+                    "trigger_reason": reason,
+                },
+            )
+        except Exception as exc:
+            logger.warning("local-memory: could not enqueue lifecycle: %s", exc)
+
+    def _handle_lifecycle_job(
+        self, payload: dict[str, Any], job: dict[str, Any]
+    ) -> None:
+        del job
+        store = self._store
+        if not store:
+            raise RuntimeError("local memory store is not available; retry the job")
+        result = run_lifecycle(store, config=self._config, apply=True)
+        expire = result.get("expire") or {}
+        decay = result.get("decay") or {}
+        logger.info(
+            "local-memory: lifecycle trigger=%s expired=%s decayed=%s",
+            payload.get("trigger_reason"),
+            expire.get("expired"),
+            sum(int(value or 0) for value in (decay.get("updated") or {}).values()),
         )
 
     def _enqueue_fact_evolution(

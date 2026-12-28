@@ -92,6 +92,7 @@ from .extraction import (
     should_extract_turn,
 )
 from .jobs import JobWorker
+from .lifecycle import run_lifecycle as run_lifecycle
 from .maintenance import backup_if_due, backup_status, resolve_backup_dir
 from .paths import display_path as _display_path
 from .promotion import (

@@ -19,6 +19,7 @@ except ImportError:  # direct import from the plugin directory
 
 try:
     from .fact_semantics import fact_is_active, utc_now
+    from .lifecycle import initial_importance_for_kind
     from .store import (
         EXPIRY_REASON,
         looks_like_secret,
@@ -29,6 +30,7 @@ try:
     )
 except ImportError:  # direct import from the plugin directory
     from core.fact_semantics import fact_is_active, utc_now
+    from core.lifecycle import initial_importance_for_kind
     from core.store import (
         EXPIRY_REASON,
         looks_like_secret,
@@ -355,6 +357,17 @@ def importance_for_type(kind: str) -> float:
     }.get(str(kind or "").lower(), 0.6)
 
 
+def _importance_for_observation(
+    observation: Mapping[str, Any], config: Mapping[str, Any] | None
+) -> float:
+    kind_importance = initial_importance_for_kind(
+        config, observation.get("memory_kind")
+    )
+    if kind_importance is not None:
+        return kind_importance
+    return importance_for_type(str(observation.get("type") or "general"))
+
+
 class ObservationResolver:
     """Resolve a staged observation into the durable fact store."""
 
@@ -621,8 +634,8 @@ class ObservationResolver:
             result = self._store.add_fact(
                 text,
                 category=category,
-                importance=importance_for_type(
-                    str(observation.get("type") or "general")
+                importance=_importance_for_observation(
+                    observation, self._evolution_config
                 ),
                 confidence=observation.get("confidence", 0.7),
                 trust=0.8,

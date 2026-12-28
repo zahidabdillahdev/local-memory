@@ -304,6 +304,49 @@ CONFIG_SCHEMA = ProviderConfigSchema(
             group="Conflicts",
         ),
         ProviderField(
+            key="lifecycle_expire_enabled",
+            label="Expire context facts",
+            kind=KIND_BOOL,
+            default="true",
+            description=(
+                "Soft-expire working-context facts after their TTL instead "
+                "of keeping them active forever."
+            ),
+            inline=True,
+            group="Lifecycle",
+        ),
+        ProviderField(
+            key="context_ttl_days",
+            label="Context TTL (days)",
+            kind=KIND_NUMBER,
+            default="7",
+            description=(
+                "Active context facts older than this many days are soft "
+                "expired by the background lifecycle job; 0 disables it."
+            ),
+            group="Lifecycle",
+        ),
+        ProviderField(
+            key="lifecycle_decay_enabled",
+            label="Decay importance",
+            kind=KIND_BOOL,
+            default="false",
+            description=(
+                "Opt-in daily importance decay per memory kind. Off by "
+                "default so ranking stays stable until measured."
+            ),
+            inline=True,
+            group="Lifecycle",
+        ),
+        ProviderField(
+            key="lifecycle_decay_floor",
+            label="Decay floor",
+            kind=KIND_NUMBER,
+            default="0.01",
+            description="Lowest importance a decayed fact can reach.",
+            group="Lifecycle",
+        ),
+        ProviderField(
             key="auto_capture",
             label="Capture turns",
             kind=KIND_BOOL,
