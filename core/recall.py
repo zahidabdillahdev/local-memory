@@ -854,7 +854,7 @@ def build_prefetch_block(
         "selected_lines": instruction_count,
     }
     sections["open_questions"] = {
-        "used_chars": len("\\n".join(question_block)) if question_block else 0,
+        "used_chars": len("\n".join(question_block)) if question_block else 0,
         "cap_chars": max(0, budget - used),
         "included": bool(question_block),
         "selected_lines": question_count,
