@@ -703,6 +703,8 @@ class ProviderFactsToolsMixin:
                 "old_fact_id": fact_id,
                 "new_fact_id": result.get("id"),
                 "text": text,
+                "memory_kind": result.get("memory_kind"),
+                "provenance_kind": result.get("provenance_kind"),
                 "untrusted_notice": UNTRUSTED_HEADER,
             }
         )

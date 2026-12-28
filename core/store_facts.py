@@ -2473,6 +2473,7 @@ class StoreFactsMixin:
         scope_id: str = "",
         scope_ids: Sequence[str] | None = None,
         all_scopes: bool = False,
+        pinned_only: bool = False,
         limit: int = 1000,
         as_of: str = "",
         belief_as_of: str = "",
@@ -2513,6 +2514,8 @@ class StoreFactsMixin:
         if workspace_id:
             sql += " AND f.workspace_id = ?"
             params.append(str(workspace_id))
+        if pinned_only:
+            sql += " AND f.pinned = 1"
         scope_sql, scope_params = _scope_predicate(
             "f.scope_id",
             scope_id=scope_id,

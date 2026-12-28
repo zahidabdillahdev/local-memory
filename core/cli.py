@@ -2038,6 +2038,7 @@ def _list_facts(args: argparse.Namespace) -> int:
             return 2
         rows = store.list_active_facts(
             limit=max(1, min(1000, int(args.limit))),
+            pinned_only=bool(getattr(args, "pinned", False)),
             peer_id=peer_id,
             workspace_id=workspace,
             as_of=as_of,
