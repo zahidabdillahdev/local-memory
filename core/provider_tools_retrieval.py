@@ -17,6 +17,7 @@ try:
         fact_is_active,
         is_profile_query,
         logger,
+        normalize_memory_kind,
         normalize_temporal_time,
         normalize_text,
         query_terms,
@@ -40,6 +41,7 @@ except ImportError:  # direct import from the plugin directory
         fact_is_active,
         is_profile_query,
         logger,
+        normalize_memory_kind,
         normalize_temporal_time,
         normalize_text,
         query_terms,
@@ -493,6 +495,12 @@ class ProviderRetrievalToolsMixin:
                     hint="Pass a positive integer token budget or omit it.",
                 )
         category = args.get("category") or None
+        raw_memory_kind = str(args.get("memory_kind") or "").strip()
+        memory_kind = (
+            normalize_memory_kind(raw_memory_kind, default="")
+            if raw_memory_kind
+            else ""
+        )
         read_scope = self._read_scope_kwargs(
             all_scopes=_arg_bool(args, "all_scopes"),
             explicit_scope=args.get("scope_id") if "scope_id" in args else None,
@@ -535,6 +543,7 @@ class ProviderRetrievalToolsMixin:
                 limit=limit,
                 **self._associative_recall_kwargs(),
                 category=category,
+                memory_kind=memory_kind,
                 peer_id=self._peer_id,
                 workspace_id=self._workspace_id,
                 **read_scope,
@@ -561,6 +570,7 @@ class ProviderRetrievalToolsMixin:
                 query,
                 limit=limit,
                 category=category,
+                memory_kind=memory_kind,
                 peer_id=self._peer_id,
                 workspace_id=self._workspace_id,
                 **read_scope,
@@ -584,6 +594,12 @@ class ProviderRetrievalToolsMixin:
             belief_as_of=belief_as_of,
             min_trust=float(self._config.get("min_trust", 0.3)),
         )
+        if memory_kind:
+            rows = [
+                row
+                for row in rows
+                if str(row.get("memory_kind") or "") == memory_kind
+            ]
         try:
             from .retrieval import (
                 apply_token_budget,

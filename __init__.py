@@ -89,6 +89,7 @@ try:
     from .core.provider_common import clean_messages as clean_messages
     from .core.provider_common import datetime as datetime
     from .core.provider_common import enqueue_fact_evolution as enqueue_fact_evolution
+    from .core.provider_common import evidence_span as evidence_span
     from .core.provider_common import evolve_fact_links as evolve_fact_links
     from .core.provider_common import extract_candidates as extract_candidates
     from .core.provider_common import fact_is_active as fact_is_active
@@ -241,6 +242,7 @@ except ImportError:  # direct import from the plugin directory
     from core.provider_common import clean_messages as clean_messages
     from core.provider_common import datetime as datetime
     from core.provider_common import enqueue_fact_evolution as enqueue_fact_evolution
+    from core.provider_common import evidence_span as evidence_span
     from core.provider_common import evolve_fact_links as evolve_fact_links
     from core.provider_common import extract_candidates as extract_candidates
     from core.provider_common import fact_is_active as fact_is_active
@@ -1794,6 +1796,9 @@ class LocalMemoryProvider(
             if not safe_observation_text:
                 continue
             observation = {**observation, "text": safe_observation_text}
+            span_start, span_end = evidence_span(
+                user, observation.get("evidence") or ""
+            )
             category = category_for_type(
                 str(observation.get("type") or "general")
             )
@@ -1855,6 +1860,12 @@ class LocalMemoryProvider(
             except ValueError as exc:
                 logger.debug("local-memory: observation skipped: %s", exc)
                 continue
+            if span_start is not None:
+                row = {
+                    **row,
+                    "source_span_start": span_start,
+                    "source_span_end": span_end,
+                }
             if (
                 not needs_review
                 and self._config.get("llm_auto_accept", True)

@@ -136,6 +136,7 @@ class StoreSearchMixin:
         *,
         limit: int = 5,
         category: str | None = None,
+        memory_kind: str = "",
         peer_id: str = "",
         workspace_id: str = "",
         scope_id: str = "",
@@ -154,6 +155,11 @@ class StoreSearchMixin:
             return []
         limit = max(1, min(int(limit), 50))
         category = category if category in CATEGORIES else None
+        memory_kind = (
+            normalize_memory_kind(memory_kind, default="")
+            if str(memory_kind or "").strip()
+            else ""
+        )
         as_of = normalize_temporal_time(as_of, date_end=True) if as_of else ""
         belief_as_of = (
             normalize_temporal_time(
@@ -178,6 +184,7 @@ class StoreSearchMixin:
                     include_superseded=include_superseded,
                     as_of=as_of,
                     belief_as_of=belief_as_of,
+                    memory_kind=memory_kind,
                 )
             except sqlite3.OperationalError:
                 rows = self._like_search(
@@ -192,6 +199,7 @@ class StoreSearchMixin:
                     include_superseded=include_superseded,
                     as_of=as_of,
                     belief_as_of=belief_as_of,
+                    memory_kind=memory_kind,
                 )
 
             raw_rows = [dict(row) for row in rows]
@@ -249,6 +257,7 @@ class StoreSearchMixin:
         vector_scores: dict[str, float] | None = None,
         limit: int = 5,
         category: str | None = None,
+        memory_kind: str = "",
         peer_id: str = "",
         workspace_id: str = "",
         scope_id: str = "",
@@ -319,6 +328,11 @@ class StoreSearchMixin:
             return []
         limit = max(1, min(int(limit), 50))
         category = category if category in CATEGORIES else None
+        memory_kind = (
+            normalize_memory_kind(memory_kind, default="")
+            if str(memory_kind or "").strip()
+            else ""
+        )
         peer_id = str(peer_id or "")
         as_of = normalize_temporal_time(as_of, date_end=True) if as_of else ""
         belief_as_of = (
@@ -374,6 +388,7 @@ class StoreSearchMixin:
                     include_superseded=include_superseded,
                     as_of=as_of,
                     belief_as_of=belief_as_of,
+                    memory_kind=memory_kind,
                 )
             except sqlite3.OperationalError:
                 rows = self._like_search(
@@ -388,6 +403,7 @@ class StoreSearchMixin:
                     include_superseded=include_superseded,
                     as_of=as_of,
                     belief_as_of=belief_as_of,
+                    memory_kind=memory_kind,
                 )
             for row in rows:
                 item = dict(row)
@@ -476,6 +492,9 @@ class StoreSearchMixin:
             if workspace_id:
                 sql += " AND f.workspace_id = ?"
                 params.append(workspace_id)
+            if memory_kind:
+                sql += " AND f.memory_kind = ?"
+                params.append(memory_kind)
             scope_sql, scope_params = _scope_predicate(
                 "f.scope_id",
                 scope_id=scope_id,
@@ -1298,6 +1317,7 @@ class StoreSearchMixin:
         include_superseded: bool = False,
         as_of: str = "",
         belief_as_of: str = "",
+        memory_kind: str = "",
     ) -> list[sqlite3.Row]:
         sql = """
             SELECT f.id, f.category, f.peer_id, f.workspace_id, f.scope_id,
@@ -1333,6 +1353,9 @@ class StoreSearchMixin:
         if workspace_id:
             sql += " AND f.workspace_id = ?"
             params.append(workspace_id)
+        if memory_kind:
+            sql += " AND f.memory_kind = ?"
+            params.append(memory_kind)
         scope_sql, scope_params = _scope_predicate(
             "f.scope_id",
             scope_id=scope_id,
@@ -1359,6 +1382,7 @@ class StoreSearchMixin:
         include_superseded: bool = False,
         as_of: str = "",
         belief_as_of: str = "",
+        memory_kind: str = "",
     ) -> list[sqlite3.Row]:
         clauses = []
         params: list[Any] = []
@@ -1396,6 +1420,9 @@ class StoreSearchMixin:
         if workspace_id:
             sql += " AND f.workspace_id = ?"
             params.append(workspace_id)
+        if memory_kind:
+            sql += " AND f.memory_kind = ?"
+            params.append(memory_kind)
         scope_sql, scope_params = _scope_predicate(
             "f.scope_id",
             scope_id=scope_id,

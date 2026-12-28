@@ -279,6 +279,10 @@ def apply_mem0_decisions(
                     workspace_id=workspace_id,
                     scope_id=row_scope,
                     source_session_id=str(row.get("session_id") or ""),
+                    memory_kind=str(observation.get("memory_kind") or ""),
+                    provenance_kind="turn",
+                    source_span_start=row.get("source_span_start"),
+                    source_span_end=row.get("source_span_end"),
                     evolution_config=config_for_evolution,
                 )
                 fact_id = int(result.get("id") or 0)
@@ -307,6 +311,14 @@ def apply_mem0_decisions(
                     workspace_id=workspace_id,
                     scope_id=update_scope,
                     source_session_id=str(row.get("session_id") or ""),
+                    memory_kind=str(
+                        observation.get("memory_kind")
+                        or target.get("memory_kind")
+                        or ""
+                    ),
+                    provenance_kind="turn",
+                    source_span_start=row.get("source_span_start"),
+                    source_span_end=row.get("source_span_end"),
                     evolution_config=config_for_evolution,
                 )
                 fact_id = int(result.get("id") or 0)

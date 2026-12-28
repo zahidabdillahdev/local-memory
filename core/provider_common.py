@@ -91,6 +91,7 @@ from .extraction import (
     parse_extraction_result,
     should_extract_turn,
 )
+from .extraction import evidence_span as evidence_span
 from .jobs import JobWorker
 from .lifecycle import run_lifecycle as run_lifecycle
 from .maintenance import backup_if_due, backup_status, resolve_backup_dir
@@ -143,6 +144,7 @@ from .store import (
     PinnedFactError,
     fact_is_active,
     looks_like_secret,
+    normalize_memory_kind,
     normalize_temporal_time,
     normalize_text,
     query_terms,
@@ -151,6 +153,7 @@ from .store import (
     redacted_text_has_content,
     utc_now,
 )
+from .store import FACT_MEMORY_KINDS as FACT_MEMORY_KINDS
 from .store import provenance_kind_for_source as provenance_kind_for_source
 from .summary import (
     build_summary,
@@ -335,6 +338,7 @@ __all__ = [
     "Dreamer",
     "EXTRACTION_INSTRUCTIONS",
     "EXTRACTION_SCHEMA",
+    "FACT_MEMORY_KINDS",
     "EmbeddingIndex",
     "EmbeddingTimeoutError",
     "JobWorker",
@@ -387,6 +391,7 @@ __all__ = [
     "clean_messages",
     "datetime",
     "enqueue_fact_evolution",
+    "evidence_span",
     "evolve_fact_links",
     "extract_candidates",
     "fact_is_active",
@@ -403,6 +408,7 @@ __all__ = [
     "logging",
     "looks_like_secret",
     "normalize_embedding_provider",
+    "normalize_memory_kind",
     "normalize_preset_config",
     "normalize_scope_id",
     "normalize_temporal_time",

@@ -23,6 +23,7 @@ try:
     from .store import (
         EXPIRY_REASON,
         looks_like_secret,
+        normalize_memory_kind,
         normalize_temporal_time,
         normalize_text,
         redact_secrets,
@@ -34,6 +35,7 @@ except ImportError:  # direct import from the plugin directory
     from core.store import (
         EXPIRY_REASON,
         looks_like_secret,
+        normalize_memory_kind,
         normalize_temporal_time,
         normalize_text,
         redact_secrets,
@@ -102,6 +104,21 @@ EXTRACTION_SCHEMA = {
                         "type": "string",
                         "enum": list(OBSERVATION_TYPES),
                     },
+                    "memory_kind": {
+                        "type": "string",
+                        "enum": [
+                            "identity",
+                            "knowledge",
+                            "context",
+                            "instruction",
+                        ],
+                        "description": (
+                            "identity: stable facts about the user; knowledge: "
+                            "durable preferences, project and tool facts; context: "
+                            "temporary working state that expires; instruction: "
+                            "standing behaviour rules."
+                        ),
+                    },
                     "confidence": {
                         "type": "number",
                         "minimum": 0,
@@ -155,6 +172,16 @@ Rules:
   timestamp after the event ends. For example, "Meeting on January 8, 2027"
   can use `2027-01-09` or `2027-01-09T00:00:00Z`. Recurring or durable facts
   leave `valid_to` null.
+- For `memory_kind`, pick one:
+  - `identity` for stable facts about the user (name, age, location, job,
+    family, health, long-term status).
+  - `knowledge` for durable preferences, project facts, tool facts,
+    decisions, and outcomes.
+  - `context` for temporary working state that should expire, such as the
+    task, ticket, sprint, or topic being worked on right now.
+  - `instruction` for standing rules about how to behave, such as "always
+    answer in English", "never use em dashes", or "commit messages use
+    Conventional Commits".
 - If nothing durable was said, return {"observations": []}.
 - Maximum 8 observations.
 - Return only the JSON object requested by the schema.
@@ -324,6 +351,7 @@ def parse_extraction_result(value: Any, *, max_observations: int = 8) -> list[di
             {
                 "text": text,
                 "type": kind,
+                "memory_kind": normalize_memory_kind(item.get("memory_kind")),
                 "confidence": confidence,
                 "evidence": evidence,
                 "valid_to": valid_to or None,
@@ -332,6 +360,19 @@ def parse_extraction_result(value: Any, *, max_observations: int = 8) -> list[di
         if len(result) >= max(1, int(max_observations)):
             break
     return result
+
+
+def evidence_span(text: Any, evidence: Any) -> tuple[int | None, int | None]:
+    """Return the 0-based (start, end) span of ``evidence`` inside ``text``."""
+
+    source = str(text or "")
+    quote = str(evidence or "").strip()
+    if not source or not quote:
+        return None, None
+    index = source.find(quote)
+    if index < 0:
+        return None, None
+    return index, index + len(quote)
 
 
 def category_for_type(kind: str) -> str:
@@ -654,6 +695,8 @@ class ObservationResolver:
                 ),
                 memory_kind=str(observation.get("memory_kind") or ""),
                 provenance_kind="upsert" if human_approved else "turn",
+                source_span_start=observation.get("source_span_start"),
+                source_span_end=observation.get("source_span_end"),
                 allow_pinned_override=bool(human_approved),
                 evolution_config=(
                     self._evolution_config
