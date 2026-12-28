@@ -673,15 +673,18 @@ class ObservationResolver:
 
         span_start = observation.get("source_span_start")
         span_end = observation.get("source_span_end")
+        span_event_id = (
+            source_event_id
+            if source_event_id is not None
+            else observation.get("event_id")
+        )
         if (
             span_start is None
-            and observation.get("event_id") is not None
+            and span_event_id is not None
             and str(observation.get("evidence") or "").strip()
         ):
             try:
-                event_text = self._store.get_event_text(
-                    int(observation["event_id"])
-                )
+                event_text = self._store.get_event_text(int(span_event_id))
             except Exception:
                 event_text = ""
             if event_text:

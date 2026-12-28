@@ -276,6 +276,63 @@ class ApprovalSpanTests(unittest.TestCase):
                 store.close()
 
 
+    def test_approve_uses_source_event_override_for_span(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-span-override-") as tmp:
+            store = MemoryStore(Path(tmp) / "memory.db")
+            try:
+                store.archive_events(
+                    "s1",
+                    [
+                        {
+                            "role": "user",
+                            "content": "A: I use PostgreSQL for analytics.",
+                        }
+                    ],
+                    turn_id="t1",
+                )
+                store.archive_events(
+                    "s1",
+                    [
+                        {
+                            "role": "user",
+                            "content": "BB: I use PostgreSQL for analytics.",
+                        }
+                    ],
+                    turn_id="t2",
+                )
+                rows = store._conn.execute(
+                    "SELECT id, content FROM events WHERE session_id = 's1' "
+                    "ORDER BY id"
+                ).fetchall()
+                first, second = rows[0], rows[1]
+                evidence = "PostgreSQL for analytics"
+                observation = store.add_observation(
+                    "s1",
+                    "User uses PostgreSQL for analytics",
+                    event_id=int(first["id"]),
+                    type="project",
+                    confidence=0.95,
+                    evidence=evidence,
+                    memory_kind="knowledge",
+                )
+                result = approve_observation(
+                    store,
+                    observation,
+                    actor="tester",
+                    source_event_id=int(second["id"]),
+                )
+                fact = store.get_fact(int(result["fact_id"]))
+                self.assertEqual(int(fact["source_event_id"]), int(second["id"]))
+                start = int(fact["source_span_start"])
+                end = int(fact["source_span_end"])
+                self.assertEqual(str(second["content"])[start:end], evidence)
+                self.assertNotEqual(
+                    str(first["content"])[start:end], evidence
+                )
+            finally:
+                store.close()
+
+
 class MemoryKindSearchTests(unittest.TestCase):
     def test_search_and_hybrid_filter_by_memory_kind(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lm-kind-search-") as tmp:
